@@ -14,7 +14,6 @@ use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{self, SharedTree};
-use crate::panels::PanelFrame;
 
 dock_panel!(DetailsPanel, "details", "Details");
 
@@ -49,7 +48,6 @@ enum Preview {
 pub struct DetailsPanel {
     tree: Option<SharedTree>,
     icons: Option<SharedIcons>,
-    frame: Option<PanelFrame>,
     focus: FocusHandle,
     /// The entries described; empty means "the folder".
     nodes: Vec<NodeId>,
@@ -66,7 +64,6 @@ impl DetailsPanel {
         Self {
             tree: None,
             icons: None,
-            frame: None,
             focus: cx.focus_handle(),
             nodes: Vec::new(),
             folder: 0,
@@ -76,10 +73,6 @@ impl DetailsPanel {
             preview: Preview::None,
             _preview_task: None,
         }
-    }
-
-    pub fn set_frame(&mut self, frame: PanelFrame) {
-        self.frame = Some(frame);
     }
 
     pub fn set_tree(&mut self, tree: SharedTree, icons: SharedIcons, cx: &mut Context<Self>) {
@@ -360,7 +353,6 @@ impl Focusable for DetailsPanel {
 
 impl Render for DetailsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), None, cx));
         let body = match self.tree.clone() {
             Some(tree) => self.render_body(&tree.borrow(), cx),
             None => div().into_any_element(),
@@ -368,7 +360,6 @@ impl Render for DetailsPanel {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .children(frame)
             .child(div().id("details-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().child(body))
     }
 }

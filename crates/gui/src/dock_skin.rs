@@ -1,0 +1,374 @@
+//! The dock's look: gpui-component's skin, with Platzwart's own row on top
+//! of every tab group. The row
+//! - scales with the zoom and carries a light accent tint,
+//! - shows the tabs when a group holds several panels, or a grip to drag
+//!   the panel elsewhere when it holds one,
+//! - ends with the panel's buttons (the pin of a file panel) and a close
+//!   button,
+//! - and has a context menu on each tab.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::ResizeHandleContext;
+use gpui_kit::base::dock::PanelView as BasePanelView;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dock::{
+    AnyDrag, DockAreaRenderer, DockContext, DockPlacement, DockSkin, DragPanel, DropIndicator, NodeId, PanelHandle,
+    PanelState, TabGroupContext, TabGroupRenderer,
+};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::test::TestSupportExt as _;
+use gpui_kit::*;
+
+use crate::model::DragPreview;
+use crate::panels;
+use crate::zoom;
+
+/// Height of the row at 100 % zoom.
+const ROW_HEIGHT: f32 = 26.0;
+
+pub struct Skin {
+    inner: Rc<DockSkin>,
+}
+
+impl Skin {
+    pub fn new(inner: Rc<DockSkin>) -> Rc<Self> {
+        Rc::new(Self { inner })
+    }
+}
+
+impl DockAreaRenderer for Skin {
+    fn frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.inner.frame(window, cx)
+    }
+
+    fn split_frame(&self, node: NodeId, axis: Axis, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.inner.split_frame(node, axis, window, cx)
+    }
+
+    fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.inner.center_frame(window, cx)
+    }
+
+    fn render_split_handle(&self, handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        self.inner.render_split_handle(handle, window, cx)
+    }
+
+    fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
+        self.inner.closed_dock_extent(placement)
+    }
+
+    fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.inner.render_dock(dock, content, window, cx)
+    }
+
+    fn build_placeholder(
+        &self,
+        state: &PanelState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Arc<dyn BasePanelView>> {
+        self.inner.build_placeholder(state, window, cx)
+    }
+
+    fn tab_group_renderer(&self) -> Rc<dyn TabGroupRenderer> {
+        Rc::new(Tabs { inner: self.inner.tab_group_renderer() })
+    }
+}
+
+struct Tabs {
+    inner: Rc<dyn TabGroupRenderer>,
+}
+
+impl TabGroupRenderer for Tabs {
+    fn frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.inner.frame(group, window, cx)
+    }
+
+    fn content_frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.inner.content_frame(group, window, cx)
+    }
+
+    fn render_active_panel(&self, panel: AnyView, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.inner.render_active_panel(panel, group, window, cx)
+    }
+
+    fn render_drop_indicator(&self, indicator: DropIndicator, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        self.inner.render_drop_indicator(indicator, window, cx)
+    }
+
+    fn render_empty(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        self.inner.render_empty(group, window, cx)
+    }
+
+    fn render_tab_bar(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
+        let visible: Vec<usize> =
+            group.panels().iter().enumerate().filter(|(_, panel)| panel.visible(cx)).map(|(ix, _)| ix).collect();
+        if visible.is_empty() || group.is_collapsed() {
+            return self.inner.render_tab_bar(group, window, cx);
+        }
+        let theme = cx.theme();
+        let (border, tint, muted) = (theme.border, theme.primary.opacity(0.07), theme.muted_foreground);
+        let node = group.node().as_u64() as usize;
+        let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
+
+        let leading = match visible.as_slice() {
+            [ix] => grip(group, *ix, cx),
+            _ => h_flex()
+                .h_full()
+                .children(visible.iter().map(|&ix| tab(group, ix, displayed, cx)))
+                .into_any_element(),
+        };
+
+        // The rest of the row: room to drop a panel behind the last tab.
+        let space = div().id(("tab-space", node)).flex_1().h_full().when(group.is_droppable(), |this| {
+            let (on_panel, on_item) = (group.clone(), group.clone());
+            let target = theme.drop_target;
+            this.drag_over::<DragPanel>(move |style, _, _, _| style.bg(target))
+                .on_drop(move |drag: &DragPanel, window, cx| on_panel.drop_panel(drag.clone(), None, true, window, cx))
+                .drag_over::<AnyDrag>(move |style, _, _, _| style.bg(target))
+                .on_drop(move |item: &AnyDrag, window, cx| on_item.drop_item(item.clone(), None, window, cx))
+        });
+
+        let active = group.active_panel().cloned();
+        let buttons = active
+            .as_ref()
+            .and_then(PanelHandle::of)
+            .and_then(|handle| handle.toolbar_buttons(window, cx))
+            .unwrap_or_default();
+        let close = active.and_then(|panel| {
+            let frame = panels::frame(panel.panel_id(cx))?;
+            Some(
+                Button::new("panel-close")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip("Schließen – über das Zahnrad wieder einblenden")
+                    .on_click(move |_, window, cx| (frame.on_close)(window, cx)),
+            )
+        });
+
+        h_flex()
+            .id(("tab-row", node))
+            .h(zoom::scaled(ROW_HEIGHT, cx))
+            .w_full()
+            .flex_shrink_0()
+            .bg(tint)
+            .border_b_1()
+            .border_color(border)
+            .text_sm()
+            .text_color(muted)
+            .child(leading)
+            .child(space)
+            .child(
+                h_flex()
+                    .h_full()
+                    .px_1()
+                    .gap_0p5()
+                    .children(buttons.into_iter().map(|button| button.xsmall().ghost()))
+                    .children(close),
+            )
+            .into_any_element()
+    }
+}
+
+/// The single panel of a group: a grip to drag it to another place.
+fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let panel = &group.panels()[ix];
+    let title = panels::frame(panel.panel_id(cx)).map(|f| f.title).unwrap_or("Panel");
+    let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
+    h_flex()
+        .id("panel-grip")
+        .test_support()
+        .h_full()
+        .px_2()
+        .cursor_grab()
+        .hover(|s| s.bg(theme.list_hover))
+        .tooltip(move |window, cx| Tooltip::new(format!("{title} – ziehen, um es anders anzudocken")).build(window, cx))
+        .child(Icon::new(IconName::GripHorizontal).xsmall())
+        .when_some(drag, |this, drag| {
+            this.on_drag(drag, move |drag, offset, _, cx| {
+                cx.stop_propagation();
+                drag.set_drag_offset(offset);
+                drag.set_preview_size(size(px(160.), px(32.)));
+                cx.new(|_| DragPreview(title.into()))
+            })
+        })
+        .into_any_element()
+}
+
+/// One tab: click selects it, drag moves the panel, right click offers to
+/// close it.
+fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component::dock::PanelId>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let panel = &group.panels()[ix];
+    let id = panel.panel_id(cx);
+    let selected = Some(id) == displayed;
+    let title: SharedString = PanelHandle::of(panel)
+        .and_then(|handle| handle.tab_name(cx))
+        .or_else(|| panels::frame(id).map(|f| f.title.into()))
+        .unwrap_or_else(|| panel.panel_name(cx).into());
+    let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
+    let (fg, bg, accent, hover, target) = (theme.foreground, theme.background, theme.primary, theme.list_hover, theme.drop_target);
+    let preview = title.clone();
+    let others: Vec<_> = group.panels().iter().map(|p| p.panel_id(cx)).filter(|&p| p != id).collect();
+
+    div()
+        .id(("tab", ix))
+        .test_support()
+        .h_full()
+        .px_3()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .border_r_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .relative()
+        .when(selected, |this| {
+            this.bg(bg)
+                .text_color(fg)
+                .child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(accent))
+        })
+        .when(!selected, |this| this.hover(move |s| s.bg(hover)))
+        .child(title)
+        .on_click({
+            let group = group.clone();
+            move |_, window, cx| group.select_tab(ix, window, cx)
+        })
+        .when_some(drag, |this, drag| {
+            this.on_drag(drag, move |drag, offset, _, cx| {
+                cx.stop_propagation();
+                drag.set_drag_offset(offset);
+                drag.set_preview_size(size(px(160.), px(32.)));
+                cx.new(|_| DragPreview(preview.clone()))
+            })
+        })
+        .when(group.is_droppable(), |this| {
+            let group = group.clone();
+            this.drag_over::<DragPanel>(move |style, _, _, _| style.border_l_2().border_color(target))
+                .on_drop(move |drag: &DragPanel, window, cx| group.drop_panel(drag.clone(), Some(ix), true, window, cx))
+        })
+        .context_menu(move |menu, _, _| {
+            let close = panels::frame(id);
+            let closable_others: Vec<_> = others.iter().filter_map(|&p| panels::frame(p)).collect();
+            menu.item(PopupMenuItem::new("Schließen").disabled(close.is_none()).on_click(move |_, window, cx| {
+                if let Some(frame) = &close {
+                    (frame.on_close)(window, cx);
+                }
+            }))
+            .item(PopupMenuItem::new("Andere schließen").disabled(closable_others.is_empty()).on_click(
+                move |_, window, cx| {
+                    for frame in &closable_others {
+                        (frame.on_close)(window, cx);
+                    }
+                },
+            ))
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::Skin;
+    use crate::panels::{self, PanelFrame};
+    use gpui_kit::component::dock::{DockArea, DockLayout, DockSkin, panel_handle};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, WindowBounds, WindowOptions, div, point, px, size,
+    };
+
+    struct Probe {
+        focus: FocusHandle,
+    }
+    dock_panel!(Probe, "probe", "Probe");
+
+    impl Focusable for Probe {
+        fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    struct Host {
+        dock: Entity<DockArea>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.dock.clone())
+        }
+    }
+
+    /// A dock with one group holding `count` probes; the first one counts
+    /// how often it was closed.
+    fn open(cx: &mut TestAppContext, count: usize) -> (gpui_kit::AnyWindowHandle, Rc<Cell<u32>>) {
+        cx.update(gpui_kit::init);
+        let closed = Rc::new(Cell::new(0));
+        let counter = closed.clone();
+        let window = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(600.), px(400.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let probes: Vec<_> = (0..count).map(|_| cx.new(|cx| Probe { focus: cx.focus_handle() })).collect();
+                panels::register(
+                    probes[0].entity_id(),
+                    PanelFrame { title: "Probe", on_close: Rc::new(move |_, _| counter.set(counter.get() + 1)) },
+                );
+                let dock = cx.new(|cx| {
+                    let skin = DockSkin::new(cx);
+                    DockArea::new("test", Some(1), window, cx).with_renderer(Skin::new(skin))
+                });
+                dock.update(cx, |area, cx| {
+                    let group = probes.iter().fold(DockLayout::tabs(), |group, probe| group.panel_view(panel_handle(probe.clone()), cx));
+                    area.set_center(group, window, cx);
+                });
+                cx.new(|_| Host { dock })
+            })
+            .expect("test window")
+            .0
+        });
+        (window, closed)
+    }
+
+    #[gpui_kit::test]
+    fn a_single_panel_gets_a_grip_and_a_close_button(cx: &mut TestAppContext) {
+        let (window, closed) = open(cx, 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("panel-grip").is_some());
+            assert!(window.try_find(("tab", 0usize)).is_none());
+            window.click("panel-close", cx);
+        })
+        .unwrap();
+        assert_eq!(closed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn several_panels_get_tabs(cx: &mut TestAppContext) {
+        let (window, _) = open(cx, 2);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("tab", 0usize)).is_some());
+            assert!(window.try_find(("tab", 1usize)).is_some());
+            assert!(window.try_find("panel-grip").is_none());
+        })
+        .unwrap();
+    }
+}

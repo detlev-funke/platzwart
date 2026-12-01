@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{DirState, FsTree, NodeId, format};
@@ -22,7 +22,6 @@ use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
-use crate::panels::PanelFrame;
 use crate::shell;
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -61,7 +60,6 @@ pub struct FolderTree {
     menu_target: Option<Row>,
     on_command: Option<CommandHandler>,
     on_drop: Option<DropHandler>,
-    frame: Option<PanelFrame>,
     icons: Option<SharedIcons>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -81,7 +79,6 @@ impl FolderTree {
             menu_target: None,
             on_command: None,
             on_drop: None,
-            frame: None,
             icons: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -90,10 +87,6 @@ impl FolderTree {
 
     pub fn set_icons(&mut self, icons: SharedIcons) {
         self.icons = Some(icons);
-    }
-
-    pub fn set_frame(&mut self, frame: PanelFrame) {
-        self.frame = Some(frame);
     }
 
     pub fn set_handlers(&mut self, command: CommandHandler, drop: DropHandler) {
@@ -527,23 +520,19 @@ impl Render for FolderTree {
         .size_full();
 
         let this = cx.entity().downgrade();
-        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), None, cx));
-        let tree = div()
+        div()
             .id("folder-tree-container")
             .key_context("FolderTree")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
+            .size_full()
             .py_1()
             .text_sm()
             .child(list)
             .context_menu(move |menu, _, cx| match this.upgrade() {
                 Some(view) => view.read(cx).context_menu(menu, this.clone()),
                 None => menu,
-            });
-        v_flex().size_full().children(frame).child(tree)
+            })
     }
 }
 

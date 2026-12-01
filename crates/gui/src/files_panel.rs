@@ -14,7 +14,6 @@ use platzwart_core::{NodeId, format};
 
 use crate::file_list::FileList;
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, SharedTree};
-use crate::panels::PanelFrame;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Size, Sizable as _};
@@ -32,7 +31,6 @@ pub struct FilesPanel {
     drives: Vec<DriveInfo>,
     on_command: Option<CommandHandler>,
     on_drop: Option<DropHandler>,
-    frame: Option<PanelFrame>,
     /// A pinned panel keeps its folder; navigation opens another panel.
     pub pinned: bool,
     _observe: Subscription,
@@ -47,14 +45,9 @@ impl FilesPanel {
             drives: Vec::new(),
             on_command: None,
             on_drop: None,
-            frame: None,
             pinned: false,
             _observe: observe,
         }
-    }
-
-    pub fn set_frame(&mut self, frame: PanelFrame) {
-        self.frame = Some(frame);
     }
 
     pub fn set_drop_handler(&mut self, handler: DropHandler) {
@@ -251,55 +244,14 @@ impl Focusable for FilesPanel {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this_pc = self.table.read(cx).delegate().is_this_pc();
-        let pin = Button::new("pin")
-            .xsmall()
-            .ghost()
-            .icon(Icon::new(if self.pinned { IconName::PinOff } else { IconName::Pin }))
-            .selected(self.pinned)
-            .tooltip(if self.pinned {
-                "Angepinnt – Klicks im Baum öffnen ein neues Dateien-Panel"
-            } else {
-                "Anpinnen: dieses Panel behält seinen Ordner"
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.pinned = !this.pinned;
-                cx.emit(FilesEvent::Activated);
-                cx.notify();
-            }))
-            .into_any_element();
-        let table = self.table.clone();
-        let columns = Button::new("columns")
-            .xsmall()
-            .ghost()
-            .icon(Icon::new(IconName::Columns3))
-            .tooltip("Spalten ein- und ausblenden")
-            .dropdown_menu(move |menu, _, cx| {
-                let choices = table.read(cx).delegate().column_choices();
-                choices.into_iter().fold(menu, |menu, (title, shown)| {
-                    let table = table.clone();
-                    menu.item(
-                        PopupMenuItem::new(title)
-                            .checked(shown)
-                            .disabled(title == "Name")
-                            .on_click(move |_, _, cx| {
-                                table.update(cx, |t, cx| {
-                                    t.delegate_mut().toggle_column(title);
-                                    t.refresh(cx);
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-            })
-            .into_any_element();
-        let extra = h_flex().gap_0p5().child(columns).child(pin).into_any_element();
-        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), Some(extra), cx));
-
         let content = div()
             .id("files-panel")
+            .relative()
             .flex_1()
             .min_h(px(0.))
             .w_full()
+            // The same text size as the folder tree.
+            .text_sm()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -322,7 +274,9 @@ impl Render for FilesPanel {
                 if this_pc {
                     this.child(self.render_this_pc(cx))
                 } else {
-                    this.child(DataTable::new(&self.table).with_size(Size::Size(crate::zoom::scaled(32., cx))))
+                    let row = crate::zoom::scaled(ROW_HEIGHT, cx);
+                    this.child(DataTable::new(&self.table).with_size(Size::Size(row)))
+                        .child(self.render_columns_button(row, cx))
                 }
             });
 
@@ -330,8 +284,51 @@ impl Render for FilesPanel {
             .size_full()
             // Any click makes this the panel the app works with.
             .capture_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FilesEvent::Activated)))
-            .children(frame)
             .child(content)
+    }
+}
+
+/// Height of a table row (and of the header) at 100 % zoom.
+const ROW_HEIGHT: f32 = 32.0;
+
+impl FilesPanel {
+    /// At the right end of the column titles: show and hide columns.
+    fn render_columns_button(&self, header_height: Pixels, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let table = self.table.clone();
+        h_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h(header_height)
+            .px_1()
+            .bg(theme.table_head)
+            .border_l_1()
+            .border_b_1()
+            .border_color(theme.table_row_border)
+            .child(
+                Button::new("columns")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Columns3))
+                    .tooltip("Spalten ein- und ausblenden")
+                    .dropdown_menu(move |menu, _, cx| {
+                        let choices = table.read(cx).delegate().column_choices();
+                        choices.into_iter().fold(menu, |menu, (title, shown)| {
+                            let table = table.clone();
+                            menu.item(PopupMenuItem::new(title).checked(shown).disabled(title == "Name").on_click(
+                                move |_, _, cx| {
+                                    table.update(cx, |t, cx| {
+                                        t.delegate_mut().toggle_column(title);
+                                        t.refresh(cx);
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        })
+                    }),
+            )
+            .into_any_element()
     }
 }
 
@@ -363,7 +360,23 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
         false
     }
 
-    fn title_bar(&self, _: &App) -> bool {
-        false
+    /// The pin, in the tab row.
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let pin = Button::new("pin")
+            .icon(Icon::new(if self.pinned { IconName::PinOff } else { IconName::Pin }))
+            .selected(self.pinned)
+            .tooltip(if self.pinned {
+                "Angepinnt – Klicks im Baum öffnen ein neues Dateien-Panel"
+            } else {
+                "Anpinnen: dieses Panel behält seinen Ordner"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.pinned = !this.pinned;
+                cx.emit(FilesEvent::Activated);
+                cx.notify();
+                // The tab row belongs to the dock, which draws it anew.
+                window.refresh();
+            }));
+        Some(vec![pin])
     }
 }

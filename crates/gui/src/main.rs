@@ -6,6 +6,7 @@ mod panels;
 
 mod app;
 mod details_panel;
+mod dock_skin;
 mod exclusion_editor;
 mod archive_dialog;
 mod assets;

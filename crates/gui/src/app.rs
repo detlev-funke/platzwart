@@ -36,7 +36,8 @@ use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree};
 use crate::icons::{IconCache, SharedIcons};
 use crate::model::{Command, CommandHandler, DropHandler, DropTarget, SharedTree};
-use crate::panels::PanelFrame;
+use crate::dock_skin::Skin;
+use crate::panels::{self, PanelFrame};
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
 use crate::zoom;
@@ -170,9 +171,11 @@ impl Platzwart {
             f.set_icons(icons.clone());
         });
 
-        let dock = cx.new(|cx| DockArea::new("platzwart", Some(1), window, cx).with_renderer(DockSkin::new(cx)));
+        let dock = cx.new(|cx| {
+            let skin = DockSkin::new(cx);
+            DockArea::new("platzwart", Some(1), window, cx).with_renderer(Skin::new(skin))
+        });
         let frame = |title: &'static str, kind: PanelKind| PanelFrame {
-            dock: dock.downgrade(),
             title,
             on_close: Rc::new({
                 let weak = weak.clone();
@@ -181,9 +184,9 @@ impl Platzwart {
                 }
             }),
         };
-        folders.update(cx, |f, _| f.set_frame(frame("Ordner", PanelKind::Folders)));
-        treemap.update(cx, |t, _| t.set_frame(frame("Treemap", PanelKind::Treemap)));
-        details.update(cx, |d, _| d.set_frame(frame("Details", PanelKind::Details)));
+        panels::register(folders.entity_id(), frame("Ordner", PanelKind::Folders));
+        panels::register(treemap.entity_id(), frame("Treemap", PanelKind::Treemap));
+        panels::register(details.entity_id(), frame("Details", PanelKind::Details));
         dock.update(cx, |area, cx| {
             area.set_center(DockLayout::tabs(), window, cx);
             area.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx), window, cx);
@@ -318,14 +321,16 @@ impl Platzwart {
         panel.update(cx, |p, _| {
             p.set_command_handler(self.on_command.clone());
             p.set_drop_handler(self.on_drop.clone());
-            p.set_frame(PanelFrame {
-                dock: self.dock.downgrade(),
+        });
+        panels::register(
+            panel_id,
+            PanelFrame {
                 title: "Dateien",
                 on_close: Rc::new(move |window, cx| {
                     weak.update(cx, |this, cx| this.close_view(panel_id, window, cx)).ok();
                 }),
-            });
-        });
+            },
+        );
         if let Some(tree) = self.tree.clone() {
             let drives = self.drives.clone();
             table.update(cx, |t, cx| {
@@ -378,6 +383,7 @@ impl Platzwart {
     fn close_view(&mut self, panel_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.views.iter().position(|v| v.panel.entity_id() == panel_id) else { return };
         let view = self.views.remove(ix);
+        panels::unregister(panel_id);
         self.dock.update(cx, |area, cx| area.remove_panel(view.panel, window, cx));
         self.tidy_docks(window, cx);
         self.active = self.active.min(self.views.len().saturating_sub(1));
