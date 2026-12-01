@@ -26,61 +26,190 @@ pub struct SearchOptions {
     pub contents: bool,
 }
 
-/// What to leave out, for search as well as for archiving.
-#[derive(Clone, Debug, Default)]
+/// What to leave out of the views, the search and archives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exclusions {
-    /// File extensions without dot, lower case (`tmp`, `log`).
+    /// Folder names, `*` and `?` allowed (`node_modules`, `.git`, `build*`).
+    /// An excluded folder hides everything below it.
+    pub folders: Vec<String>,
+    /// File names, `*` and `?` allowed (`Thumbs.db`, `*.bak`, `~$*`).
+    pub files: Vec<String>,
+    /// File extensions without dot (`tmp`, `log`).
     pub extensions: Vec<String>,
-    /// File or folder names, `*` and `?` allowed (`node_modules`, `.git`, `*.bak`).
-    pub names: Vec<String>,
+    /// Files smaller than this are left out.
     pub min_size: Option<u64>,
+    /// Files larger than this are left out.
     pub max_size: Option<u64>,
 }
 
+/// The kind of a typed exclusion, see [`Exclusions::classify`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExclusionKind {
+    Folder,
+    File,
+    Extension,
+}
+
+/// Folder names everyone recognizes; typed without a trailing slash they
+/// still mean the folder.
+const KNOWN_FOLDERS: &[&str] = &[
+    "node_modules", ".git", ".svn", ".hg", ".vs", ".vscode", ".idea", ".cache", "target", "bin",
+    "obj", "build", "dist", "__pycache__", ".venv", "venv", ".gradle", ".next",
+];
+
 impl Exclusions {
     pub fn is_empty(&self) -> bool {
-        self.extensions.is_empty() && self.names.is_empty() && self.min_size.is_none() && self.max_size.is_none()
+        self.folders.is_empty()
+            && self.files.is_empty()
+            && self.extensions.is_empty()
+            && self.min_size.is_none()
+            && self.max_size.is_none()
     }
 
-    /// Whether to leave this entry out. Size limits apply to files only; an
-    /// excluded folder is skipped with everything below it.
+    /// Guess what typed text means and normalize it:
+    /// `name/` is a folder, `*.log` or `.log` an extension, `name.txt` or a
+    /// pattern a file, a well-known folder name (`node_modules`, `.git`) a
+    /// folder, any other plain name a folder.
+    pub fn classify(text: &str) -> Option<(ExclusionKind, String)> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(folder) = text.strip_suffix(['/', '\\']) {
+            let folder = folder.trim_end_matches(['/', '\\']);
+            return (!folder.is_empty()).then(|| (ExclusionKind::Folder, folder.to_string()));
+        }
+        let lower = text.to_lowercase();
+        if KNOWN_FOLDERS.contains(&lower.as_str()) {
+            return Some((ExclusionKind::Folder, text.to_string()));
+        }
+        let ext = text.strip_prefix("*.").or_else(|| text.strip_prefix('.'));
+        if let Some(ext) = ext
+            && !ext.is_empty()
+            && !ext.contains(['.', '*', '?'])
+        {
+            return Some((ExclusionKind::Extension, ext.to_lowercase()));
+        }
+        if text.contains(['.', '*', '?']) {
+            return Some((ExclusionKind::File, text.to_string()));
+        }
+        Some((ExclusionKind::Folder, text.to_string()))
+    }
+
+    /// Add a classified entry, ignoring duplicates.
+    pub fn add(&mut self, kind: ExclusionKind, value: String) {
+        let list = match kind {
+            ExclusionKind::Folder => &mut self.folders,
+            ExclusionKind::File => &mut self.files,
+            ExclusionKind::Extension => &mut self.extensions,
+        };
+        if !list.iter().any(|v| v.eq_ignore_ascii_case(&value)) {
+            list.push(value);
+        }
+    }
+
+    /// Whether to leave this entry out. For many checks, use
+    /// [`Self::matcher`] once instead.
     pub fn excludes(&self, name: &str, is_dir: bool, size: u64) -> bool {
-        let lower = name.to_lowercase();
-        let lower_chars: Vec<char> = lower.chars().collect();
-        if self.names.iter().any(|pattern| {
-            let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-            glob_match(&pattern, &lower_chars)
-        }) {
+        self.matcher().excludes(name, is_dir, size)
+    }
+
+    /// The exclusions prepared for checking many entries quickly.
+    pub fn matcher(&self) -> ExclusionMatcher {
+        ExclusionMatcher {
+            folders: NamePatterns::new(&self.folders),
+            files: NamePatterns::new(&self.files),
+            extensions: self.extensions.iter().map(|e| e.to_lowercase()).collect(),
+            min_size: self.min_size,
+            max_size: self.max_size,
+        }
+    }
+}
+
+/// Names compared without case; exact ones without allocating.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NamePatterns {
+    exact: Vec<String>,
+    globs: Vec<Vec<char>>,
+}
+
+impl NamePatterns {
+    fn new(patterns: &[String]) -> Self {
+        let mut this = Self::default();
+        for pattern in patterns {
+            let lower = pattern.to_lowercase();
+            if lower.contains(['*', '?']) {
+                this.globs.push(lower.chars().collect());
+            } else {
+                this.exact.push(lower);
+            }
+        }
+        this
+    }
+
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.globs.is_empty()
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        if self.exact.iter().any(|n| eq_ignore_case(n, name)) {
             return true;
         }
-        if is_dir {
+        if self.globs.is_empty() {
             return false;
         }
-        if let Some((stem, ext)) = lower.rsplit_once('.')
+        let lower: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+        self.globs.iter().any(|pattern| glob_match(pattern, &lower))
+    }
+}
+
+/// [`Exclusions`] prepared for checking millions of entries: no allocation
+/// per entry unless a wildcard pattern or a non-ASCII name needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExclusionMatcher {
+    folders: NamePatterns,
+    files: NamePatterns,
+    extensions: Vec<String>,
+    min_size: Option<u64>,
+    max_size: Option<u64>,
+}
+
+impl ExclusionMatcher {
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+            && self.files.is_empty()
+            && self.extensions.is_empty()
+            && self.min_size.is_none()
+            && self.max_size.is_none()
+    }
+
+    /// Whether to leave this entry out: folders by folder name, files by
+    /// file name, extension and size.
+    pub fn excludes(&self, name: &str, is_dir: bool, size: u64) -> bool {
+        if is_dir {
+            return self.folders.matches(name);
+        }
+        if self.files.matches(name) {
+            return true;
+        }
+        if !self.extensions.is_empty()
+            && let Some((stem, ext)) = name.rsplit_once('.')
             && !stem.is_empty()
-            && self.extensions.iter().any(|e| e == ext)
+            && self.extensions.iter().any(|e| eq_ignore_case(e, ext))
         {
             return true;
         }
         self.min_size.is_some_and(|min| size < min) || self.max_size.is_some_and(|max| size > max)
     }
-
-    /// Parse a comma or space separated list of extensions (`.tmp, log *.bak`).
-    pub fn parse_extensions(text: &str) -> Vec<String> {
-        split_list(text)
-            .map(|e| e.trim_start_matches('*').trim_start_matches('.').to_lowercase())
-            .filter(|e| !e.is_empty())
-            .collect()
-    }
-
-    /// Parse a comma separated list of names.
-    pub fn parse_names(text: &str) -> Vec<String> {
-        text.split([',', ';', '\n']).map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
-    }
 }
 
-fn split_list(text: &str) -> impl Iterator<Item = &str> {
-    text.split([',', ';', ' ', '\n']).map(str::trim).filter(|s| !s.is_empty())
+/// `lower` (already lower case) equals `text` ignoring case.
+fn eq_ignore_case(lower: &str, text: &str) -> bool {
+    if text.is_ascii() {
+        lower.len() == text.len() && lower.eq_ignore_ascii_case(text)
+    } else {
+        text.to_lowercase() == lower
+    }
 }
 
 /// Compiled [`SearchOptions`].
@@ -376,16 +505,24 @@ mod tests {
 
     #[test]
     fn exclusions() {
-        let ex = Exclusions {
-            extensions: Exclusions::parse_extensions(".tmp, *.LOG bak"),
-            names: Exclusions::parse_names("node_modules, *.old"),
-            min_size: None,
-            max_size: Some(1000),
-        };
-        assert_eq!(ex.extensions, ["tmp", "log", "bak"]);
-        assert!(ex.excludes("x.TMP", false, 1));
-        assert!(ex.excludes("node_modules", true, 0));
+        let mut ex = Exclusions { max_size: Some(1000), ..Default::default() };
+        for typed in ["*.TMP", ".log", "node_modules", "build/", "*.old", "Thumbs.db", "~$*", "cache"] {
+            let (kind, value) = Exclusions::classify(typed).unwrap();
+            ex.add(kind, value);
+        }
+        assert_eq!(ex.extensions, ["tmp", "log", "old"]);
+        assert_eq!(ex.folders, ["node_modules", "build", "cache"]);
+        assert_eq!(ex.files, ["Thumbs.db", "~$*"]);
+        assert_eq!(Exclusions::classify(".git"), Some((ExclusionKind::Folder, ".git".into())));
+        assert_eq!(Exclusions::classify("  "), None);
+
+        assert!(ex.excludes("x.tmp", false, 1));
+        assert!(ex.excludes("NODE_MODULES", true, 0));
+        assert!(!ex.excludes("node_modules", false, 1)); // a file with that name stays
+        assert!(!ex.excludes("backup.old", true, 0)); // extensions do not hide folders
+        assert!(ex.excludes("~$Bericht.docx", false, 1));
         assert!(ex.excludes("a.old", false, 1));
+        assert!(ex.excludes("thumbs.db", false, 1));
         assert!(ex.excludes("big.bin", false, 5000));
         assert!(!ex.excludes("big", true, 5000)); // size limits are for files
         assert!(!ex.excludes("ok.txt", false, 10));
@@ -405,7 +542,7 @@ mod tests {
 
         let tree = scan(&root).unwrap();
         let top = tree.node(tree.root()).first_child;
-        let skip = Exclusions { names: vec!["skip".into()], ..Default::default() };
+        let skip = Exclusions { folders: vec!["skip".into()], ..Default::default() };
 
         let hits = find_by_name(&tree, top, &query(&["notes"], |_| {}), &skip, 10);
         assert_eq!(hits.len(), 2);

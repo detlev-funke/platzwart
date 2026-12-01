@@ -11,7 +11,7 @@ use platzwart_archive::{ArchiveSpec, Format, Progress};
 use platzwart_core::format;
 use platzwart_core::search::Exclusions;
 
-use crate::model;
+use crate::exclusion_editor::ExclusionEditor;
 
 const FORMATS: [(Format, &str); 4] =
     [(Format::Zip, "ZIP"), (Format::SevenZ, "7z"), (Format::TarGz, "tar.gz"), (Format::TarZst, "tar.zst")];
@@ -46,10 +46,7 @@ pub struct ArchiveForm {
     total_size: u64,
     output: Entity<InputState>,
     base: Entity<InputState>,
-    extensions: Entity<InputState>,
-    names: Entity<InputState>,
-    min_size: Entity<InputState>,
-    max_size: Entity<InputState>,
+    exclusions: Entity<ExclusionEditor>,
     format: Format,
     strength: Strength,
     error: Option<SharedString>,
@@ -79,10 +76,7 @@ impl ArchiveForm {
         Self {
             output: input(output.display().to_string(), "Zieldatei", window, cx),
             base: input(base.display().to_string(), "Basisordner", window, cx),
-            extensions: input(exclusions.extensions.join(", "), "z. B. tmp, log", window, cx),
-            names: input(exclusions.names.join(", "), "z. B. node_modules, .git", window, cx),
-            min_size: input(exclusions.min_size.map(format::bytes).unwrap_or_default(), "z. B. 1 KB", window, cx),
-            max_size: input(exclusions.max_size.map(format::bytes).unwrap_or_default(), "z. B. 500 MB", window, cx),
+            exclusions: cx.new(|cx| ExclusionEditor::new(exclusions, window, cx)),
             entries,
             total_size,
             format,
@@ -118,13 +112,7 @@ impl ArchiveForm {
         if !base.is_dir() || !self.entries.iter().all(|e| e.starts_with(&base)) {
             return Err("Alle Elemente müssen im Basisordner liegen.".into());
         }
-        let value = |e: &Entity<InputState>| e.read(cx).value().to_string();
-        let exclusions = Exclusions {
-            extensions: Exclusions::parse_extensions(&value(&self.extensions)),
-            names: Exclusions::parse_names(&value(&self.names)),
-            min_size: model::parse_size(&value(&self.min_size)),
-            max_size: model::parse_size(&value(&self.max_size)),
-        };
+        let exclusions = self.exclusions.read(cx).exclusions().clone();
         let spec = ArchiveSpec {
             output,
             format: self.format,
@@ -174,14 +162,7 @@ impl Render for ArchiveForm {
             ))))
             .child(v_flex().gap_1().child(label("Zieldatei")).child(Input::new(&self.output).small()))
             .child(v_flex().gap_1().child(label("Pfade im Archiv relativ zu")).child(Input::new(&self.base).small()))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(v_flex().flex_1().gap_1().child(label("Endungen ausschließen")).child(Input::new(&self.extensions).small()))
-                    .child(v_flex().flex_1().gap_1().child(label("Namen ausschließen")).child(Input::new(&self.names).small()))
-                    .child(v_flex().w(px(100.)).gap_1().child(label("Mindestgröße")).child(Input::new(&self.min_size).small()))
-                    .child(v_flex().w(px(100.)).gap_1().child(label("Höchstgröße")).child(Input::new(&self.max_size).small())),
-            )
+            .child(self.exclusions.clone())
             .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
     }
 }
@@ -209,8 +190,9 @@ impl ArchiveJob {
 
 /// The filter the archive crate calls per entry.
 pub fn exclusion_filter(exclusions: Exclusions) -> Box<platzwart_archive::Filter> {
+    let matcher = exclusions.matcher();
     Box::new(move |path: &Path, metadata: &std::fs::Metadata| {
         let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-        !exclusions.excludes(&name, metadata.is_dir(), metadata.len())
+        !matcher.excludes(&name, metadata.is_dir(), metadata.len())
     })
 }

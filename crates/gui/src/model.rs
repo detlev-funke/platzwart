@@ -252,40 +252,9 @@ pub fn recency(tree: &FsTree, id: NodeId) -> i64 {
     if node.is_dir() { node.newest } else { node.modified }
 }
 
-/// Parse a size like `100 MB`, `1,5 GB`, `500k`, `2048` (bytes). Binary units.
-pub fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim().replace(',', ".").to_lowercase();
-    if text.is_empty() {
-        return None;
-    }
-    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let value: f64 = number.trim().parse().ok()?;
-    let factor = match unit.trim().trim_end_matches('b').trim_end_matches("i") {
-        "" | "byte" | "bytes" => 1u64 << 0,
-        "k" => 1 << 10,
-        "m" => 1 << 20,
-        "g" => 1 << 30,
-        "t" => 1 << 40,
-        _ => return None,
-    };
-    Some((value * factor as f64) as u64)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{DateGroup, extension, parse_size};
-
-    #[test]
-    fn sizes() {
-        assert_eq!(parse_size("2048"), Some(2048));
-        assert_eq!(parse_size("1,5 KB"), Some(1536));
-        assert_eq!(parse_size("100 MB"), Some(100 << 20));
-        assert_eq!(parse_size("2g"), Some(2 << 30));
-        assert_eq!(parse_size("1 GiB"), Some(1 << 30));
-        assert_eq!(parse_size(""), None);
-        assert_eq!(parse_size("viel"), None);
-    }
+    use super::{DateGroup, extension};
 
     #[test]
     fn date_groups() {

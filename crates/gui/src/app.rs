@@ -1,5 +1,6 @@
 //! Main window: toolbar with address and search, a dock area holding the
-//! panels (Ordner, Dateien, Treemap), and the status bar.
+//! panels (Ordner, any number of Dateien, Treemap, Details), and the status
+//! bar.
 //!
 //! All local drives are scanned as soon as the window opens; every panel
 //! shows the partial result and grows with it.
@@ -11,29 +12,35 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, PanelId, panel_handle};
+use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelId, panel_handle};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::table::TableState;
+use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::*;
+use platzwart_archive::{ArchiveSpec, Progress as ArchiveProgress};
 use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
-use platzwart_archive::{ArchiveSpec, Progress as ArchiveProgress};
 use platzwart_core::{FsTree, NodeId, Scanner, format, scan};
+use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
+use crate::details_panel::DetailsPanel;
+use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
-use crate::files_panel::FilesPanel;
+use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree};
-use crate::model::{self, Command, CommandHandler, DropHandler, DropTarget, SharedTree};
-use crate::icons::IconCache;
+use crate::icons::{IconCache, SharedIcons};
+use crate::model::{Command, CommandHandler, DropHandler, DropTarget, SharedTree};
+use crate::panels::PanelFrame;
 use crate::shell;
-use platzwart_shell::{FileOp, OpUi};
 use crate::treemap_view::{TreemapEvent, TreemapView};
+use crate::zoom;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 
 /// How often scan results and search hits are pulled into the views.
 const TICK: Duration = Duration::from_millis(150);
@@ -45,8 +52,8 @@ const MAX_NAME_HITS: usize = 50_000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelKind {
     Folders,
-    Files,
     Treemap,
+    Details,
 }
 
 /// Where a navigation came from, so that view is not updated again.
@@ -73,13 +80,10 @@ struct ActiveSearch {
     summary: String,
 }
 
-struct SearchFields {
-    line: Entity<InputState>,
-    terms: Entity<TextareaState>,
-    extensions: Entity<InputState>,
-    names: Entity<InputState>,
-    min_size: Entity<InputState>,
-    max_size: Entity<InputState>,
+/// One "Dateien" panel and its table.
+struct FileView {
+    panel: Entity<FilesPanel>,
+    table: Entity<TableState<FileList>>,
 }
 
 pub struct Platzwart {
@@ -92,23 +96,35 @@ pub struct Platzwart {
     scan_cancelled: bool,
     last_version: u64,
 
+    icons: SharedIcons,
+    on_command: CommandHandler,
+    on_drop: DropHandler,
+
     address: Entity<InputState>,
-    fields: SearchFields,
+    search_line: Entity<InputState>,
+    terms: Entity<TextareaState>,
+    exclusion_editor: Entity<ExclusionEditor>,
     flags: SearchFlags,
     search_expanded: bool,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
+    /// A freshly created entry to select once the rescan has listed it.
+    pending_select: Option<PathBuf>,
+    settings_open: bool,
+    zoom_slider: Entity<SliderState>,
 
     dock: Entity<DockArea>,
     folders: Entity<FolderTree>,
-    files_table: Entity<TableState<FileList>>,
-    files: Entity<FilesPanel>,
     treemap: Entity<TreemapView>,
+    details: Entity<DetailsPanel>,
+    views: Vec<FileView>,
+    /// The file view navigation, status bar, treemap and details follow.
+    active: usize,
 
-    /// The folder whose contents the list shows.
+    /// The folder the active file view shows.
     current: NodeId,
     message: Option<SharedString>,
-    /// Entries hidden from every view (and prefilled when archiving).
+    /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
     archive_jobs: Vec<ArchiveJob>,
     _ticker: Task<()>,
@@ -118,59 +134,63 @@ pub struct Platzwart {
 impl Platzwart {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Pfad"));
-        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
-        };
-        let fields = SearchFields {
-            line: input("Suchen (Name; * und ? erlaubt)", window, cx),
-            terms: cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 10)),
-            extensions: input("z. B. tmp, log, bak", window, cx),
-            names: input("z. B. node_modules, .git", window, cx),
-            min_size: input("z. B. 1 MB", window, cx),
-            max_size: input("z. B. 2 GB", window, cx),
+        let search_line = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen (* und ? erlaubt)"));
+        let terms = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 10));
+        let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
+        let initial_exclusions = {
+            let e = exclusion_editor.read(cx).exclusions().clone();
+            (!e.is_empty()).then(|| Rc::new(e))
         };
 
+        let zoom_slider = cx.new(|_| {
+            SliderState::new().min(zoom::MIN * 100.).max(zoom::MAX * 100.).step(5.).default_value(100.)
+        });
         let folders = cx.new(FolderTree::new);
-        let files_table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
-        let files = cx.new(|cx| FilesPanel::new(files_table.clone(), cx));
         let treemap = cx.new(TreemapView::new);
+        let details = cx.new(DetailsPanel::new);
 
         // Context menus, shortcuts and drops in the panels call back into the app.
         let weak = cx.entity().downgrade();
-        let command: CommandHandler = Rc::new({
+        let on_command: CommandHandler = Rc::new({
             let weak = weak.clone();
             move |command, node, window, cx| {
                 weak.update(cx, |this, cx| this.run_command(command, node, window, cx)).ok();
             }
         });
-        let drop: DropHandler = Rc::new(move |target, paths, window, cx| {
-            weak.update(cx, |this, cx| this.dropped(target, paths, window, cx)).ok();
+        let on_drop: DropHandler = Rc::new({
+            let weak = weak.clone();
+            move |target, paths, window, cx| {
+                weak.update(cx, |this, cx| this.dropped(target, paths, window, cx)).ok();
+            }
         });
         let icons = IconCache::shared();
         folders.update(cx, |f, _| {
-            f.set_handlers(command.clone(), drop.clone());
+            f.set_handlers(on_command.clone(), on_drop.clone());
             f.set_icons(icons.clone());
-        });
-        files_table.update(cx, |t, _| t.delegate_mut().set_icons(icons));
-        let drop_for_files = drop.clone();
-        files_table.update(cx, |t, _| t.delegate_mut().set_handlers(command.clone(), drop));
-        files.update(cx, |f, _| {
-            f.set_command_handler(command);
-            f.set_drop_handler(drop_for_files);
         });
 
         let dock = cx.new(|cx| DockArea::new("platzwart", Some(1), window, cx).with_renderer(DockSkin::new(cx)));
+        let frame = |title: &'static str, kind: PanelKind| PanelFrame {
+            dock: dock.downgrade(),
+            title,
+            on_close: Rc::new({
+                let weak = weak.clone();
+                move |window, cx| {
+                    weak.update(cx, |this, cx| this.set_panel_open(kind, false, window, cx)).ok();
+                }
+            }),
+        };
+        folders.update(cx, |f, _| f.set_frame(frame("Ordner", PanelKind::Folders)));
+        treemap.update(cx, |t, _| t.set_frame(frame("Treemap", PanelKind::Treemap)));
+        details.update(cx, |d, _| d.set_frame(frame("Details", PanelKind::Details)));
         dock.update(cx, |area, cx| {
-            area.set_center(DockLayout::tabs().panel_view(panel_handle(files.clone()), cx), window, cx);
-            area.set_dock(
-                DockPlacement::Left,
-                DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx),
-                window,
-                cx,
-            );
+            area.set_center(DockLayout::tabs(), window, cx);
+            area.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx), window, cx);
             area.set_dock(
                 DockPlacement::Right,
-                DockLayout::tabs().panel_view(panel_handle(treemap.clone()), cx),
+                DockLayout::v_split()
+                    .child(DockLayout::tabs().panel_view(panel_handle(treemap.clone()), cx), None)
+                    .child(DockLayout::tabs().panel_view(panel_handle(details.clone()), cx), Some(px(320.))),
                 window,
                 cx,
             );
@@ -179,7 +199,6 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
-            cx.observe(&files_table, |_, _, cx| cx.notify()),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
                 let FolderEvent::Selected(node) = event;
                 this.open_folder(*node, Origin::FolderTree, window, cx);
@@ -199,19 +218,27 @@ impl Platzwart {
                     this.select_in_list(node, cx);
                 }
             }),
-        ];
-        for input in [&fields.line, &fields.extensions, &fields.names, &fields.min_size, &fields.max_size] {
-            subscriptions.push(cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::Change => this.schedule_search(window, cx),
-                    InputEvent::PressEnter { .. } => this.run_search(cx),
-                    _ => {}
+            cx.subscribe_in(&search_line, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.schedule_search(window, cx),
+                InputEvent::PressEnter { .. } => this.run_search(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&terms, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    this.schedule_search(window, cx);
                 }
-            }));
-        }
-        subscriptions.push(cx.subscribe_in(&fields.terms, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::Change = event {
-                this.schedule_search(window, cx);
+            }),
+            cx.subscribe(&exclusion_editor, |this, _, ExclusionEditorEvent::Changed, cx| this.run_search(cx)),
+            cx.subscribe_in(&zoom_slider, window, |_, _, event: &SliderEvent, window, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                if let SliderValue::Single(percent) = value {
+                    zoom::set(percent / 100.0, window, cx);
+                }
+            }),
+        ];
+        subscriptions.push(cx.subscribe_in(&dock, window, |this, _, event: &DockEvent, window, cx| {
+            if let DockEvent::LayoutChanged = event {
+                this.tidy_docks(window, cx);
             }
         }));
 
@@ -233,27 +260,151 @@ impl Platzwart {
             scan_time: None,
             scan_cancelled: false,
             last_version: 0,
+            icons,
+            on_command,
+            on_drop,
             address,
-            fields,
+            search_line,
+            terms,
+            exclusion_editor,
             flags: SearchFlags::default(),
             search_expanded: false,
             search: None,
             pending_search: None,
             dock,
             folders,
-            files_table,
-            files,
             treemap,
+            details,
+            views: Vec::new(),
+            active: 0,
             current: 0,
             message: None,
-            exclusions: None,
+            exclusions: initial_exclusions,
+            pending_select: None,
+            settings_open: false,
+            zoom_slider,
             archive_jobs: Vec::new(),
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
         app.start_scan(window, cx);
+        app.new_view(window, cx);
         window.focus(&app.folders.focus_handle(cx), cx);
         app
+    }
+
+    // --- file views -------------------------------------------------------------
+
+    fn view(&self) -> Option<&FileView> {
+        self.views.get(self.active)
+    }
+
+    fn table(&self) -> Option<&Entity<TableState<FileList>>> {
+        self.view().map(|v| &v.table)
+    }
+
+    /// Open another "Dateien" panel next to the others; it becomes active.
+    fn new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+        let panel = cx.new(|cx| FilesPanel::new(table.clone(), cx));
+        let weak = cx.entity().downgrade();
+        let panel_id = panel.entity_id();
+        table.update(cx, |t, _| {
+            let list = t.delegate_mut();
+            list.set_handlers(self.on_command.clone(), self.on_drop.clone());
+            list.set_icons(self.icons.clone());
+        });
+        panel.update(cx, |p, _| {
+            p.set_command_handler(self.on_command.clone());
+            p.set_drop_handler(self.on_drop.clone());
+            p.set_frame(PanelFrame {
+                dock: self.dock.downgrade(),
+                title: "Dateien",
+                on_close: Rc::new(move |window, cx| {
+                    weak.update(cx, |this, cx| this.close_view(panel_id, window, cx)).ok();
+                }),
+            });
+        });
+        if let Some(tree) = self.tree.clone() {
+            let drives = self.drives.clone();
+            table.update(cx, |t, cx| {
+                t.delegate_mut().set_tree(tree.clone());
+                t.refresh(cx);
+            });
+            panel.update(cx, |p, cx| p.set_tree(tree, drives, cx));
+        }
+        self._subscriptions.push(cx.subscribe(&panel, move |this, panel, FilesEvent::Activated, cx| {
+            if let Some(ix) = this.views.iter().position(|v| v.panel == panel) {
+                this.activate_view(ix, cx);
+            }
+        }));
+        self._subscriptions.push(cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
+            if let TableEvent::ColumnWidthsChanged(widths) = event {
+                table.update(cx, |t, _| t.delegate_mut().remember_widths(widths));
+            }
+        }));
+        self._subscriptions.push(cx.observe(&table, |this, table, cx| {
+            if this.table() == Some(&table) {
+                this.update_details(cx);
+            }
+            cx.notify();
+        }));
+        self.dock.update(cx, |area, cx| {
+            area.add_panel_view(panel_handle(panel.clone()), DockPlacement::Center, None, window, cx)
+        });
+        self.views.push(FileView { panel, table });
+        self.active = self.views.len() - 1;
+        self.views.len() - 1
+    }
+
+    fn activate_view(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.views.len() {
+            return;
+        }
+        self.active = ix;
+        if let ListMode::Folder(folder) = self.views[ix].table.read(cx).delegate().mode() {
+            let folder = *folder;
+            if folder != self.current {
+                self.current = folder;
+                self.folders.update(cx, |f, cx| f.reveal(folder, cx));
+                self.treemap.update(cx, |t, cx| t.show(folder, cx));
+            }
+        }
+        self.update_details(cx);
+        cx.notify();
+    }
+
+    fn close_view(&mut self, panel_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.views.iter().position(|v| v.panel.entity_id() == panel_id) else { return };
+        let view = self.views.remove(ix);
+        self.dock.update(cx, |area, cx| area.remove_panel(view.panel, window, cx));
+        self.tidy_docks(window, cx);
+        self.active = self.active.min(self.views.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    /// The view a navigation goes to: the active one unless it is pinned,
+    /// else another unpinned one, else a new one.
+    fn navigation_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let pinned = |v: &FileView, cx: &App| v.panel.read(cx).pinned;
+        if let Some(view) = self.views.get(self.active)
+            && !pinned(view, cx)
+        {
+            return self.active;
+        }
+        match self.views.iter().position(|v| !pinned(v, cx)) {
+            Some(ix) => {
+                self.active = ix;
+                ix
+            }
+            None => self.new_view(window, cx),
+        }
+    }
+
+    fn update_details(&mut self, cx: &mut Context<Self>) {
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        let current = self.current;
+        self.details.update(cx, |d, cx| d.show(selection, current, cx));
     }
 
     // --- scanning ------------------------------------------------------------
@@ -264,6 +415,7 @@ impl Platzwart {
         self.scanned_drives = roots.len();
         let (tree, scanner) = scan::start(roots, excluded);
         let tree: SharedTree = Rc::new(std::cell::RefCell::new(tree));
+        tree.borrow_mut().set_exclusions(self.exclusions.as_deref());
 
         self.main_scan = Some(scanner);
         self.rescans.clear();
@@ -276,14 +428,17 @@ impl Platzwart {
         self.current = 0;
 
         self.folders.update(cx, |f, cx| f.set_tree(tree.clone(), cx));
-        self.files_table.update(cx, |t, cx| {
-            t.delegate_mut().set_tree(tree.clone());
-            t.refresh(cx);
-            cx.notify();
-        });
-        let drives = self.drives.clone();
-        self.files.update(cx, |f, cx| f.set_tree(tree.clone(), drives, cx));
-        self.treemap.update(cx, |t, cx| t.set_tree(tree, cx));
+        for view in &self.views {
+            let drives = self.drives.clone();
+            view.table.update(cx, |t, cx| {
+                t.delegate_mut().set_tree(tree.clone());
+                t.refresh(cx);
+            });
+            view.panel.update(cx, |p, cx| p.set_tree(tree.clone(), drives, cx));
+        }
+        self.treemap.update(cx, |t, cx| t.set_tree(tree.clone(), cx));
+        let icons = self.icons.clone();
+        self.details.update(cx, |d, cx| d.set_tree(tree, icons, cx));
         self.set_address(0, window, cx);
         cx.notify();
     }
@@ -308,7 +463,7 @@ impl Platzwart {
     /// Pull scan results and search hits into the views.
     fn tick(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let mut busy = false;
+        let mut busy = !self.archive_jobs.is_empty();
 
         if let Some(scanner) = &mut self.main_scan {
             busy = true;
@@ -321,10 +476,6 @@ impl Platzwart {
             busy = true;
             !scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET)
         });
-
-        if !self.archive_jobs.is_empty() {
-            busy = true;
-        }
 
         let mut hits_changed = false;
         if let Some(active) = &mut self.search
@@ -348,15 +499,24 @@ impl Platzwart {
             self.apply_search_filter(cx);
         }
 
+        if let Some(path) = self.pending_select.clone()
+            && let Some(node) = tree.borrow().find_path(&path)
+        {
+            self.pending_select = None;
+            self.select_in_list(node, cx);
+        }
         let version = tree.borrow().version();
         if version != self.last_version {
             self.last_version = version;
             self.folders.update(cx, |f, cx| f.refresh(cx));
-            self.files_table.update(cx, |t, cx| {
-                t.delegate_mut().rebuild();
-                cx.notify();
-            });
+            for view in &self.views {
+                view.table.update(cx, |t, cx| {
+                    t.delegate_mut().rebuild();
+                    cx.notify();
+                });
+            }
             self.treemap.update(cx, |_, cx| cx.notify());
+            self.update_details(cx);
             busy = true;
         }
         if busy {
@@ -377,12 +537,17 @@ impl Platzwart {
         if !tree.borrow().node(node).is_dir() {
             return;
         }
+        let ix = self.navigation_target(window, cx);
         self.current = node;
         let flat = self.flags.flat && self.search.is_some();
-        self.files_table.update(cx, |t, cx| {
+        let table = self.views[ix].table.clone();
+        table.update(cx, |t, cx| {
             if !flat {
+                let refresh = matches!(t.delegate().mode(), ListMode::Flat(_));
                 t.delegate_mut().set_mode(ListMode::Folder(node));
-                t.refresh(cx);
+                if refresh {
+                    t.refresh(cx);
+                }
             }
             t.scroll_to_row(0, cx);
             cx.notify();
@@ -394,6 +559,7 @@ impl Platzwart {
             self.treemap.update(cx, |t, cx| t.show(node, cx));
         }
         self.set_address(node, window, cx);
+        self.update_details(cx);
         cx.notify();
     }
 
@@ -441,13 +607,15 @@ impl Platzwart {
     }
 
     fn select_in_list(&mut self, node: NodeId, cx: &mut Context<Self>) {
-        self.files_table.update(cx, |t, cx| {
-            t.delegate_mut().select_only(node);
-            if let Some(row) = t.delegate().row_of(node) {
-                t.scroll_to_row(row, cx);
-            }
-            cx.notify();
-        });
+        if let Some(table) = self.table().cloned() {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().select_only(node);
+                if let Some(row) = t.delegate().row_of(node) {
+                    t.scroll_to_row(row, cx);
+                }
+                cx.notify();
+            });
+        }
         self.treemap.update(cx, |t, cx| t.highlight(Some(node), cx));
     }
 
@@ -459,6 +627,7 @@ impl Platzwart {
             (tree.node(node).is_dir(), tree.path(node))
         };
         if is_dir {
+            // Inside a pinned panel, opening a folder also goes to another panel.
             self.open_folder(node, Origin::Other, window, cx);
         } else {
             shell::open(&path, cx);
@@ -467,10 +636,10 @@ impl Platzwart {
 
     // --- commands ------------------------------------------------------------
 
-    /// The entries a command on `node` applies to: the list selection if
-    /// `node` is part of it, else just `node`.
+    /// The entries a command on `node` applies to: the active list's
+    /// selection if `node` is part of it, else just `node`.
     fn targets(&self, node: NodeId, cx: &App) -> Vec<NodeId> {
-        let selection = self.files_table.read(cx).delegate().selection();
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
         if selection.contains(&node) { selection } else { vec![node] }
     }
 
@@ -514,9 +683,7 @@ impl Platzwart {
                     None => self.message = Some("Keine Dateien in der Zwischenablage".into()),
                 }
             }
-            Command::Archive => {
-                self.open_archive_dialog(&targets, window, cx);
-            }
+            Command::Archive => self.open_archive_dialog(&targets, window, cx),
         }
         cx.notify();
     }
@@ -693,9 +860,9 @@ impl Platzwart {
 
     fn search_options(&self, cx: &App) -> (SearchOptions, Exclusions) {
         let terms = if self.search_expanded {
-            self.fields.terms.read(cx).value().lines().map(String::from).collect()
+            self.terms.read(cx).value().lines().map(String::from).collect()
         } else {
-            vec![self.fields.line.read(cx).value().to_string()]
+            vec![self.search_line.read(cx).value().to_string()]
         };
         let options = SearchOptions {
             terms,
@@ -704,29 +871,20 @@ impl Platzwart {
             whole_word: self.flags.whole_word,
             contents: self.flags.contents,
         };
-        // Exclusions apply whether or not the panel is open, and without terms.
-        let value = |e: &Entity<InputState>| e.read(cx).value().to_string();
-        let exclusions = Exclusions {
-            extensions: Exclusions::parse_extensions(&value(&self.fields.extensions)),
-            names: Exclusions::parse_names(&value(&self.fields.names)),
-            min_size: model::parse_size(&value(&self.fields.min_size)),
-            max_size: model::parse_size(&value(&self.fields.max_size)),
-        };
-        (options, exclusions)
+        (options, self.exclusion_editor.read(cx).exclusions().clone())
     }
 
-    /// Hide excluded entries in tree and list (also without a search).
+    /// Hide excluded entries everywhere and leave them out of all sizes.
     fn apply_exclusions(&mut self, exclusions: Exclusions, cx: &mut Context<Self>) {
         let active = (!exclusions.is_empty()).then(|| Rc::new(exclusions));
-        if active.as_deref().map(exclusions_key) == self.exclusions.as_deref().map(exclusions_key) {
+        if active.as_deref() == self.exclusions.as_deref() {
             return;
         }
-        self.exclusions = active.clone();
-        self.folders.update(cx, |f, cx| f.set_exclusions(active.clone(), cx));
-        self.files_table.update(cx, |t, cx| {
-            t.delegate_mut().set_exclusions(active);
-            cx.notify();
-        });
+        self.exclusions = active;
+        if let Some(tree) = &self.tree {
+            tree.borrow_mut().set_exclusions(self.exclusions.as_deref());
+        }
+        self.tick(cx);
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -759,7 +917,7 @@ impl Platzwart {
         self.apply_search_filter(cx);
     }
 
-    /// Restrict tree and list to the hits (or show them flat).
+    /// Restrict tree and lists to the hits (the active list may show them flat).
     fn apply_search_filter(&mut self, cx: &mut Context<Self>) {
         let (Some(tree), Some(active)) = (self.tree.clone(), &self.search) else { return };
         let visible = Rc::new(search::with_ancestors(&tree.borrow(), &active.hits));
@@ -767,17 +925,23 @@ impl Platzwart {
         let hits = active.hits.clone();
         let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), cx));
-        self.files_table.update(cx, |t, cx| {
-            let list = t.delegate_mut();
-            let mode = if flat { ListMode::Flat(hits) } else { ListMode::Folder(current) };
-            let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
-            list.set_filter(Some(visible));
-            list.set_mode(mode);
-            if refresh {
-                t.refresh(cx);
-            }
-            cx.notify();
-        });
+        for (ix, view) in self.views.iter().enumerate() {
+            let (visible, hits) = (visible.clone(), hits.clone());
+            let is_active = ix == self.active;
+            view.table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_filter(Some(visible));
+                if is_active {
+                    let mode = if flat { ListMode::Flat(hits) } else { ListMode::Folder(current) };
+                    let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
+                    list.set_mode(mode);
+                    if refresh {
+                        t.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -786,27 +950,62 @@ impl Platzwart {
         self.pending_search = None;
         let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(None, cx));
-        self.files_table.update(cx, |t, cx| {
-            let list = t.delegate_mut();
-            let refresh = matches!(list.mode(), ListMode::Flat(_));
-            list.set_filter(None);
-            list.set_mode(ListMode::Folder(current));
-            if refresh {
-                t.refresh(cx);
-            }
-            cx.notify();
-        });
+        for view in &self.views {
+            view.table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                let was_flat = matches!(list.mode(), ListMode::Flat(_));
+                list.set_filter(None);
+                if was_flat {
+                    list.set_mode(ListMode::Folder(current));
+                    t.refresh(cx);
+                }
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
     fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = &self.fields;
-        for input in [&f.line, &f.extensions, &f.names, &f.min_size, &f.max_size] {
-            input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.search_line.update(cx, |i, cx| i.set_value("", window, cx));
+        self.terms.update(cx, |i, cx| i.set_value("", window, cx));
+        // Emits Changed, which runs the (now empty) search.
+        self.exclusion_editor.update(cx, |e, cx| e.clear(window, cx));
+    }
+
+    fn toggle_flag(&mut self, flag: fn(&mut SearchFlags) -> &mut bool, cx: &mut Context<Self>) {
+        let value = flag(&mut self.flags);
+        *value = !*value;
+        if self.search.is_some() || !self.search_line.read(cx).value().trim().is_empty() {
+            self.run_search(cx);
         }
-        f.terms.update(cx, |i, cx| i.set_value("", window, cx));
-        self.apply_exclusions(Exclusions::default(), cx);
-        self.clear_search(cx);
+        cx.notify();
+    }
+
+    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_expanded = !self.search_expanded;
+        if self.search_expanded {
+            // Carry the single line over into the multi-line field.
+            let line = self.search_line.read(cx).value().to_string();
+            if self.terms.read(cx).value().trim().is_empty() {
+                self.terms.update(cx, |t, cx| t.set_value(line, window, cx));
+            }
+            window.focus(&self.terms.focus_handle(cx), cx);
+        } else {
+            let first = self.terms.read(cx).value().lines().next().unwrap_or_default().to_string();
+            self.search_line.update(cx, |t, cx| t.set_value(first, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_grouping(&mut self, cx: &mut Context<Self>) {
+        if let Some(table) = self.table().cloned() {
+            table.update(cx, |t, cx| {
+                let grouped = !t.delegate().is_grouped();
+                t.delegate_mut().set_grouped(grouped);
+                t.refresh(cx);
+                cx.notify();
+            });
+        }
     }
 
     // --- archive -----------------------------------------------------------------
@@ -910,37 +1109,331 @@ impl Platzwart {
         cx.notify();
     }
 
-    fn toggle_flag(&mut self, flag: fn(&mut SearchFlags) -> &mut bool, cx: &mut Context<Self>) {
-        let value = flag(&mut self.flags);
-        *value = !*value;
-        if self.search.is_some() || !self.fields.line.read(cx).value().trim().is_empty() {
-            self.run_search(cx);
-        }
-        cx.notify();
-    }
+    // --- new folders and files -------------------------------------------------
 
-    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_expanded = !self.search_expanded;
-        if self.search_expanded {
-            // Carry the single line over into the multi-line field.
-            let line = self.fields.line.read(cx).value().to_string();
-            if self.fields.terms.read(cx).value().trim().is_empty() {
-                self.fields.terms.update(cx, |t, cx| t.set_value(line, window, cx));
+    /// Ask for a name (prefilled with a free one) and create the entry in the
+    /// folder shown; it is selected once the folder has been read again.
+    fn new_entry(&mut self, kind: NewKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let folder = self.current;
+        if folder == tree.borrow().root() {
+            self.message = Some("Zum Anlegen zuerst einen Ordner öffnen".into());
+            return cx.notify();
+        }
+        let dir = tree.borrow().path(folder);
+        let name = free_name(&dir, kind.default_name());
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
+        // Select the name without the extension, like Explorer.
+        let stem_len = name.rfind('.').filter(|_| kind != NewKind::Folder).unwrap_or(name.len());
+        input.update(cx, |i, cx| i.set_selected_range(0..stem_len, cx));
+
+        let weak = cx.entity().downgrade();
+        let confirm = {
+            let (input, weak, dir) = (input.clone(), weak.clone(), dir.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let name = input.read(cx).value().trim().to_string();
+                let dir = dir.clone();
+                weak.update(cx, |this, cx| this.create_entry(kind, folder, &dir, &name, cx)).ok();
+                window.close_dialog(cx);
+            })
+        };
+        let enter = confirm.clone();
+        self._subscriptions.push(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                enter(window, cx);
             }
-            window.focus(&self.fields.terms.focus_handle(cx), cx);
-        } else {
-            let first = self.fields.terms.read(cx).value().lines().next().unwrap_or_default().to_string();
-            self.fields.line.update(cx, |t, cx| t.set_value(first, window, cx));
+        }));
+        let dialog_input = input.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let ok = confirm.clone();
+            dialog
+                .title(kind.title())
+                .w(px(440.))
+                .child(Input::new(&dialog_input))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("new-cancel").label("Abbrechen").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("new-ok").primary().label("Anlegen").on_click(move |_, window, cx| ok(window, cx))),
+                )
+        });
+        window.focus(&input.focus_handle(cx), cx);
+    }
+
+    fn create_entry(&mut self, kind: NewKind, folder: NodeId, dir: &std::path::Path, name: &str, cx: &mut Context<Self>) {
+        if name.is_empty() || name.contains(['/', '\\']) {
+            self.message = Some("Ungültiger Name".into());
+            return cx.notify();
+        }
+        let path = dir.join(name);
+        let result = match kind {
+            NewKind::Folder => std::fs::create_dir(&path),
+            _ => std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, kind.content())),
+        };
+        match result {
+            Ok(()) => {
+                self.message = Some(format!("Angelegt: {}", path.display()).into());
+                self.pending_select = Some(path);
+                self.rescan(&[folder], cx);
+            }
+            Err(err) => self.message = Some(format!("Anlegen fehlgeschlagen: {err}").into()),
         }
         cx.notify();
     }
 
-    fn toggle_grouping(&mut self, cx: &mut Context<Self>) {
-        self.files_table.update(cx, |t, cx| {
-            let grouped = !t.delegate().is_grouped();
-            t.delegate_mut().set_grouped(grouped);
-            t.refresh(cx);
+    fn render_new_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        Button::new("new")
+            .ghost()
+            .icon(Icon::new(IconName::Plus))
+            .tooltip("Neu anlegen (Strg+Umschalt+N: Ordner, Strg+Alt+N: Textdokument)")
+            .dropdown_menu(move |menu, _, _| {
+                NewKind::ALL.iter().fold(menu, |menu, &kind| {
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(kind.menu_label()).on_click(move |_, window, cx| {
+                        weak.update(cx, |this, cx| this.new_entry(kind, window, cx)).ok();
+                    }))
+                })
+            })
+            .into_any_element()
+    }
+
+    // --- address bar -------------------------------------------------------------
+
+    /// A breadcrumb while the field is not focused; the path as text (to
+    /// copy, paste or type) with a list of places while it is.
+    fn render_address(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.address.focus_handle(cx).is_focused(window);
+        let theme = cx.theme().clone();
+        let Some(tree) = self.tree.clone() else { return div().flex_1().into_any_element() };
+
+        if !focused {
+            let tree = tree.borrow();
+            let chain: Vec<NodeId> = tree.ancestors_and_self(self.current).collect::<Vec<_>>().into_iter().rev().collect();
+            let mut crumbs = h_flex().gap_0p5().min_w(px(0.)).overflow_hidden();
+            for (i, &node) in chain.iter().enumerate() {
+                if i > 0 {
+                    crumbs = crumbs.child(Icon::new(IconName::ChevronRight).xsmall().text_color(theme.muted_foreground));
+                }
+                crumbs = crumbs.child(
+                    div()
+                        .id(("crumb", node as usize))
+                        .px_1()
+                        .rounded_sm()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .child(tree.display_name(node).to_string())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_folder(node, Origin::Other, window, cx))),
+                );
+            }
+            // A click beside the crumbs switches to the text field.
+            return h_flex()
+                .id("breadcrumb")
+                .flex_1()
+                .min_w(px(200.))
+                .h(px(32.))
+                .px_2()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.input)
+                .bg(theme.background)
+                .text_sm()
+                .cursor_text()
+                .child(crumbs)
+                .child(div().flex_1().h_full())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        let address = this.address.clone();
+                        window.focus(&address.focus_handle(cx), cx);
+                        address.update(cx, |i, cx| i.select_all(window, cx));
+                        cx.notify();
+                    }),
+                )
+                .into_any_element();
+        }
+
+        // Places to jump to: the user folder first, then the known folders and drives.
+        let mut places: Vec<(String, PathBuf, IconName)> = Vec::new();
+        if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+            let home = PathBuf::from(home);
+            let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            places.push((format!("Benutzerordner ({name})"), home, IconName::House));
+        }
+        places.extend(browse::known_folders().into_iter().map(|(label, path)| (label, path, IconName::Folder)));
+        places.extend(self.drives.iter().filter(|d| d.scanned()).map(|d| (d.label.clone(), d.root.clone(), IconName::HardDrive)));
+
+        let list = places.into_iter().enumerate().map(|(ix, (label, path, icon))| {
+            h_flex()
+                .id(("place", ix))
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(div().flex_1().child(label))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(path.display().to_string()))
+                // On mouse down, before the field loses focus and the list closes.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.go_to_path(&path, window, cx);
+                        window.blur(cx);
+                    }),
+                )
+        });
+        let card = deferred(
+            v_flex()
+                .id("address-places")
+                .absolute()
+                .top(px(36.))
+                .left_0()
+                .w(px(560.))
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .text_sm()
+                .shadow_lg()
+                .occlude()
+                .children(list),
+        )
+        .with_priority(1);
+        div().relative().flex_1().min_w(px(200.)).child(Input::new(&self.address)).child(card).into_any_element()
+    }
+
+    fn go_to_path(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tree.as_ref().and_then(|t| t.borrow().find_path(path));
+        match found {
+            Some(node) => self.open_folder(node, Origin::Other, window, cx),
+            None => {
+                self.message = Some(format!("„{}“ nicht gefunden (noch nicht gescannt?)", path.display()).into());
+                cx.notify();
+            }
+        }
+    }
+
+    // --- settings ------------------------------------------------------------------
+
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            let percent = zoom::factor(cx) * 100.0;
+            self.zoom_slider.update(cx, |s, cx| s.set_value(percent, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn add_file_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current;
+        let ix = self.new_view(window, cx);
+        self.views[ix].table.update(cx, |t, cx| {
+            t.delegate_mut().set_mode(ListMode::Folder(current));
             cx.notify();
+        });
+    }
+
+    /// The gear: a small card with the panels to show, and the zoom.
+    fn render_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let button = Button::new("settings")
+            .ghost()
+            .icon(Icon::new(IconName::Settings))
+            .tooltip("Einstellungen")
+            .selected(self.settings_open)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
+        let card = self.settings_open.then(|| {
+            let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+            let panels: Vec<_> = [(PanelKind::Folders, "Ordner"), (PanelKind::Treemap, "Treemap"), (PanelKind::Details, "Details")]
+                .into_iter()
+                .map(|(kind, label)| {
+                    Checkbox::new(label)
+                        .label(label)
+                        .checked(self.panel_open(kind, cx))
+                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                            this.set_panel_open(kind, *checked, window, cx)
+                        }))
+                })
+                .collect();
+            let percent = (zoom::factor(cx) * 100.0).round();
+            deferred(
+                v_flex()
+                    .id("settings-card")
+                    .absolute()
+                    .top(px(40.))
+                    .right_0()
+                    .w(px(300.))
+                    .p_3()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .text_sm()
+                    .shadow_lg()
+                    .occlude()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.toggle_settings(window, cx);
+                        }
+                    }))
+                    .child(heading("Panels"))
+                    .children(panels)
+                    .child(
+                        Button::new("add-files-panel")
+                            .small()
+                            .icon(Icon::new(IconName::Plus))
+                            .label("Weiteres Dateien-Panel")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_file_view(window, cx))),
+                    )
+                    .child(div().h(px(4.)))
+                    .child(heading("Zoom – auch mit Strg + Mausrad"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Slider::new(&self.zoom_slider)))
+                            .child(div().w(px(44.)).text_right().child(format!("{percent} %")))
+                            .child(Button::new("zoom-reset").xsmall().label("100 %").on_click(cx.listener(|this, _, window, cx| {
+                                zoom::set(1.0, window, cx);
+                                this.zoom_slider.update(cx, |s, cx| s.set_value(100.0, window, cx));
+                            }))),
+                    ),
+            )
+            .with_priority(1)
+        });
+        div().relative().child(button).children(card).into_any_element()
+    }
+
+    // --- docks -------------------------------------------------------------------
+
+    /// A dock whose last panel was closed or dragged away folds up; one that
+    /// gets a panel opens again (keeping its size).
+    fn tidy_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.update(cx, |area, cx| {
+            for placement in [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom] {
+                if !area.has_dock(placement) {
+                    continue;
+                }
+                let empty = area.is_empty(placement, cx);
+                if empty == area.is_dock_open(placement) {
+                    area.toggle_dock(placement, window, cx);
+                }
+            }
         });
     }
 
@@ -949,8 +1442,8 @@ impl Platzwart {
     fn panel_id(&self, kind: PanelKind) -> PanelId {
         match kind {
             PanelKind::Folders => PanelId::from(self.folders.entity_id()),
-            PanelKind::Files => PanelId::from(self.files.entity_id()),
             PanelKind::Treemap => PanelId::from(self.treemap.entity_id()),
+            PanelKind::Details => PanelId::from(self.details.entity_id()),
         }
     }
 
@@ -958,21 +1451,20 @@ impl Platzwart {
         self.dock.read(cx).panel(self.panel_id(kind)).is_some()
     }
 
-    fn toggle_panel(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.panel_open(kind, cx);
-        let (folders, files, treemap) = (self.folders.clone(), self.files.clone(), self.treemap.clone());
+    fn set_panel_open(&mut self, kind: PanelKind, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_open(kind, cx) == open {
+            return;
+        }
+        let (folders, treemap, details) = (self.folders.clone(), self.treemap.clone(), self.details.clone());
         self.dock.update(cx, |area, cx| match (kind, open) {
-            (PanelKind::Folders, true) => area.remove_panel(folders, window, cx),
-            (PanelKind::Files, true) => area.remove_panel(files, window, cx),
-            (PanelKind::Treemap, true) => area.remove_panel(treemap, window, cx),
-            (PanelKind::Folders, false) => {
-                area.add_panel_view(panel_handle(folders), DockPlacement::Left, None, window, cx)
-            }
-            (PanelKind::Files, false) => area.add_panel_view(panel_handle(files), DockPlacement::Center, None, window, cx),
-            (PanelKind::Treemap, false) => {
-                area.add_panel_view(panel_handle(treemap), DockPlacement::Right, None, window, cx)
-            }
+            (PanelKind::Folders, false) => area.remove_panel(folders, window, cx),
+            (PanelKind::Treemap, false) => area.remove_panel(treemap, window, cx),
+            (PanelKind::Details, false) => area.remove_panel(details, window, cx),
+            (PanelKind::Folders, true) => area.add_panel_view(panel_handle(folders), DockPlacement::Left, None, window, cx),
+            (PanelKind::Treemap, true) => area.add_panel_view(panel_handle(treemap), DockPlacement::Right, None, window, cx),
+            (PanelKind::Details, true) => area.add_panel_view(panel_handle(details), DockPlacement::Right, None, window, cx),
         });
+        self.tidy_docks(window, cx);
         cx.notify();
     }
 
@@ -997,7 +1489,8 @@ impl Platzwart {
     /// Left part of the status bar, like the classic Explorer: item count and
     /// size, or what is selected.
     fn selection_status(&self, tree: &FsTree, cx: &App) -> String {
-        let list = self.files_table.read(cx).delegate();
+        let Some(table) = self.table() else { return String::new() };
+        let list = table.read(cx).delegate();
         if list.is_this_pc() {
             return format!("{} Laufwerke", self.drives.len());
         }
@@ -1015,24 +1508,93 @@ impl Platzwart {
         }
     }
 
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let flags = self.flags;
-        let grouped = self.files_table.read(cx).delegate().is_grouped();
-        let scan_button = if self.main_scan.is_some() {
-            Button::new("cancel").label("Abbrechen").on_click(cx.listener(|this, _, _, cx| this.cancel_scan(cx)))
-        } else {
-            Button::new("rescan").label("Neu scannen").on_click(cx.listener(|this, _, window, cx| this.start_scan(window, cx)))
-        };
         let toggle = |id: &'static str, icon: IconName, tooltip: &'static str, on: bool| {
-            Button::new(id).small().ghost().icon(Icon::new(icon)).tooltip(tooltip).selected(on)
+            Button::new(id).xsmall().ghost().icon(Icon::new(icon)).tooltip(tooltip).selected(on)
         };
-        let weak = cx.entity().downgrade();
-        let panel_states = [
-            (PanelKind::Folders, "Ordner", self.panel_open(PanelKind::Folders, cx)),
-            (PanelKind::Files, "Dateien", self.panel_open(PanelKind::Files, cx)),
-            (PanelKind::Treemap, "Treemap", self.panel_open(PanelKind::Treemap, cx)),
-        ];
+        let expand = toggle(
+            "expand",
+            if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown },
+            "Mehrere Suchbegriffe, Ausschlüsse und Dateigröße",
+            self.search_expanded || self.exclusions.is_some(),
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
+        let switches = h_flex()
+            .gap_0p5()
+            .child(toggle("regex", IconName::Regex, "Regulärer Ausdruck", flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
+            .child(toggle("case", IconName::CaseSensitive, "Groß-/Kleinschreibung beachten", flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
+            .child(toggle("word", IconName::WholeWord, "Nur ganze Wörter", flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
+            .child(toggle("contents", IconName::FileText, "Im Dateiinhalt suchen", flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
+            .child(toggle("flat", IconName::List, "Treffer als flache Liste", flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))));
+
+        let field = Input::new(&self.search_line)
+            .prefix(expand)
+            .suffix(switches)
+            .disabled(self.search_expanded);
+
+        // Expanded: a card floating under the field, above the panels.
+        let card = self.search_expanded.then(|| {
+            deferred(
+                v_flex()
+                    .id("search-card")
+                    .absolute()
+                    .top(px(38.))
+                    .right_0()
+                    .w(px(640.))
+                    .p_3()
+                    .gap_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .shadow_lg()
+                    .occlude()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.toggle_expanded(window, cx);
+                        }
+                    }))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("Suchbegriffe – einer pro Zeile, ein Treffer genügt"))
+                            .child(Textarea::new(&self.terms)),
+                    )
+                    .child(self.exclusion_editor.clone())
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(Button::new("search-reset").small().label("Zurücksetzen").on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx))))
+                            .child(Button::new("search-close").small().primary().label("Fertig").on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
+                    ),
+            )
+            .with_priority(1)
+        });
+
+        div().relative().w(px(440.)).child(field).children(card).into_any_element()
+    }
+
+    fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let grouped = self.table().is_some_and(|t| t.read(cx).delegate().is_grouped());
+        let scan_button = if self.main_scan.is_some() {
+            Button::new("scan")
+                .ghost()
+                .icon(Icon::new(IconName::CircleStop))
+                .tooltip("Scan abbrechen")
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_scan(cx)))
+        } else {
+            Button::new("scan")
+                .ghost()
+                .icon(Icon::new(IconName::RefreshCw))
+                .tooltip("Neu scannen")
+                .on_click(cx.listener(|this, _, window, cx| this.start_scan(window, cx)))
+        };
+        let search = self.render_search(cx);
+        let theme = cx.theme();
 
         h_flex()
             .p_2()
@@ -1040,91 +1602,25 @@ impl Platzwart {
             .border_b_1()
             .border_color(theme.border)
             .child(Button::new("up").ghost().icon(Icon::new(IconName::ArrowUp)).tooltip("Übergeordneter Ordner").on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))))
-            .child(div().flex_1().min_w(px(200.)).child(Input::new(&self.address)))
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .child(div().w(px(260.)).child(Input::new(&self.fields.line).disabled(self.search_expanded)))
-                    .child(toggle("regex", IconName::Regex, "Regulärer Ausdruck", flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
-                    .child(toggle("case", IconName::CaseSensitive, "Groß-/Kleinschreibung beachten", flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
-                    .child(toggle("word", IconName::WholeWord, "Nur ganze Wörter", flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
-                    .child(toggle("contents", IconName::FileText, "Im Dateiinhalt suchen", flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
-                    .child(toggle("flat", IconName::List, "Treffer als flache Liste", flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))))
-                    .child(
-                        toggle(
-                            "expand",
-                            if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown },
-                            "Mehrere Suchbegriffe und Ausschlüsse",
-                            self.search_expanded || self.exclusions.is_some(),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx))),
-                    ),
-            )
+            .child(self.render_address(window, cx))
+            .child(search)
             .child(
                 Button::new("group")
+                    .ghost()
                     .icon(Icon::new(IconName::CalendarDays))
-                    .label("Gruppieren")
                     .tooltip("Nach Aktualität gruppieren (Heute, Gestern, Letzte Woche …)")
                     .selected(grouped)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_grouping(cx))),
             )
+            .child(self.render_new_button(cx))
             .child(scan_button)
-            .child(Button::new("view").label("Ansicht").dropdown_menu(move |menu, _, _| {
-                panel_states.iter().fold(menu, |menu, &(kind, label, open)| {
-                    let weak = weak.clone();
-                    menu.item(PopupMenuItem::new(label).checked(open).on_click(move |_, window, cx| {
-                        weak.update(cx, |this, cx| this.toggle_panel(kind, window, cx)).ok();
-                    }))
-                })
-            }))
-            .into_any_element()
-    }
-
-    fn render_search_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let field = |label: &'static str, input: &Entity<InputState>| {
-            v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(label)).child(Input::new(input).small())
-        };
-        h_flex()
-            .items_start()
-            .gap_4()
-            .p_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap_1()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Suchbegriffe – einer pro Zeile, ein Treffer genügt"))
-                    .child(Textarea::new(&self.fields.terms)),
-            )
-            .child(
-                v_flex()
-                    .w(px(360.))
-                    .gap_2()
-                    .child(field("Dateiendungen ausschließen", &self.fields.extensions))
-                    .child(field("Namen ausschließen (Ordner oder Dateien)", &self.fields.names))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(field("Mindestgröße", &self.fields.min_size)))
-                            .child(div().flex_1().child(field("Höchstgröße", &self.fields.max_size))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .pt_4()
-                    .child(Button::new("search-go").primary().label("Suchen").on_click(cx.listener(|this, _, _, cx| this.run_search(cx))))
-                    .child(Button::new("search-reset").label("Zurücksetzen").on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx)))),
-            )
+            .child(self.render_settings(window, cx))
             .into_any_element()
     }
 }
 
 impl Render for Platzwart {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (selection, scan) = match &self.tree {
             Some(tree) => {
@@ -1147,8 +1643,7 @@ impl Render for Platzwart {
         let archive = self.archive_jobs.first().map(|job| job.status());
         let exclusions_note = self.exclusions.as_ref().map(|_| "Ausschlüsse aktiv");
 
-        let toolbar = self.render_toolbar(cx);
-        let search_panel = self.search_expanded.then(|| self.render_search_panel(cx));
+        let toolbar = self.render_toolbar(window, cx);
         let status_bar = h_flex()
             .px_3()
             .py_1()
@@ -1158,7 +1653,18 @@ impl Render for Platzwart {
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(div().flex_shrink_0().child(selection))
-            .children(exclusions_note.map(|note| div().flex_shrink_0().text_color(theme.warning).child(note)))
+            .children(exclusions_note.map(|note| {
+                div()
+                    .id("exclusions-note")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .text_color(theme.warning)
+                    .child(format!("{note} ×"))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Klicken, um die Ausschlüsse auszuschalten").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.exclusion_editor.update(cx, |e, cx| e.set_active(false, cx));
+                    }))
+            }))
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(middle))
             .children(archive.map(|status| {
                 h_flex()
@@ -1166,27 +1672,115 @@ impl Render for Platzwart {
                     .gap_2()
                     .text_color(theme.foreground)
                     .child(status)
-                    .child(
-                        Button::new("archive-stop")
-                            .xsmall()
-                            .label("Abbrechen")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))),
-                    )
+                    .child(Button::new("archive-stop").xsmall().label("Abbrechen").on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
             }))
             .child(div().flex_shrink_0().child(scan));
 
         v_flex()
             .size_full()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                let ctrl = k.modifiers.control || k.modifiers.platform;
+                if ctrl && k.key == "n" && k.modifiers.shift {
+                    this.new_entry(NewKind::Folder, window, cx);
+                    cx.stop_propagation();
+                } else if ctrl && k.key == "n" && k.modifiers.alt {
+                    this.new_entry(NewKind::Text, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(toolbar)
-            .children(search_panel)
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
+            // Strg + mouse wheel zooms, wherever the pointer is: caught before
+            // the lists below would scroll.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    |_, _, window, _| {
+                        window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
+                            let modifiers = event.modifiers;
+                            if phase != DispatchPhase::Capture || !(modifiers.control || modifiers.platform) {
+                                return;
+                            }
+                            let delta = match event.delta {
+                                ScrollDelta::Lines(d) => d.y,
+                                ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
+                            };
+                            if delta != 0.0 {
+                                zoom::set(zoom::factor(cx) + 0.05 * delta.signum(), window, cx);
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 }
 
-/// Comparable form of exclusions, to skip re-filtering when nothing changed.
-fn exclusions_key(e: &Exclusions) -> (Vec<String>, Vec<String>, Option<u64>, Option<u64>) {
-    (e.extensions.clone(), e.names.clone(), e.min_size, e.max_size)
+/// What "Neu" can create.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NewKind {
+    Folder,
+    Text,
+    Markdown,
+    Json,
+    Empty,
+}
+
+impl NewKind {
+    const ALL: [NewKind; 5] = [NewKind::Folder, NewKind::Text, NewKind::Markdown, NewKind::Json, NewKind::Empty];
+
+    fn menu_label(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Ordner                    Strg+Umschalt+N",
+            NewKind::Text => "Textdokument            Strg+Alt+N",
+            NewKind::Markdown => "Markdown-Dokument",
+            NewKind::Json => "JSON-Datei",
+            NewKind::Empty => "Leere Datei",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Neuer Ordner",
+            _ => "Neue Datei",
+        }
+    }
+
+    fn default_name(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Neuer Ordner",
+            NewKind::Text => "Neues Textdokument.txt",
+            NewKind::Markdown => "Neues Dokument.md",
+            NewKind::Json => "Neue Datei.json",
+            NewKind::Empty => "Neue Datei",
+        }
+    }
+
+    fn content(self) -> &'static [u8] {
+        match self {
+            NewKind::Json => b"{}\n",
+            _ => b"",
+        }
+    }
+}
+
+/// `name`, or `name (2)`, `name (3)` … whichever does not exist in `dir`.
+fn free_name(dir: &std::path::Path, name: &str) -> String {
+    if !dir.join(name).exists() {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|n| format!("{stem} ({n}){ext}"))
+        .find(|candidate| !dir.join(candidate).exists())
+        .unwrap_or_else(|| name.to_string())
 }

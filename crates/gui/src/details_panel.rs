@@ -1,0 +1,374 @@
+//! "Details": what is selected (or, with nothing selected, the folder shown):
+//! counts, total size, newest and oldest change, the split by file type and
+//! the largest files. A single file gets a preview — the image, or the start
+//! of a text file.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use platzwart_core::{FsTree, NodeId, NodeKind, format};
+
+use crate::icons::{self, IconCache, SharedIcons};
+use crate::model::{self, SharedTree};
+use crate::panels::PanelFrame;
+
+dock_panel!(DetailsPanel, "details", "Details");
+
+/// Folders are walked to the bottom, but not forever.
+const MAX_VISITED: usize = 3_000_000;
+/// While a scan grows the tree, recount at most this often.
+const RECOUNT_EVERY: Duration = Duration::from_secs(1);
+const TYPE_ROWS: usize = 8;
+const LARGEST: usize = 6;
+const PREVIEW_BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct Stats {
+    files: u64,
+    dirs: u64,
+    size: u64,
+    newest: i64,
+    oldest: i64,
+    /// Extension (lower case, "" for none) → (count, bytes).
+    by_type: Vec<(String, u64, u64)>,
+    largest: Vec<NodeId>,
+    truncated: bool,
+}
+
+enum Preview {
+    None,
+    Loading,
+    Image(PathBuf),
+    Text(String),
+}
+
+pub struct DetailsPanel {
+    tree: Option<SharedTree>,
+    icons: Option<SharedIcons>,
+    frame: Option<PanelFrame>,
+    focus: FocusHandle,
+    /// The entries described; empty means "the folder".
+    nodes: Vec<NodeId>,
+    folder: NodeId,
+    stats: Stats,
+    key: Option<(Vec<NodeId>, NodeId, u64)>,
+    counted_at: Option<Instant>,
+    preview: Preview,
+    _preview_task: Option<Task<()>>,
+}
+
+impl DetailsPanel {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            tree: None,
+            icons: None,
+            frame: None,
+            focus: cx.focus_handle(),
+            nodes: Vec::new(),
+            folder: 0,
+            stats: Stats::default(),
+            key: None,
+            counted_at: None,
+            preview: Preview::None,
+            _preview_task: None,
+        }
+    }
+
+    pub fn set_frame(&mut self, frame: PanelFrame) {
+        self.frame = Some(frame);
+    }
+
+    pub fn set_tree(&mut self, tree: SharedTree, icons: SharedIcons, cx: &mut Context<Self>) {
+        self.tree = Some(tree);
+        self.icons = Some(icons);
+        self.key = None;
+        cx.notify();
+    }
+
+    /// Describe `nodes`, or `folder` if nothing is selected. Cheap to call
+    /// often: it only recounts when the selection or the tree changed.
+    pub fn show(&mut self, nodes: Vec<NodeId>, folder: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let version = tree.borrow().version();
+        let same_subject = self.key.as_ref().is_some_and(|(n, f, _)| *n == nodes && *f == folder);
+        if same_subject {
+            let fresh = self.key.as_ref().is_some_and(|(_, _, v)| *v == version);
+            let recently = self.counted_at.is_some_and(|t| t.elapsed() < RECOUNT_EVERY);
+            if fresh || recently {
+                return;
+            }
+        }
+        self.stats = count(&tree.borrow(), if nodes.is_empty() { std::slice::from_ref(&folder) } else { &nodes });
+        self.counted_at = Some(Instant::now());
+        self.key = Some((nodes.clone(), folder, version));
+        if !same_subject {
+            self.load_preview(&tree.borrow(), &nodes, cx);
+        }
+        self.nodes = nodes;
+        self.folder = folder;
+        cx.notify();
+    }
+
+    fn load_preview(&mut self, tree: &FsTree, nodes: &[NodeId], cx: &mut Context<Self>) {
+        self._preview_task = None;
+        self.preview = Preview::None;
+        let [node] = nodes else { return };
+        if tree.node(*node).kind != NodeKind::File {
+            return;
+        }
+        let path = tree.path(*node);
+        match model::extension(tree.name(*node)).as_deref() {
+            Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff") => {
+                self.preview = Preview::Image(path);
+            }
+            _ => {
+                self.preview = Preview::Loading;
+                let read = cx.background_executor().spawn(async move { read_text_start(&path) });
+                self._preview_task = Some(cx.spawn(async move |this, cx| {
+                    let text = read.await;
+                    this.update(cx, |this, cx| {
+                        this.preview = text.map_or(Preview::None, Preview::Text);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+        }
+    }
+
+    fn render_body(&self, tree: &FsTree, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let s = &self.stats;
+        let muted = theme.muted_foreground;
+        let single = match self.nodes.as_slice() {
+            [node] => Some(*node),
+            [] => Some(self.folder),
+            _ => None,
+        };
+
+        let heading = match single {
+            Some(node) => {
+                let image = self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node, false, cx));
+                h_flex()
+                    .gap_2()
+                    .child(icons::icon_element(image, model::icon_for(tree, node, false), theme.primary))
+                    .child(
+                        v_flex()
+                            .min_w(px(0.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_ellipsis().overflow_hidden().whitespace_nowrap().child(tree.display_name(node).to_string()))
+                            .child(div().text_xs().text_color(muted).text_ellipsis().overflow_hidden().whitespace_nowrap().child(tree.path(node).display().to_string())),
+                    )
+                    .into_any_element()
+            }
+            None => div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} Elemente ausgewählt", format::count(self.nodes.len() as u64)))
+                .into_any_element(),
+        };
+
+        let fact = |label: &'static str, value: String| {
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .text_sm()
+                .child(div().text_color(muted).child(label))
+                .child(div().text_right().child(value))
+        };
+        let single_file = single.is_some_and(|n| tree.node(n).kind == NodeKind::File);
+        let mut facts = v_flex().gap_1().child(fact("Größe", format::bytes(s.size)));
+        if single_file {
+            let node = single.unwrap_or_default();
+            facts = facts
+                .child(fact("Typ", model::type_name(tree, node)))
+                .child(fact("Geändert", model::format_date(tree.node(node).modified)));
+        } else {
+            facts = facts
+                .child(fact("Dateien", format::count(s.files)))
+                .child(fact("Ordner", format::count(s.dirs)))
+                .child(fact("Neueste Änderung", model::format_date(s.newest)))
+                .child(fact("Älteste Änderung", model::format_date(s.oldest)));
+        }
+
+        let types = (!single_file && !s.by_type.is_empty()).then(|| {
+            let total = s.size.max(1);
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child("Nach Dateityp"))
+                .children(s.by_type.iter().map(|(ext, count, bytes)| {
+                    let share = *bytes as f32 / total as f32;
+                    let label = if ext.is_empty() { "ohne Endung".to_string() } else { format!(".{ext}") };
+                    v_flex()
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .text_xs()
+                                .child(div().child(label))
+                                .child(div().text_color(muted).child(format!("{} · {}", format::count(*count), format::bytes(*bytes)))),
+                        )
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .w_full()
+                                .rounded_sm()
+                                .bg(theme.muted)
+                                .child(div().h_full().rounded_sm().bg(theme.primary).w(relative(share))),
+                        )
+                }))
+        });
+
+        let largest = (!single_file && s.largest.len() > 1).then(|| {
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child("Größte Dateien"))
+                .children(s.largest.iter().map(|&n| {
+                    h_flex()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(tree.name(n).to_string()))
+                        .child(div().flex_shrink_0().text_color(muted).child(format::bytes(tree.node(n).size)))
+                }))
+        });
+
+        let preview = match &self.preview {
+            Preview::None => None,
+            Preview::Loading => Some(div().text_xs().text_color(muted).child("Lade Vorschau …").into_any_element()),
+            Preview::Image(path) => Some(
+                div()
+                    .w_full()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .p_1()
+                    .child(img(path.clone()).w_full().max_h(px(360.)).object_fit(ObjectFit::Contain))
+                    .into_any_element(),
+            ),
+            Preview::Text(text) => Some(
+                div()
+                    .w_full()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary)
+                    .p_2()
+                    .text_xs()
+                    .font_family(if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" })
+                    .child(text.clone())
+                    .into_any_element(),
+            ),
+        };
+
+        v_flex()
+            .gap_4()
+            .p_3()
+            .child(heading)
+            .children(preview)
+            .child(facts)
+            .children(types)
+            .children(largest)
+            .when(s.truncated, |this| {
+                this.child(div().text_xs().text_color(muted).child("Sehr viele Einträge – Statistik gekürzt."))
+            })
+            .into_any_element()
+    }
+}
+
+/// Totals over the given entries and everything below them.
+fn count(tree: &FsTree, roots: &[NodeId]) -> Stats {
+    let mut stats = Stats { oldest: i64::MAX, ..Default::default() };
+    let mut by_type: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut largest: Vec<NodeId> = Vec::new();
+    let mut stack: Vec<NodeId> = roots.to_vec();
+    let mut visited = 0usize;
+    let mut take = |stats: &mut Stats, id: NodeId| {
+        let node = tree.node(id);
+        match node.kind {
+            NodeKind::Dir => stats.dirs += 1,
+            NodeKind::File => {
+                stats.files += 1;
+                stats.size += node.size;
+                if node.modified > 0 {
+                    stats.newest = stats.newest.max(node.modified);
+                    stats.oldest = stats.oldest.min(node.modified);
+                }
+                let entry = by_type.entry(model::extension(tree.name(id)).unwrap_or_default()).or_default();
+                entry.0 += 1;
+                entry.1 += node.size;
+                if largest.len() < LARGEST || node.size > tree.node(*largest.last().unwrap_or(&id)).size {
+                    let at = largest.partition_point(|&l| tree.node(l).size >= node.size);
+                    largest.insert(at, id);
+                    largest.truncate(LARGEST);
+                }
+            }
+            NodeKind::Link => {}
+        }
+    };
+    let root_set: Vec<NodeId> = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        visited += 1;
+        if visited > MAX_VISITED {
+            stats.truncated = true;
+            break;
+        }
+        // The roots themselves count as entries unless a root is the folder shown.
+        if !(root_set.len() == 1 && root_set[0] == id && tree.node(id).is_dir()) {
+            take(&mut stats, id);
+        }
+        if tree.node(id).is_dir() {
+            stack.extend(tree.live_children(id));
+        }
+    }
+    if stats.oldest == i64::MAX {
+        stats.oldest = 0;
+    }
+    let mut types: Vec<(String, u64, u64)> = by_type.into_iter().map(|(e, (c, b))| (e, c, b)).collect();
+    types.sort_by_key(|(_, _, bytes)| std::cmp::Reverse(*bytes));
+    if types.len() > TYPE_ROWS {
+        let rest = types.split_off(TYPE_ROWS - 1);
+        let (count, bytes) = rest.iter().fold((0, 0), |(c, b), (_, rc, rb)| (c + rc, b + rb));
+        types.push(("…".to_string(), count, bytes));
+    }
+    stats.by_type = types;
+    stats.largest = largest;
+    stats
+}
+
+/// The start of a text file, or `None` for binary files.
+fn read_text_start(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut buf = vec![0u8; PREVIEW_BYTES];
+    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    buf.truncate(n);
+    if buf.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().take(60).collect();
+    Some(lines.join("\n"))
+}
+
+impl Focusable for DetailsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DetailsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), None, cx));
+        let body = match self.tree.clone() {
+            Some(tree) => self.render_body(&tree.borrow(), cx),
+            None => div().into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .children(frame)
+            .child(div().id("details-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().child(body))
+    }
+}

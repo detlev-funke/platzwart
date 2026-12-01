@@ -59,7 +59,11 @@ pub struct Node {
     pub has_errors: bool,
     /// Deleted after the scan; views skip it.
     pub removed: bool,
-    /// Logical size in bytes; for a directory the sum of everything below it.
+    /// Left out by the exclusions (itself or a folder above it); views
+    /// skip it and it counts for nothing in the totals.
+    pub hidden: bool,
+    /// Logical size in bytes; for a directory the sum of everything below it
+    /// that the exclusions leave visible.
     pub size: u64,
     /// Number of files below a directory (0 for files).
     pub files: u64,
@@ -99,6 +103,8 @@ pub struct FsTree {
     next_token: Arc<AtomicU32>,
     /// Folders scans of this tree skip.
     excluded: Arc<Vec<PathBuf>>,
+    /// What the views leave out; sizes and counts are without it.
+    filter: Option<crate::search::ExclusionMatcher>,
     /// Entries that could not be read so far.
     pub errors: u64,
     version: u64,
@@ -115,6 +121,7 @@ impl FsTree {
             tokens: Vec::new(),
             next_token: Arc::new(AtomicU32::new(0)),
             excluded: Arc::new(Vec::new()),
+            filter: None,
             errors: 0,
             version: 0,
         };
@@ -149,6 +156,7 @@ impl FsTree {
             state: if kind == NodeKind::Dir { DirState::Pending } else { DirState::Complete },
             has_errors: false,
             removed: false,
+            hidden: false,
             size,
             files: 0,
             dirs: 0,
@@ -172,9 +180,15 @@ impl FsTree {
 
         let first = self.nodes.len() as NodeId;
         let count = listing.entries.len() as u32;
-        let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
+        let parent_hidden = self.nodes[id as usize].hidden;
+        // Sizes and counts only include entries the exclusions leave visible.
+        let (mut bytes, mut files, mut visible_dirs, mut subdirs) = (0u64, 0u64, 0u64, 0u32);
         for entry in listing.entries {
+            let is_dir = entry.kind == NodeKind::Dir;
+            let hidden = parent_hidden
+                || self.filter.as_ref().is_some_and(|f| f.excludes(&entry.name, is_dir, entry.size));
             let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified);
+            self.nodes[child as usize].hidden = hidden;
             match entry.subdir {
                 Some(token) => {
                     let ix = token as usize;
@@ -182,8 +196,10 @@ impl FsTree {
                         self.tokens.resize(ix + 1, NO_NODE);
                     }
                     self.tokens[ix] = child;
-                    dirs += 1;
+                    subdirs += 1;
+                    visible_dirs += u64::from(!hidden);
                 }
+                None if hidden => {}
                 None => {
                     bytes += entry.size;
                     files += u64::from(entry.kind == NodeKind::File);
@@ -195,7 +211,8 @@ impl FsTree {
         node.first_child = first;
         node.child_count = count;
         node.state = DirState::Listed;
-        node.pending_subdirs = dirs as u32;
+        node.pending_subdirs = subdirs;
+        let dirs = visible_dirs;
 
         // The newest change below spreads up while it is newer than what the
         // ancestors already know (an ancestor is never older than its child).
@@ -208,7 +225,8 @@ impl FsTree {
 
         let failed = listing.errors > 0;
         self.errors += u64::from(listing.errors);
-        let mut ancestor = id;
+        // A hidden folder counts for nothing above it.
+        let mut ancestor = if parent_hidden { NO_NODE } else { id };
         while ancestor != NO_NODE {
             let n = &mut self.nodes[ancestor as usize];
             n.size += bytes;
@@ -218,10 +236,66 @@ impl FsTree {
             ancestor = n.parent;
         }
 
-        if dirs == 0 {
+        if subdirs == 0 {
             self.complete(id);
         }
         self.version += 1;
+    }
+
+    /// Hide what `exclusions` leave out, and count sizes, files and folders
+    /// without it; `None` (or empty exclusions) shows everything. Entries
+    /// arriving later are filtered as they come.
+    pub fn set_exclusions(&mut self, exclusions: Option<&crate::search::Exclusions>) {
+        let filter = exclusions.map(|e| e.matcher()).filter(|m| !m.is_empty());
+        if filter == self.filter {
+            return;
+        }
+        self.filter = filter;
+        self.recount();
+        self.version += 1;
+    }
+
+    /// Recompute hidden flags and all directory totals from the leaves.
+    /// Parents always come before their children in the arena, so one pass
+    /// forward (hiding) and one backward (summing) are enough.
+    fn recount(&mut self) {
+        let Self { nodes, names, filter, .. } = self;
+        for i in 0..nodes.len() {
+            let parent = nodes[i].parent;
+            let top_level = parent == NO_NODE || parent == 0;
+            let hidden = !top_level
+                && (nodes[parent as usize].hidden
+                    || filter.as_ref().is_some_and(|f| {
+                        let n = &nodes[i];
+                        let start = n.name_offset as usize;
+                        let name = &names[start..start + n.name_len as usize];
+                        f.excludes(name, n.is_dir(), n.size)
+                    }));
+            let node = &mut nodes[i];
+            node.hidden = hidden;
+            if node.is_dir() {
+                node.size = 0;
+                node.files = 0;
+                node.dirs = 0;
+            }
+        }
+        for i in (1..nodes.len()).rev() {
+            let node = &nodes[i];
+            if node.removed || node.hidden {
+                continue;
+            }
+            let (size, files, dirs) = match node.kind {
+                // Drives are not counted as folders of the virtual root.
+                NodeKind::Dir => (node.size, node.files, node.dirs + u64::from(node.parent != 0)),
+                NodeKind::File => (node.size, 1, 0),
+                NodeKind::Link => (0, 0, 0),
+            };
+            let parent = node.parent as usize;
+            let parent = &mut nodes[parent];
+            parent.size += size;
+            parent.files += files;
+            parent.dirs += dirs;
+        }
     }
 
     /// Mark `id` complete and every ancestor whose last open subdirectory it was.
@@ -252,7 +326,8 @@ impl FsTree {
         let size = node.size;
         let files = node.files + u64::from(node.kind == NodeKind::File);
         let dirs = node.dirs + u64::from(is_dir);
-        let mut ancestor = node.parent;
+        // A hidden entry was never counted.
+        let mut ancestor = if node.hidden { NO_NODE } else { node.parent };
         while ancestor != NO_NODE {
             let n = &mut self.nodes[ancestor as usize];
             n.size = n.size.saturating_sub(size);
@@ -348,9 +423,12 @@ impl FsTree {
         })
     }
 
-    /// Children that have not been removed.
+    /// Children that have not been removed or hidden by the exclusions.
     pub fn live_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        self.node(id).children().filter(|&c| !self.nodes[c as usize].removed)
+        self.node(id).children().filter(|&c| {
+            let n = &self.nodes[c as usize];
+            !n.removed && !n.hidden
+        })
     }
 
     /// The virtual root above all scanned drives or folders.
@@ -553,6 +631,54 @@ mod tests {
         assert_eq!(tree.node(0).newest, 900);
         let f = tree.find_path(&Path::new(root_path).join("f")).unwrap();
         assert_eq!(tree.node(f).newest, 500);
+    }
+
+    #[test]
+    fn exclusions_hide_entries_and_their_sizes() {
+        use crate::search::Exclusions;
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let listings = || {
+            vec![
+                Listing { token: 0, entries: vec![dir("src", 1), dir("node_modules", 2), file("a.log", 50), file("b.txt", 5)], errors: 0 },
+                Listing { token: 1, entries: vec![file("main.rs", 10), file("old.log", 7)], errors: 0 },
+                Listing { token: 2, entries: vec![dir("deep", 3), file("x.js", 1000)], errors: 0 },
+                Listing { token: 3, entries: vec![file("y.js", 2000)], errors: 0 },
+            ]
+        };
+        let exclusions = Exclusions {
+            extensions: vec!["log".into()],
+            folders: vec!["node_modules".into()],
+            ..Default::default()
+        };
+        let totals = |t: &FsTree| (t.node(0).size, t.node(0).files, t.node(0).dirs);
+
+        // Filter set before the scan: entries are filtered as they arrive.
+        let mut early = FsTree::new([(Path::new(root_path), "System")]);
+        early.set_exclusions(Some(&exclusions));
+        listings().into_iter().for_each(|l| early.apply(l));
+        assert!(early.is_complete());
+        assert_eq!(totals(&early), (15, 2, 1));
+
+        // Filter set after the scan: recount gives the same.
+        let mut late = FsTree::new([(Path::new(root_path), "System")]);
+        listings().into_iter().for_each(|l| late.apply(l));
+        assert_eq!(totals(&late), (3072, 6, 3));
+        late.set_exclusions(Some(&exclusions));
+        assert_eq!(totals(&late), (15, 2, 1));
+        let names: Vec<_> = late.live_children(1).map(|c| late.name(c).to_string()).collect();
+        assert_eq!(names, ["src", "b.txt"]);
+        let src = late.find_path(&Path::new(root_path).join("src")).unwrap();
+        assert_eq!(late.node(src).size, 10);
+        assert!(late.find_path(&Path::new(root_path).join("node_modules")).is_none());
+
+        // Removing a hidden entry changes nothing; a visible one is subtracted.
+        let hidden_log = late.node(1).children().find(|&c| late.name(c) == "a.log").unwrap();
+        late.remove(hidden_log);
+        assert_eq!(totals(&late), (15, 2, 1));
+
+        // Clearing the filter brings everything back.
+        late.set_exclusions(None);
+        assert_eq!(totals(&late), (3022, 5, 3));
     }
 
     #[test]

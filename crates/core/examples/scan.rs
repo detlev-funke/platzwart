@@ -45,6 +45,21 @@ fn main() {
         }
     }
 
+    let exclusions = platzwart_core::search::Exclusions {
+        folders: vec!["node_modules".into(), ".git".into(), "target".into()],
+        extensions: vec!["log".into(), "tmp".into()],
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    tree.set_exclusions(Some(&exclusions));
+    println!(
+        "Ohne node_modules, .git, target, *.log, *.tmp: {} · {} Dateien (neu berechnet in {:.1} ms)",
+        format::bytes(tree.node(tree.root()).size),
+        format::count(tree.node(tree.root()).files),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    tree.set_exclusions(None);
+
     let started = std::time::Instant::now();
     let bounds = Rect::new(0.0, 0.0, 1200.0, 800.0);
     let tiles = treemap::layout(&tree, tree.root(), bounds, &LayoutOptions::default());

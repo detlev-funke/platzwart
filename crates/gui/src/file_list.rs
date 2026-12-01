@@ -6,12 +6,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::search::Exclusions;
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::folder_tree::folder_menu;
@@ -21,7 +20,7 @@ use crate::model::{
 };
 use crate::shell;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Col {
     Name,
     Folder,
@@ -68,13 +67,17 @@ pub struct FileList {
     mode: ListMode,
     /// While searching: only hits and folders containing hits.
     filter: Option<Rc<HashSet<NodeId>>>,
-    /// Entries hidden by the exclusions (also without a search).
-    exclusions: Option<Rc<Exclusions>>,
     /// All entries in display order (also those in collapsed groups).
     entries: Vec<NodeId>,
     rows: Vec<Row>,
     sort: SortOrder,
     grouped: bool,
+    hidden_cols: HashSet<Col>,
+    widths: HashMap<Col, Pixels>,
+    /// Per column, the values to show (from the header's context menu).
+    value_filters: HashMap<Col, HashSet<String>>,
+    /// The folder's entries before the value filters, for the menu counts.
+    unfiltered: Vec<NodeId>,
     collapsed: HashSet<DateGroup>,
     selection: HashSet<NodeId>,
     anchor: Option<NodeId>,
@@ -96,11 +99,14 @@ impl FileList {
             tree: None,
             mode: ListMode::Folder(0),
             filter: None,
-            exclusions: None,
             entries: Vec::new(),
             rows: Vec::new(),
             sort: SortOrder { col: Col::Name, descending: false },
             grouped: false,
+            hidden_cols: HashSet::new(),
+            widths: HashMap::new(),
+            value_filters: HashMap::new(),
+            unfiltered: Vec::new(),
             collapsed: HashSet::new(),
             selection: HashSet::new(),
             anchor: None,
@@ -147,11 +153,6 @@ impl FileList {
 
     pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>) {
         self.filter = filter;
-        self.rebuild();
-    }
-
-    pub fn set_exclusions(&mut self, exclusions: Option<Rc<Exclusions>>) {
-        self.exclusions = exclusions;
         self.rebuild();
     }
 
@@ -209,19 +210,18 @@ impl FileList {
         match &self.mode {
             ListMode::Folder(id) => {
                 let filter = self.filter.as_deref();
-                let excluded = |c: &NodeId| {
-                    let n = tree.node(*c);
-                    self.exclusions.as_deref().is_some_and(|e| e.excludes(tree.name(*c), n.is_dir(), n.size))
-                };
-                self.entries.extend(
-                    tree.live_children(*id).filter(|c| filter.is_none_or(|f| f.contains(c)) && !excluded(c)),
-                )
+                self.entries.extend(tree.live_children(*id).filter(|c| filter.is_none_or(|f| f.contains(c))))
             }
             ListMode::Flat(hits) => self.entries.extend(
                 hits.iter()
                     .copied()
-                    .filter(|&n| !tree.ancestors_and_self(n).any(|a| tree.node(a).removed)),
+                    .filter(|&n| !tree.ancestors_and_self(n).any(|a| tree.node(a).removed || tree.node(a).hidden)),
             ),
+        }
+        self.unfiltered.clone_from(&self.entries);
+        if !self.value_filters.is_empty() {
+            let entries = std::mem::take(&mut self.entries);
+            self.entries = entries.into_iter().filter(|&n| self.passes_value_filters(&tree, n)).collect();
         }
         sort_rows(&tree, &mut self.entries, self.sort);
 
@@ -272,10 +272,13 @@ impl FileList {
     /// Mouse down outside the name: clear (or with Strg keep) the selection
     /// and start marking a range by dragging.
     fn start_marquee(&mut self, node: NodeId, modifiers: Modifiers) {
+        // Without Strg the range replaces the selection; with Strg it is
+        // added to what was selected before this press.
         let additive = modifiers.control || modifiers.platform && cfg!(target_os = "macos");
-        let base = if additive { self.selection.clone() } else { HashSet::new() };
-        self.selection = base.clone();
-        self.marquee = Some(Marquee { anchor: node, base, last: None });
+        let mut base = if additive { self.selection.clone() } else { HashSet::new() };
+        base.remove(&node);
+        let anchor = if modifiers.shift { self.anchor.unwrap_or(node) } else { node };
+        self.marquee = Some(Marquee { anchor, base, last: Some(node) });
     }
 
     /// The pointer moved over `node`: mark everything from the start row to
@@ -387,11 +390,162 @@ impl FileList {
 
     // --- display ----------------------------------------------------------------
 
-    fn columns(&self) -> &'static [Col] {
+    fn all_columns(&self) -> &'static [Col] {
         match self.mode {
             ListMode::Folder(_) => FOLDER_COLUMNS,
             ListMode::Flat(_) => FLAT_COLUMNS,
         }
+    }
+
+    /// The columns shown, in order.
+    fn columns(&self) -> Vec<Col> {
+        self.all_columns().iter().copied().filter(|c| !self.hidden_cols.contains(c)).collect()
+    }
+
+    fn col_at(&self, col_ix: usize) -> Col {
+        self.columns().get(col_ix).copied().unwrap_or(Col::Name)
+    }
+
+    /// For the column chooser: every column with its title and whether it is shown.
+    pub fn column_choices(&self) -> Vec<(&'static str, bool)> {
+        self.all_columns().iter().map(|&c| (c.title(), !self.hidden_cols.contains(&c))).collect()
+    }
+
+    /// Show or hide a column by title (the name column always stays). The
+    /// caller must `refresh` the table.
+    pub fn toggle_column(&mut self, title: &str) {
+        let Some(&col) = self.all_columns().iter().find(|c| c.title() == title && **c != Col::Name) else {
+            return;
+        };
+        // Shown again, or hidden now (its value filter goes with it).
+        if !self.hidden_cols.remove(&col) {
+            self.hidden_cols.insert(col);
+            self.value_filters.remove(&col);
+        }
+        self.rebuild();
+    }
+
+    /// Keep widths the user dragged, so a `refresh` does not reset them.
+    pub fn remember_widths(&mut self, widths: &[Pixels]) {
+        for (col, width) in self.columns().into_iter().zip(widths) {
+            self.widths.insert(col, *width);
+        }
+    }
+
+    /// Click on a column title: sort by it, or reverse the order. The caller
+    /// must `refresh` the table so the sort arrows follow.
+    fn sort_by(&mut self, col: Col) {
+        self.sort = if self.sort.col == col {
+            SortOrder { col, descending: !self.sort.descending }
+        } else {
+            // Sizes, counts and dates read best largest / newest first.
+            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Files);
+            SortOrder { col, descending }
+        };
+        self.rebuild();
+    }
+
+    /// The value a column filter compares: what the cell shows, coarsened
+    /// for sizes, dates and names so the values are worth choosing from.
+    fn filter_value(&self, tree: &FsTree, node: NodeId, col: Col) -> String {
+        let n = tree.node(node);
+        match col {
+            Col::Name => tree
+                .display_name(node)
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
+            Col::Folder => tree.path(n.parent).display().to_string(),
+            Col::Size => size_bucket(n.size).to_string(),
+            Col::Share => {
+                let share = tree.share_of_parent(node);
+                match share {
+                    s if s >= 0.5 => "≥ 50 %",
+                    s if s >= 0.1 => "10 – 50 %",
+                    s if s >= 0.01 => "1 – 10 %",
+                    _ => "< 1 %",
+                }
+                .to_string()
+            }
+            Col::Type => model::type_name(tree, node),
+            Col::Modified => {
+                let today = chrono::Local::now().date_naive();
+                DateGroup::of(model::recency(tree, node), today).label().to_string()
+            }
+            Col::Files if !n.is_dir() => "Datei".to_string(),
+            Col::Files => size_bucket_count(n.files).to_string(),
+        }
+    }
+
+    fn passes_value_filters(&self, tree: &FsTree, node: NodeId) -> bool {
+        self.value_filters
+            .iter()
+            .all(|(&col, allowed)| allowed.contains(&self.filter_value(tree, node, col)))
+    }
+
+    /// The header's context menu: the values in this column with their
+    /// counts; a click shows only that value (or adds it with others
+    /// already chosen); "Alle anzeigen" lifts the filter.
+    fn value_menu(&self, col: Col, menu: PopupMenu, table: WeakEntity<TableState<Self>>) -> PopupMenu {
+        let Some(tree) = &self.tree else { return menu };
+        let tree = tree.borrow();
+        // Count over what the folder holds before this column's own filter.
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for &node in &self.unfiltered {
+            let others_pass = self
+                .value_filters
+                .iter()
+                .filter(|(c, _)| **c != col)
+                .all(|(&c, allowed)| allowed.contains(&self.filter_value(&tree, node, c)));
+            if !others_pass {
+                continue;
+            }
+            let value = self.filter_value(&tree, node, col);
+            match counts.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((value, 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let active = self.value_filters.get(&col);
+        let clear = table.clone();
+        let mut menu = menu
+            .label(format!("Filtern nach „{}“", col.title()))
+            .item(PopupMenuItem::new("Alle anzeigen").checked(active.is_none()).on_click(move |_, _, cx| {
+                clear
+                    .update(cx, |t, cx| {
+                        t.delegate_mut().value_filters.remove(&col);
+                        t.delegate_mut().rebuild();
+                        cx.notify();
+                    })
+                    .ok();
+            }))
+            .separator();
+        for (value, count) in counts.into_iter().take(40) {
+            let checked = active.is_some_and(|a| a.contains(&value));
+            let table = table.clone();
+            menu = menu.item(PopupMenuItem::new(format!("{value}  ({})", format::count(count as u64))).checked(checked).on_click(
+                move |_, _, cx| {
+                    let value = value.clone();
+                    table
+                        .update(cx, |t, cx| {
+                            let list = t.delegate_mut();
+                            let set = list.value_filters.entry(col).or_default();
+                            if !set.remove(&value) {
+                                set.insert(value);
+                            }
+                            if set.is_empty() {
+                                list.value_filters.remove(&col);
+                            }
+                            list.rebuild();
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            ));
+        }
+        menu
     }
 
     fn text(&self, tree: &FsTree, node: NodeId, col: Col) -> String {
@@ -442,6 +596,41 @@ impl FileList {
     }
 }
 
+impl Col {
+    fn title(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Folder => "Ordner",
+            Col::Size => "Größe",
+            Col::Share => "Anteil",
+            Col::Type => "Typ",
+            Col::Modified => "Zuletzt geändert",
+            Col::Files => "Dateien",
+        }
+    }
+}
+
+fn size_bucket(size: u64) -> &'static str {
+    match size {
+        0 => "leer",
+        s if s < 1 << 10 => "< 1 KB",
+        s if s < 1 << 20 => "1 KB – 1 MB",
+        s if s < 100 << 20 => "1 – 100 MB",
+        s if s < 1 << 30 => "100 MB – 1 GB",
+        _ => "≥ 1 GB",
+    }
+}
+
+fn size_bucket_count(count: u64) -> &'static str {
+    match count {
+        0 => "keine",
+        1..=9 => "1 – 9",
+        10..=99 => "10 – 99",
+        100..=999 => "100 – 999",
+        _ => "≥ 1.000",
+    }
+}
+
 fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
     // Folders first, like Explorer, for every column.
     let files_last = |id: &NodeId| !tree.node(*id).is_dir();
@@ -471,16 +660,21 @@ impl TableDelegate for FileList {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let col = self.columns()[col_ix];
-        let column = match col {
-            Col::Name => Column::new("name", "Name").width(px(320.)),
-            Col::Folder => Column::new("folder", "Ordner").width(px(320.)),
-            Col::Size => Column::new("size", "Größe").width(px(95.)).text_right(),
-            Col::Share => Column::new("share", "Anteil").width(px(120.)),
-            Col::Type => Column::new("type", "Typ").width(px(150.)),
-            Col::Modified => Column::new("modified", "Zuletzt geändert").width(px(135.)),
-            Col::Files => Column::new("files", "Dateien").width(px(85.)).text_right(),
+        let col = self.col_at(col_ix);
+        let (key, width) = match col {
+            Col::Name => ("name", 320.),
+            Col::Folder => ("folder", 320.),
+            Col::Size => ("size", 95.),
+            Col::Share => ("share", 120.),
+            Col::Type => ("type", 150.),
+            Col::Modified => ("modified", 135.),
+            Col::Files => ("files", 85.),
         };
+        let width = self.widths.get(&col).copied().unwrap_or(px(width));
+        let mut column = Column::new(key, col.title()).width(width);
+        if matches!(col, Col::Size | Col::Files) {
+            column = column.text_right();
+        }
         if col == self.sort.col {
             if self.sort.descending { column.descending() } else { column.ascending() }
         } else {
@@ -488,8 +682,35 @@ impl TableDelegate for FileList {
         }
     }
 
+    /// The whole title area sorts on click; right-click offers the values.
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let col = self.col_at(col_ix);
+        let filtered = self.value_filters.contains_key(&col);
+        let table = cx.entity().downgrade();
+        let theme = cx.theme();
+        h_flex()
+            .id(("th", col_ix))
+            .size_full()
+            .gap_1()
+            .cursor_pointer()
+            .when(matches!(col, Col::Size | Col::Files), |this| this.justify_end())
+            .child(col.title())
+            .when(filtered, |this| {
+                this.child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Funnel).xsmall().text_color(theme.primary))
+            })
+            .on_click(cx.listener(move |table, _: &ClickEvent, _, cx| {
+                table.delegate_mut().sort_by(col);
+                table.refresh(cx);
+                cx.notify();
+            }))
+            .context_menu(move |menu, _, cx| match table.upgrade() {
+                Some(t) => t.read(cx).delegate().value_menu(col, menu, table.clone()),
+                None => menu,
+            })
+    }
+
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
-        let col = self.columns()[col_ix];
+        let col = self.col_at(col_ix);
         self.sort = match sort {
             ColumnSort::Default => SortOrder { col: Col::Name, descending: false },
             ColumnSort::Ascending => SortOrder { col, descending: false },
@@ -530,13 +751,17 @@ impl TableDelegate for FileList {
                     let list = table.delegate_mut();
                     list.press_handled = true;
                     let on_name = std::mem::take(&mut list.press_on_name);
-                    if !on_name {
-                        list.start_marquee(node, event.modifiers);
-                    } else if event.click_count >= 2 {
+                    if event.click_count >= 2 {
+                        // Double-click anywhere in the row opens, like Explorer.
                         list.select_only(node);
                         list.run(Command::Open, node, window, cx);
+                    } else if !on_name {
+                        // Outside the name: select this row at once; dragging
+                        // from here marks a range.
+                        list.click(node, event.modifiers);
+                        list.start_marquee(node, event.modifiers);
                     } else if !(list.selection.contains(&node) && event.modifiers == Modifiers::none()) {
-                        // A plain click on a selected row keeps the selection, so it can be dragged.
+                        // A plain click on a selected name keeps the selection, so it can be dragged.
                         list.click(node, event.modifiers);
                     }
                     cx.notify();
@@ -579,7 +804,7 @@ impl TableDelegate for FileList {
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let col = self.columns()[col_ix];
+        let col = self.col_at(col_ix);
         let node_id = match self.rows.get(row_ix).copied() {
             Some(Row::Entry(node)) => node,
             Some(Row::Group { group, count, size }) => {
@@ -740,7 +965,7 @@ impl TableDelegate for FileList {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let tree = self.tree.as_ref()?.borrow();
         match self.rows.get(row_ix)? {
-            Row::Entry(node) => Some(self.text(&tree, *node, self.columns()[col_ix]).into()),
+            Row::Entry(node) => Some(self.text(&tree, *node, self.col_at(col_ix)).into()),
             Row::Group { group, count, .. } if col_ix == 0 => Some(format!("{} ({count})", group.label()).into()),
             Row::Group { .. } => None,
         }

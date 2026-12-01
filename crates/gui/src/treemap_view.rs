@@ -16,6 +16,7 @@ use platzwart_core::treemap::{self, LayoutOptions, Rect, Tile};
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::model::SharedTree;
+use crate::panels::PanelFrame;
 
 const LABEL_SIZE: f32 = 12.0;
 const LINE_HEIGHT: f32 = 15.0;
@@ -43,6 +44,7 @@ pub struct TreemapView {
     selected: Option<NodeId>,
     layout: Rc<RefCell<LayoutCache>>,
     focus: FocusHandle,
+    frame: Option<PanelFrame>,
 }
 
 /// Tiles in window coordinates, recomputed only when the tree grew or root
@@ -78,7 +80,12 @@ impl TreemapView {
             selected: None,
             layout: Rc::default(),
             focus: cx.focus_handle(),
+            frame: None,
         }
+    }
+
+    pub fn set_frame(&mut self, frame: PanelFrame) {
+        self.frame = Some(frame);
     }
 
     pub fn set_tree(&mut self, tree: SharedTree, cx: &mut Context<Self>) {
@@ -364,9 +371,11 @@ fn paint_tiles(
 
 impl Render for TreemapView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), None, cx));
         let theme = cx.theme();
         let Some(shared) = self.tree.clone() else {
             return v_flex()
+                .children(frame)
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -404,6 +413,7 @@ impl Render for TreemapView {
         let tree = shared.borrow();
         v_flex()
             .size_full()
+            .children(frame)
             .child(self.render_header(&tree, cx))
             .child(
                 div()

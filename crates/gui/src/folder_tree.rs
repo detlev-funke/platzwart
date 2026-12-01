@@ -12,10 +12,9 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::search::Exclusions;
 use platzwart_core::{DirState, FsTree, NodeId, format};
 
 use crate::favorites::{self, Favorite};
@@ -23,6 +22,7 @@ use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
+use crate::panels::PanelFrame;
 use crate::shell;
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -56,12 +56,12 @@ pub struct FolderTree {
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
-    exclusions: Option<Rc<Exclusions>>,
     rows: Vec<Row>,
     selected: Option<Selection>,
     menu_target: Option<Row>,
     on_command: Option<CommandHandler>,
     on_drop: Option<DropHandler>,
+    frame: Option<PanelFrame>,
     icons: Option<SharedIcons>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -76,12 +76,12 @@ impl FolderTree {
             favorites,
             expanded: HashSet::new(),
             filter: None,
-            exclusions: None,
             rows: Vec::new(),
             selected: None,
             menu_target: None,
             on_command: None,
             on_drop: None,
+            frame: None,
             icons: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -90,6 +90,10 @@ impl FolderTree {
 
     pub fn set_icons(&mut self, icons: SharedIcons) {
         self.icons = Some(icons);
+    }
+
+    pub fn set_frame(&mut self, frame: PanelFrame) {
+        self.frame = Some(frame);
     }
 
     pub fn set_handlers(&mut self, command: CommandHandler, drop: DropHandler) {
@@ -115,12 +119,6 @@ impl FolderTree {
             self.expanded.extend(filter.iter().copied().filter(|&n| tree.node(n).is_dir()));
         }
         self.filter = filter;
-        self.refresh(cx);
-    }
-
-    /// Hide excluded folders (and what is below them).
-    pub fn set_exclusions(&mut self, exclusions: Option<Rc<Exclusions>>, cx: &mut Context<Self>) {
-        self.exclusions = exclusions;
         self.refresh(cx);
     }
 
@@ -167,7 +165,7 @@ impl FolderTree {
             while let Some((node, depth)) = stack.pop() {
                 self.rows.push(Row::Node { node, depth });
                 if self.expanded.contains(&node) {
-                    let children = subfolders(&tree, node, self.filter.as_deref(), self.exclusions.as_deref());
+                    let children = subfolders(&tree, node, self.filter.as_deref());
                     stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
                 }
             }
@@ -253,7 +251,7 @@ impl FolderTree {
                     cx.stop_propagation();
                     return;
                 }
-                let children = subfolders(&tree.borrow(), node, self.filter.as_deref(), self.exclusions.as_deref());
+                let children = subfolders(&tree.borrow(), node, self.filter.as_deref());
                 match children.first().and_then(|&c| self.node_row(c)) {
                     Some(row) => row,
                     None => return,
@@ -300,7 +298,7 @@ impl FolderTree {
         let theme = cx.theme();
         h_flex()
             .id(("folder-row", ix))
-            .h(px(ROW_HEIGHT))
+            .h(crate::zoom::scaled(ROW_HEIGHT, cx))
             .w_full()
             .pr_2()
             .gap_1p5()
@@ -337,7 +335,7 @@ impl FolderTree {
         let theme = cx.theme();
         let (fg, muted, accent, primary) = (theme.foreground, theme.muted_foreground, theme.list_active, theme.primary);
         self.row_base(ix, selected, cx)
-            .pl(px(6. + INDENT))
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
             .child(icons::icon_element(fav_icon, IconName::Folder, primary))
             .child(
                 div()
@@ -392,7 +390,7 @@ impl FolderTree {
         let drag = DragEntries::from_nodes(tree, vec![node_id]);
 
         self.row_base(ix, selected, cx)
-            .pl(px(6. + INDENT * depth as f32))
+            .pl(crate::zoom::scaled(6. + INDENT * depth as f32, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -501,12 +499,10 @@ fn subfolders(
     tree: &FsTree,
     id: NodeId,
     filter: Option<&HashSet<NodeId>>,
-    exclusions: Option<&Exclusions>,
 ) -> Vec<NodeId> {
     let mut dirs: Vec<NodeId> = tree
         .live_children(id)
         .filter(|&c| tree.node(c).is_dir() && filter.is_none_or(|f| f.contains(&c)))
-        .filter(|&c| exclusions.is_none_or(|e| !e.excludes(tree.name(c), true, 0)))
         .collect();
     if id != tree.root() {
         dirs.sort_by_cached_key(|&c| tree.name(c).to_lowercase());
@@ -531,19 +527,23 @@ impl Render for FolderTree {
         .size_full();
 
         let this = cx.entity().downgrade();
-        div()
+        let frame = self.frame.as_ref().map(|f| f.render(cx.entity_id(), None, cx));
+        let tree = div()
             .id("folder-tree-container")
             .key_context("FolderTree")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
-            .size_full()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
             .py_1()
             .text_sm()
             .child(list)
             .context_menu(move |menu, _, cx| match this.upgrade() {
                 Some(view) => view.read(cx).context_menu(menu, this.clone()),
                 None => menu,
-            })
+            });
+        v_flex().size_full().children(frame).child(tree)
     }
 }
 

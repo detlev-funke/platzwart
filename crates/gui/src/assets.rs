@@ -10,7 +10,10 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowUp,
         CalendarDays,
+        CircleStop,
         CaseSensitive,
+        ChevronRight,
+        Columns3,
         ChevronDown,
         ChevronUp,
         Cloud,
@@ -23,15 +26,24 @@ gpui_kit::assets::icon_assets!(
         Film,
         Folder,
         FolderOpen,
+        Funnel,
+        GripHorizontal,
         HardDrive,
+        House,
         Image,
         List,
         Monitor,
         Music,
+        Pin,
+        PinOff,
+        Plus,
+        RefreshCw,
         Regex,
+        Settings,
         Star,
         Usb,
-        WholeWord
+        WholeWord,
+        X
     ]
 );
 
