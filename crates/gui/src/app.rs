@@ -1692,35 +1692,12 @@ impl Render for Platzwart {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
+            // First, so its capture listener sees Strg + wheel before any list.
+            .child(zoom::wheel_listener())
             .child(toolbar)
             .children(search_card)
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
-            // Strg + mouse wheel zooms, wherever the pointer is: caught before
-            // the lists below would scroll.
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    |_, _, window, _| {
-                        window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
-                            let modifiers = event.modifiers;
-                            if phase != DispatchPhase::Capture || !(modifiers.control || modifiers.platform) {
-                                return;
-                            }
-                            let delta = match event.delta {
-                                ScrollDelta::Lines(d) => d.y,
-                                ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
-                            };
-                            if delta != 0.0 {
-                                zoom::set(zoom::factor(cx) + 0.05 * delta.signum(), window, cx);
-                                cx.stop_propagation();
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
     }
 }
 
