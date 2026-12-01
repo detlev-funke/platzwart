@@ -1,14 +1,25 @@
 // No console window for release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod panels;
+
 mod app;
-mod tree_table;
+mod archive_dialog;
+mod assets;
+mod favorites;
+mod icons;
+mod file_list;
+mod files_panel;
+mod folder_tree;
+mod model;
+mod shell;
 mod treemap_view;
 
 use gpui_kit::*;
 
 fn main() {
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
 
         cx.on_window_closed(|cx, _| {
@@ -21,7 +32,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1400.), px(860.)),
+                size(px(1500.), px(900.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {

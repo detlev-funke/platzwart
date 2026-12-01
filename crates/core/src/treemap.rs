@@ -158,6 +158,7 @@ pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -
     }
 
     let mut pending = vec![(root, bounds, 0u16)];
+    let mut children: Vec<NodeId> = Vec::new();
     let mut weights = Vec::new();
     while let Some((id, rect, depth)) = pending.pop() {
         if tiles.len() >= opts.max_tiles {
@@ -177,13 +178,15 @@ pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -
             continue;
         }
 
-        // Children are stored largest first, which is what squarify needs.
-        let children = node.children();
+        // squarify wants the largest first.
+        children.clear();
+        children.extend(tree.live_children(id).filter(|&c| tree.node(c).size > 0));
+        children.sort_unstable_by_key(|&c| std::cmp::Reverse(tree.node(c).size));
         weights.clear();
-        weights.extend(children.clone().map(|c| tree.node(c).size));
+        weights.extend(children.iter().map(|&c| tree.node(c).size));
         let rects = squarify(&weights, inner);
         // Push in reverse so the largest child is laid out (and listed) first.
-        for (child, child_rect) in children.zip(rects).rev() {
+        for (&child, child_rect) in children.iter().zip(rects).rev() {
             if child_rect.w >= opts.min_side && child_rect.h >= opts.min_side {
                 pending.push((child, child_rect, depth + 1));
             }
@@ -248,7 +251,7 @@ mod tests {
 
     #[test]
     fn layout_and_hit_test_on_scanned_tree() {
-        use crate::scan::{Progress, scan};
+        use crate::scan::scan;
         use std::fs;
 
         let root = std::env::temp_dir().join(format!("platzwart-treemap-{}", std::process::id()));
@@ -257,19 +260,20 @@ mod tests {
         fs::write(root.join("a/big.bin"), vec![0u8; 3000]).unwrap();
         fs::write(root.join("a/b/mid.bin"), vec![0u8; 2000]).unwrap();
         fs::write(root.join("small.bin"), vec![0u8; 1000]).unwrap();
-        let tree = scan(&root, &Progress::default()).unwrap();
+        let tree = scan(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
+        let top = tree.node(tree.root()).first_child;
 
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let tiles = layout(&tree, tree.root(), bounds, &LayoutOptions::default());
-        // root, a, small.bin, big.bin, b, mid.bin
+        let tiles = layout(&tree, top, bounds, &LayoutOptions::default());
+        // folder, a, small.bin, big.bin, b, mid.bin
         assert_eq!(tiles.len(), 6);
-        assert_eq!(tiles[0].node, tree.root());
+        assert_eq!(tiles[0].node, top);
         assert!(tiles[0].has_header);
         // Parents come before their children.
         for (i, t) in tiles.iter().enumerate() {
             let parent = tree.node(t.node).parent;
-            if t.node != tree.root() {
+            if t.node != top {
                 assert!(tiles[..i].iter().any(|p| p.node == parent));
             }
         }
@@ -279,8 +283,8 @@ mod tests {
             let hit = hit_test(&tiles, t.rect.x + t.rect.w / 2.0, t.rect.y + t.rect.h / 2.0);
             assert_eq!(hit.map(|h| h.node), Some(t.node));
         }
-        // The header strip of the root hits the root.
-        assert_eq!(hit_test(&tiles, 400.0, 5.0).map(|h| h.node), Some(tree.root()));
+        // The header strip of the folder hits the folder.
+        assert_eq!(hit_test(&tiles, 400.0, 5.0).map(|h| h.node), Some(top));
         assert!(hit_test(&tiles, 900.0, 5.0).is_none());
     }
 }

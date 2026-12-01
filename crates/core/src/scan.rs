@@ -1,21 +1,54 @@
-//! Parallel directory scan.
+//! Streaming, parallel directory scan.
 //!
-//! Each directory is read on a rayon worker; its subdirectories fan out to
-//! further workers. Symbolic links and junctions are recorded but never
-//! followed, so loops cannot happen. The result is flattened into an
-//! [`FsTree`] with every directory's children sorted by size.
+//! [`start`] returns at once with an [`FsTree`] that holds only the roots and
+//! a [`Scanner`] working on a background thread. Each directory is read on a
+//! rayon worker and reported as one [`Listing`] before its subdirectories fan
+//! out to further workers. The owner of the tree pulls listings with
+//! [`Scanner::drain_into`] whenever it likes (a UI: a few times per second),
+//! so partial results are visible right away.
+//!
+//! Symbolic links and junctions are recorded but never followed.
 
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use crate::tree::{FsTree, NO_NODE, NodeId, NodeKind};
+use crate::tree::{DirToken, FsTree, NodeKind};
 
-/// Live counters a UI can read while a scan runs, plus a cancel flag.
+/// What to scan, and how to show it at the top of the tree.
+#[derive(Clone, Debug)]
+pub struct ScanRoot {
+    pub path: PathBuf,
+    pub label: String,
+}
+
+/// The entries of one directory, as sent from the scanner to the tree.
+#[derive(Debug)]
+pub struct Listing {
+    pub token: DirToken,
+    pub entries: Vec<Entry>,
+    /// Entries (or the directory itself) that could not be read.
+    pub errors: u32,
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub name: String,
+    pub kind: NodeKind,
+    pub size: u64,
+    /// Seconds since 1970 (UTC); 0 if unknown.
+    pub modified: i64,
+    /// Token of a subdirectory, which will get its own listing.
+    pub subdir: Option<DirToken>,
+}
+
+/// Counters of what the workers have read so far, plus the cancel flag.
 #[derive(Debug, Default)]
 pub struct Progress {
     pub files: AtomicU64,
@@ -51,12 +84,129 @@ impl Progress {
     }
 }
 
+/// Handle to a running scan. Dropping it cancels the scan.
+pub struct Scanner {
+    progress: Arc<Progress>,
+    listings: Receiver<Listing>,
+    started: Instant,
+    finished: Option<Duration>,
+}
+
+impl Scanner {
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
+    pub fn cancel(&self) {
+        self.progress.cancel();
+    }
+
+    /// Time since start, or the total time once everything is applied.
+    pub fn elapsed(&self) -> Duration {
+        self.finished.unwrap_or_else(|| self.started.elapsed())
+    }
+
+    /// Apply waiting listings to `tree` until none are left or `budget` is
+    /// used up. Returns true once the workers are done and every listing has
+    /// been applied.
+    pub fn drain_into(&mut self, tree: &mut FsTree, budget: Duration) -> bool {
+        if self.finished.is_some() {
+            return true;
+        }
+        let deadline = Instant::now() + budget;
+        let mut applied = 0u32;
+        loop {
+            match self.listings.try_recv() {
+                Ok(listing) => tree.apply(listing),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    self.finished = Some(self.started.elapsed());
+                    return true;
+                }
+            }
+            applied += 1;
+            if applied.is_multiple_of(64) && Instant::now() >= deadline {
+                return false;
+            }
+        }
+    }
+
+    /// Block until the scan is done and everything is applied.
+    pub fn finish_into(&mut self, tree: &mut FsTree) {
+        while let Ok(listing) = self.listings.recv() {
+            tree.apply(listing);
+        }
+        self.finished.get_or_insert_with(|| self.started.elapsed());
+    }
+}
+
+impl Drop for Scanner {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
+
+/// Start scanning `roots` in the background. Directories in `excluded` are
+/// skipped entirely (used to keep other mounts out of a scan of `/`).
+pub fn start(roots: Vec<ScanRoot>, excluded: Vec<PathBuf>) -> (FsTree, Scanner) {
+    let mut tree = FsTree::new(roots.iter().map(|r| (r.path.as_path(), r.label.as_str())));
+    tree.set_excluded(excluded);
+    let jobs = roots.into_iter().enumerate().map(|(i, r)| (r.path, i as DirToken)).collect();
+    let scanner = spawn(jobs, &tree);
+    (tree, scanner)
+}
+
+/// Scan the given complete directories of `tree` again (after files were
+/// copied, moved or changed there). Their old contents disappear from the
+/// tree at once; the new listings arrive through the returned scanner.
+/// Directories still being scanned are skipped. `None` if nothing to do.
+pub fn rescan(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner> {
+    let jobs: Vec<_> = dirs
+        .iter()
+        .filter_map(|&id| {
+            let path = tree.path(id);
+            tree.reset_dir(id).map(|token| (path, token))
+        })
+        .collect();
+    (!jobs.is_empty()).then(|| spawn(jobs, tree))
+}
+
+fn spawn(jobs: Vec<(PathBuf, DirToken)>, tree: &FsTree) -> Scanner {
+    let progress = Arc::new(Progress::default());
+    let (tx, rx) = mpsc::channel();
+    let ctx = Context {
+        tx,
+        next_token: tree.token_counter(),
+        progress: progress.clone(),
+        excluded: tree.excluded(),
+    };
+    std::thread::Builder::new()
+        .name("platzwart-scan".into())
+        .spawn(move || {
+            // Directory reads mostly wait on the disk, so more threads than
+            // cores keep the I/O queue full. A large stack covers deep trees,
+            // because rayon may run stolen subtrees on top of a waiting one.
+            let threads = std::thread::available_parallelism().map_or(8, |n| n.get() * 2);
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .stack_size(16 * 1024 * 1024)
+                .thread_name(|i| format!("platzwart-scan-{i}"))
+                .build()
+                .expect("scan thread pool");
+            pool.install(|| {
+                jobs.into_par_iter().for_each(|(path, token)| scan_dir(&path, token, &ctx));
+            });
+            // `ctx.tx` drops here, which tells the receiver the scan is over.
+        })
+        .expect("scan thread");
+
+    Scanner { progress, listings: rx, started: Instant::now(), finished: None }
+}
+
 #[derive(Debug)]
 pub enum ScanError {
     NotADirectory(PathBuf),
     Io(PathBuf, std::io::Error),
-    Cancelled,
-    ThreadPool(String),
 }
 
 impl fmt::Display for ScanError {
@@ -64,219 +214,113 @@ impl fmt::Display for ScanError {
         match self {
             Self::NotADirectory(path) => write!(f, "{} ist kein Ordner", path.display()),
             Self::Io(path, err) => write!(f, "{}: {err}", path.display()),
-            Self::Cancelled => write!(f, "Scan abgebrochen"),
-            Self::ThreadPool(err) => write!(f, "Thread-Pool: {err}"),
         }
     }
 }
 
 impl std::error::Error for ScanError {}
 
-/// Scan `root` and everything below it.
-///
-/// Blocks until done; run it on a background thread and watch `progress`.
-pub fn scan(root: &Path, progress: &Progress) -> Result<FsTree, ScanError> {
-    let started = Instant::now();
+/// Scan one folder and wait for the result. The folder is the only child of
+/// the tree's virtual root.
+pub fn scan(root: &Path) -> Result<FsTree, ScanError> {
     let metadata = fs::metadata(root).map_err(|e| ScanError::Io(root.to_path_buf(), e))?;
     if !metadata.is_dir() {
         return Err(ScanError::NotADirectory(root.to_path_buf()));
     }
-
-    // Directory reads mostly wait on the disk, so more threads than cores
-    // keep the I/O queue full. A large stack covers deep trees, because
-    // rayon may run stolen subtrees on top of a waiting one.
-    let threads = std::thread::available_parallelism().map_or(8, |n| n.get() * 2);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .stack_size(16 * 1024 * 1024)
-        .thread_name(|i| format!("platzwart-scan-{i}"))
-        .build()
-        .map_err(|e| ScanError::ThreadPool(e.to_string()))?;
-
-    let root_name = root.to_string_lossy().into_owned();
-    let raw = pool.install(|| scan_dir(root.to_path_buf(), root_name, progress));
-    if progress.is_cancelled() {
-        return Err(ScanError::Cancelled);
-    }
-
-    let mut tree = flatten(raw);
-    tree.errors = progress.errors();
-    tree.elapsed = started.elapsed();
+    let label = root.display().to_string();
+    let (mut tree, mut scanner) = start(vec![ScanRoot { path: root.to_path_buf(), label }], Vec::new());
+    scanner.finish_into(&mut tree);
     Ok(tree)
 }
 
-/// A directory as collected by the workers, before flattening.
-struct RawDir {
-    name: String,
-    entries: Vec<RawEntry>,
-    subdirs: Vec<RawDir>,
-    size: u64,
-    files: u64,
-    dirs: u64,
-    has_errors: bool,
+struct Context {
+    tx: Sender<Listing>,
+    next_token: Arc<AtomicU32>,
+    progress: Arc<Progress>,
+    excluded: Arc<Vec<PathBuf>>,
 }
 
-struct RawEntry {
-    name: String,
-    kind: NodeKind,
-    size: u64,
-}
-
-fn scan_dir(path: PathBuf, name: String, progress: &Progress) -> RawDir {
-    let mut dir = RawDir {
-        name,
-        entries: Vec::new(),
-        subdirs: Vec::new(),
-        size: 0,
-        files: 0,
-        dirs: 0,
-        has_errors: false,
-    };
-    if progress.is_cancelled() {
-        return dir;
+fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
+    if ctx.progress.is_cancelled() {
+        return;
     }
-
-    let read_dir = match fs::read_dir(&path) {
+    let read_dir = match fs::read_dir(path) {
         Ok(read_dir) => read_dir,
         Err(_) => {
-            dir.has_errors = true;
-            progress.errors.fetch_add(1, Ordering::Relaxed);
-            return dir;
+            ctx.progress.errors.fetch_add(1, Ordering::Relaxed);
+            ctx.tx.send(Listing { token, entries: Vec::new(), errors: 1 }).ok();
+            return;
         }
     };
 
-    let mut subdir_paths = Vec::new();
-    let mut local_errors = 0;
+    let mut entries = Vec::new();
+    let mut subdirs = Vec::new();
+    let (mut errors, mut files, mut bytes) = (0u32, 0u64, 0u64);
     for entry in read_dir {
         let Ok(entry) = entry else {
-            local_errors += 1;
+            errors += 1;
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            errors += 1;
             continue;
         };
         // TODO: names that are not valid Unicode are stored lossily. Keep the
         // raw OsString once rename/copy operate on scan results.
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(file_type) = entry.file_type() else {
-            local_errors += 1;
-            continue;
-        };
+        // On Windows size and dates come with the directory listing for free;
+        // elsewhere this is one lstat per entry.
+        let metadata = entry.metadata();
+        let modified = metadata.as_ref().ok().map_or(0, unix_seconds);
         // On Windows `is_dir` and `is_symlink` are exclusive; junctions count
         // as symlinks, so they are never followed.
         if file_type.is_dir() {
-            subdir_paths.push((entry.path(), name));
+            let child_path = entry.path();
+            if ctx.excluded.contains(&child_path) {
+                continue;
+            }
+            let child_token = ctx.next_token.fetch_add(1, Ordering::Relaxed);
+            subdirs.push((child_path, child_token));
+            let subdir = Some(child_token);
+            entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, subdir });
         } else if file_type.is_symlink() {
-            dir.entries.push(RawEntry { name, kind: NodeKind::Link, size: 0 });
+            entries.push(Entry { name, kind: NodeKind::Link, size: 0, modified, subdir: None });
         } else {
-            // On Windows the size comes with the directory listing for free;
-            // elsewhere this is one lstat per file.
-            let size = match entry.metadata() {
+            let size = match &metadata {
                 Ok(metadata) => metadata.len(),
                 Err(_) => {
-                    local_errors += 1;
+                    errors += 1;
                     0
                 }
             };
-            dir.size += size;
-            dir.files += 1;
-            dir.entries.push(RawEntry { name, kind: NodeKind::File, size });
+            files += 1;
+            bytes += size;
+            entries.push(Entry { name, kind: NodeKind::File, size, modified, subdir: None });
         }
     }
 
-    if local_errors > 0 {
-        dir.has_errors = true;
-        progress.errors.fetch_add(local_errors, Ordering::Relaxed);
-    }
-    progress.files.fetch_add(dir.files, Ordering::Relaxed);
-    progress.bytes.fetch_add(dir.size, Ordering::Relaxed);
-    progress.dirs.fetch_add(1, Ordering::Relaxed);
+    let p = &ctx.progress;
+    p.files.fetch_add(files, Ordering::Relaxed);
+    p.bytes.fetch_add(bytes, Ordering::Relaxed);
+    p.dirs.fetch_add(1, Ordering::Relaxed);
+    p.errors.fetch_add(u64::from(errors), Ordering::Relaxed);
 
-    dir.subdirs = subdir_paths
+    // Report before descending, so the parent is always in the tree before
+    // any of its children arrive.
+    if ctx.tx.send(Listing { token, entries, errors }).is_err() {
+        return; // Nobody listens any more.
+    }
+    subdirs
         .into_par_iter()
-        .map(|(path, name)| scan_dir(path, name, progress))
-        .collect();
-
-    for sub in &dir.subdirs {
-        dir.size += sub.size;
-        dir.files += sub.files;
-        dir.dirs += sub.dirs + 1;
-        dir.has_errors |= sub.has_errors;
-    }
-    dir
+        .for_each(|(path, token)| scan_dir(&path, token, ctx));
 }
 
-enum Child {
-    Dir(RawDir),
-    Entry(RawEntry),
-}
-
-impl Child {
-    fn size(&self) -> u64 {
-        match self {
-            Child::Dir(d) => d.size,
-            Child::Entry(e) => e.size,
-        }
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Child::Dir(d) => &d.name,
-            Child::Entry(e) => &e.name,
-        }
-    }
-}
-
-/// Lay the raw tree out in the arena, breadth-first per directory so each
-/// directory's children are contiguous, largest first.
-fn flatten(root: RawDir) -> FsTree {
-    let node_count = (root.files + root.dirs + 1) as usize;
-    let mut tree = FsTree::with_capacity(node_count, node_count * 16);
-    let root_id = tree.push(
-        NO_NODE,
-        &root.name,
-        NodeKind::Dir,
-        root.size,
-        root.files,
-        root.dirs,
-        root.has_errors,
-    );
-
-    let mut pending: Vec<(RawDir, NodeId)> = vec![(root, root_id)];
-    while let Some((raw, id)) = pending.pop() {
-        let mut children: Vec<Child> = raw
-            .subdirs
-            .into_iter()
-            .map(Child::Dir)
-            .chain(raw.entries.into_iter().map(Child::Entry))
-            .collect();
-        children.sort_unstable_by(|a, b| {
-            b.size()
-                .cmp(&a.size())
-                .then_with(|| a.name().cmp(b.name()))
-        });
-
-        let first = tree.len() as NodeId;
-        let count = children.len() as u32;
-        for child in children {
-            match child {
-                Child::Dir(dir) => {
-                    let child_id = tree.push(
-                        id,
-                        &dir.name,
-                        NodeKind::Dir,
-                        dir.size,
-                        dir.files,
-                        dir.dirs,
-                        dir.has_errors,
-                    );
-                    pending.push((dir, child_id));
-                }
-                Child::Entry(entry) => {
-                    tree.push(id, &entry.name, entry.kind, entry.size, 0, 0, false);
-                }
-            }
-        }
-        tree.set_children(id, first, count);
-    }
-    tree
+fn unix_seconds(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]
@@ -288,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn scans_sizes_counts_and_order() {
+    fn scans_sizes_and_counts() {
         let root = std::env::temp_dir().join(format!("platzwart-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("big/inner")).unwrap();
@@ -297,33 +341,75 @@ mod tests {
         write(&root.join("big/a.bin"), 1000);
         write(&root.join("big/inner/b.bin"), 500);
 
-        let progress = Progress::default();
-        let tree = scan(&root, &progress).unwrap();
+        let tree = scan(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
 
-        let r = tree.node(tree.root());
-        assert_eq!(r.size, 1510);
-        assert_eq!(r.files, 3);
-        assert_eq!(r.dirs, 3);
-        assert_eq!(tree.len(), 7);
+        assert!(tree.is_complete());
+        let top = tree.node(tree.root()).first_child;
+        let t = tree.node(top);
+        assert_eq!((t.size, t.files, t.dirs), (1510, 3, 3));
+        assert_eq!(tree.len(), 8); // virtual root + scanned folder + 6 entries
 
-        // Children sorted by size, largest first: big, small.txt, empty.
-        let names: Vec<_> = r.children().map(|id| tree.name(id)).collect();
-        assert_eq!(names, ["big", "small.txt", "empty"]);
-
-        let big = r.first_child;
+        let big = tree.find_path(&root.join("big")).unwrap();
         assert_eq!(tree.node(big).size, 1500);
         assert_eq!(tree.path(big), root.join("big"));
         assert!((tree.share_of_parent(big) - 1500.0 / 1510.0).abs() < 1e-9);
-        assert_eq!(progress.files(), 3);
     }
 
     #[test]
     fn rejects_files() {
         let file = std::env::temp_dir().join(format!("platzwart-file-{}", std::process::id()));
         write(&file, 1);
-        let result = scan(&file, &Progress::default());
+        let result = scan(&file);
         fs::remove_file(&file).unwrap();
         assert!(matches!(result, Err(ScanError::NotADirectory(_))));
+    }
+
+    #[test]
+    fn several_roots_and_exclusions() {
+        let base = std::env::temp_dir().join(format!("platzwart-multi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("one/skip")).unwrap();
+        fs::create_dir_all(base.join("two")).unwrap();
+        write(&base.join("one/a"), 7);
+        write(&base.join("one/skip/huge"), 1000);
+        write(&base.join("two/b"), 3);
+
+        let roots = vec![
+            ScanRoot { path: base.join("one"), label: "Eins".into() },
+            ScanRoot { path: base.join("two"), label: "Zwei".into() },
+        ];
+        let (mut tree, mut scanner) = start(roots, vec![base.join("one/skip")]);
+        scanner.finish_into(&mut tree);
+        fs::remove_dir_all(&base).unwrap();
+
+        assert!(tree.is_complete());
+        assert_eq!(tree.node(0).size, 10);
+        let labels: Vec<_> = tree.node(0).children().map(|id| tree.display_name(id)).collect();
+        assert_eq!(labels, ["Eins", "Zwei"]);
+    }
+
+    #[test]
+    fn rescan_picks_up_changes() {
+        let root = std::env::temp_dir().join(format!("platzwart-rescan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/deep")).unwrap();
+        write(&root.join("a/one"), 100);
+        write(&root.join("keep"), 1);
+
+        let mut tree = scan(&root).unwrap();
+        let a = tree.find_path(&root.join("a")).unwrap();
+        assert_eq!(tree.node(0).size, 101);
+
+        fs::remove_file(root.join("a/one")).unwrap();
+        write(&root.join("a/deep/two"), 40);
+        let mut scanner = rescan(&mut tree, &[a]).unwrap();
+        scanner.finish_into(&mut tree);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(tree.is_complete());
+        assert_eq!((tree.node(0).size, tree.node(0).files), (41, 2));
+        assert!(tree.find_path(&root.join("a/deep/two")).is_some());
+        assert!(tree.find_path(&root.join("a/one")).is_none());
     }
 }

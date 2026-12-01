@@ -1,0 +1,381 @@
+//! Drives and what to scan when the app opens, plus cheap folder listings.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::scan::ScanRoot;
+
+/// A subfolder as returned by [`list_subdirs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subdir {
+    pub name: String,
+    /// Hidden (dot-file, or hidden/system attribute on Windows).
+    pub hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    Fixed,
+    Removable,
+    Network,
+    Optical,
+    Ram,
+    Other,
+}
+
+/// A drive or volume as shown in "Dieser PC".
+#[derive(Clone, Debug)]
+pub struct DriveInfo {
+    pub root: PathBuf,
+    /// Explorer style: `(C:) Lokaler Datenträger`, `(D:) Daten`.
+    pub label: String,
+    pub kind: DriveKind,
+    pub total: Option<u64>,
+    pub free: Option<u64>,
+    /// For a `subst` drive: the folder it stands for.
+    pub subst_of: Option<PathBuf>,
+    /// Another drive letter showing the same volume (same serial number).
+    pub same_volume_as: Option<PathBuf>,
+}
+
+impl DriveInfo {
+    /// Whether the startup scan includes this drive: local, and not just
+    /// another name for a volume that is scanned anyway.
+    pub fn scanned(&self) -> bool {
+        matches!(self.kind, DriveKind::Fixed | DriveKind::Removable | DriveKind::Ram)
+            && self.subst_of.is_none()
+            && self.same_volume_as.is_none()
+    }
+}
+
+/// All drives (Windows) or `/` plus mounted volumes (macOS, Linux).
+pub fn drives() -> Vec<DriveInfo> {
+    platform::drives()
+}
+
+/// The drives the startup scan covers, and the folders it must skip so
+/// nothing is counted twice. Network and optical drives are left out, and
+/// every volume is scanned under one name only.
+pub fn scan_roots() -> (Vec<ScanRoot>, Vec<PathBuf>) {
+    let roots = drives()
+        .into_iter()
+        .filter(DriveInfo::scanned)
+        .map(|d| ScanRoot { path: d.root, label: d.label })
+        .collect();
+    (roots, platform::excluded())
+}
+
+/// The user's standard folders (Desktop, Dokumente, Downloads, Bilder, Musik,
+/// Videos) where they exist, following redirections such as OneDrive.
+pub fn known_folders() -> Vec<(String, PathBuf)> {
+    platform::known_folders().into_iter().filter(|(_, path)| path.is_dir()).collect()
+}
+
+/// Where the app keeps its settings (`%APPDATA%\Platzwart`,
+/// `~/Library/Application Support/Platzwart`, `~/.config/platzwart`).
+pub fn config_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Platzwart"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Platzwart"))
+    } else {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/platzwart"))
+    }
+}
+
+/// Subfolders of `path`, sorted case-insensitively. Symbolic links and
+/// junctions are left out.
+pub fn list_subdirs(path: &Path) -> io::Result<Vec<Subdir>> {
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let Ok(entry) = entry else { continue };
+        let Ok(file_type) = entry.file_type() else { continue };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let hidden = name.starts_with('.') || platform::is_hidden(&entry);
+        dirs.push(Subdir { name, hidden });
+    }
+    dirs.sort_by_cached_key(|d| d.name.to_lowercase());
+    Ok(dirs)
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::collections::HashMap;
+    use std::fs::DirEntry;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::MetadataExt as _;
+    use std::path::PathBuf;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, QueryDosDeviceW,
+    };
+
+    use super::{DriveInfo, DriveKind};
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+
+    pub fn is_hidden(entry: &DirEntry) -> bool {
+        // Free on Windows: the attributes come with the directory listing.
+        entry
+            .metadata()
+            .map(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0)
+            .unwrap_or(false)
+    }
+
+    pub fn excluded() -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub fn known_folders() -> Vec<(String, PathBuf)> {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+            FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        };
+        let folders = [
+            ("Desktop", FOLDERID_Desktop),
+            ("Dokumente", FOLDERID_Documents),
+            ("Downloads", FOLDERID_Downloads),
+            ("Bilder", FOLDERID_Pictures),
+            ("Musik", FOLDERID_Music),
+            ("Videos", FOLDERID_Videos),
+        ];
+        folders
+            .into_iter()
+            .filter_map(|(label, id)| {
+                let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+                // SAFETY: `id` is a valid GUID; on success the shell allocates
+                // a NUL-terminated string that we free with CoTaskMemFree.
+                let hr = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw) };
+                if raw.is_null() {
+                    return None;
+                }
+                // SAFETY: `raw` is NUL-terminated (see above); we only read up to the NUL.
+                let path = unsafe {
+                    let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
+                    String::from_utf16_lossy(std::slice::from_raw_parts(raw, len))
+                };
+                // SAFETY: allocated by SHGetKnownFolderPath, freed exactly once.
+                unsafe { CoTaskMemFree(raw as *const _) };
+                (hr >= 0).then(|| (label.to_string(), PathBuf::from(path)))
+            })
+            .collect()
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s).encode_wide().chain([0]).collect()
+    }
+
+    fn from_wide(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    pub fn drives() -> Vec<DriveInfo> {
+        // SAFETY: no arguments, returns a bit mask of drive letters.
+        let mask = unsafe { GetLogicalDrives() };
+        let mut serials: HashMap<(u32, Option<u64>, Option<u64>), PathBuf> = HashMap::new();
+        let mut drives = Vec::new();
+        for bit in (0..26u8).filter(|bit| mask & (1 << bit) != 0) {
+            let letter = format!("{}:", (b'A' + bit) as char);
+            let root = format!("{letter}\\");
+            let root_w = wide(&root);
+            // SAFETY: NUL-terminated UTF-16 path that outlives the call.
+            let kind = match unsafe { GetDriveTypeW(root_w.as_ptr()) } {
+                2 => DriveKind::Removable,
+                3 => DriveKind::Fixed,
+                4 => DriveKind::Network,
+                5 => DriveKind::Optical,
+                6 => DriveKind::Ram,
+                _ => DriveKind::Other,
+            };
+            let subst_of = subst_target(&letter);
+            // Asking a network share or an empty reader can block; only ask
+            // local drives for name, serial and space.
+            let local = matches!(kind, DriveKind::Fixed | DriveKind::Ram);
+            let (name, serial) = if local { volume_info(&root_w) } else { (None, None) };
+            let (total, free) = if local { space(&root_w) } else { (None, None) };
+
+            // Same serial *and* same size and free space: another letter for a
+            // volume already listed (a cloned disk shares the serial only).
+            let same_volume_as = match serial {
+                Some(serial) if subst_of.is_none() => match serials.get(&(serial, total, free)) {
+                    Some(first) => Some(first.clone()),
+                    None => {
+                        serials.insert((serial, total, free), PathBuf::from(&root));
+                        None
+                    }
+                },
+                _ => None,
+            };
+            let default_name = match kind {
+                DriveKind::Removable => "Wechseldatenträger",
+                DriveKind::Network => "Netzlaufwerk",
+                DriveKind::Optical => "DVD-Laufwerk",
+                _ => "Lokaler Datenträger",
+            };
+            let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| default_name.into());
+            drives.push(DriveInfo {
+                root: PathBuf::from(&root),
+                label: format!("({letter}) {name}"),
+                kind,
+                total,
+                free,
+                subst_of,
+                same_volume_as,
+            });
+        }
+        drives
+    }
+
+    /// `subst X: C:\Folder` shows up as `\??\C:\Folder`.
+    fn subst_target(letter: &str) -> Option<PathBuf> {
+        let name = wide(letter);
+        let mut buf = [0u16; 1024];
+        // SAFETY: buffer and length match; `name` is NUL-terminated.
+        let len = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if len == 0 {
+            return None;
+        }
+        from_wide(&buf).strip_prefix(r"\??\").map(PathBuf::from)
+    }
+
+    fn volume_info(root: &[u16]) -> (Option<String>, Option<u32>) {
+        let mut name = [0u16; 261];
+        let mut serial = 0u32;
+        // SAFETY: the name buffer and its length match; unused out-params may be null.
+        let ok = unsafe {
+            GetVolumeInformationW(
+                root.as_ptr(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+                &mut serial,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if ok == 0 { (None, None) } else { (Some(from_wide(&name)), Some(serial)) }
+    }
+
+    fn space(root: &[u16]) -> (Option<u64>, Option<u64>) {
+        let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: valid out-pointers to u64; `root` is NUL-terminated.
+        let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, &mut total, &mut free) };
+        if ok == 0 { (None, None) } else { (Some(total), Some(free)) }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::fs::DirEntry;
+    use std::path::PathBuf;
+
+    use super::{DriveInfo, DriveKind};
+
+    pub fn is_hidden(_: &DirEntry) -> bool {
+        false
+    }
+
+    pub fn known_folders() -> Vec<(String, PathBuf)> {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+        [
+            ("Schreibtisch", "Desktop"),
+            ("Dokumente", "Documents"),
+            ("Downloads", "Downloads"),
+            ("Bilder", "Pictures"),
+            ("Musik", "Music"),
+            ("Filme", "Movies"),
+        ]
+        .into_iter()
+        .map(|(label, dir)| (label.to_string(), home.join(dir)))
+        .collect()
+    }
+
+    // TODO: verify on a Mac. The boot volume's data lives on a second APFS
+    // volume that is linked into `/` (firmlinks) and also mounted below
+    // /System/Volumes; scanning `/` and skipping /System/Volumes counts it once.
+    pub fn excluded() -> Vec<PathBuf> {
+        let mut excluded: Vec<PathBuf> =
+            ["/dev", "/proc", "/sys", "/run"].into_iter().map(PathBuf::from).collect();
+        if cfg!(target_os = "macos") {
+            excluded.push(PathBuf::from("/Volumes"));
+            excluded.push(PathBuf::from("/System/Volumes"));
+        }
+        excluded
+    }
+
+    // TODO: total/free space via statvfs.
+    pub fn drives() -> Vec<DriveInfo> {
+        let drive = |root: PathBuf, label: String| DriveInfo {
+            root,
+            label,
+            kind: DriveKind::Fixed,
+            total: None,
+            free: None,
+            subst_of: None,
+            same_volume_as: None,
+        };
+        let mut drives = vec![drive(PathBuf::from("/"), "/".into())];
+        if cfg!(target_os = "macos") {
+            // The boot volume also appears in /Volumes as a symlink to `/`;
+            // list_subdirs skips symlinks, so it is not listed twice.
+            if let Ok(volumes) = super::list_subdirs("/Volumes".as_ref()) {
+                drives.extend(volumes.into_iter().map(|v| drive(PathBuf::from("/Volumes").join(&v.name), v.name)));
+            }
+        }
+        drives
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_only_folders_sorted() {
+        let root = std::env::temp_dir().join(format!("platzwart-browse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["beta", "Alpha", ".hidden", "gamma/inner"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("file.txt"), b"x").unwrap();
+
+        let dirs = list_subdirs(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        let names: Vec<_> = dirs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, [".hidden", "Alpha", "beta", "gamma"]);
+        assert!(dirs[0].hidden);
+        assert!(!dirs[1].hidden);
+    }
+
+    #[test]
+    fn known_folders_exist() {
+        let folders = known_folders();
+        assert!(folders.iter().all(|(label, path)| !label.is_empty() && path.is_dir()));
+        if cfg!(windows) {
+            assert!(folders.iter().any(|(label, _)| label == "Dokumente"), "{folders:?}");
+        }
+    }
+
+    #[test]
+    fn drives_and_scan_roots() {
+        let drives = drives();
+        assert!(!drives.is_empty());
+        let (roots, _) = scan_roots();
+        assert!(!roots.is_empty());
+        assert!(roots.iter().all(|r| r.path.is_absolute() && !r.label.is_empty()));
+        if cfg!(windows) {
+            let c = drives.iter().find(|d| d.root == Path::new("C:\\")).expect("C: exists");
+            assert!(c.label.starts_with("(C:) "), "{}", c.label);
+            assert!(c.total.unwrap() >= c.free.unwrap());
+        }
+    }
+}

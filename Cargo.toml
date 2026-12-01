@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/gui"]
+members = ["crates/archive", "crates/core", "crates/gui", "crates/shell"]
+exclude = ["tools/make-icon"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +10,8 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 platzwart-core = { path = "crates/core" }
+platzwart-archive = { path = "crates/archive" }
+platzwart-shell = { path = "crates/shell" }
 gpui-kit = "0.12.0"
 rayon = "1.10"
 
@@ -19,3 +22,10 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The core does the heavy lifting (scan, layout, search); keep it fast in dev builds.
+[profile.dev.package.platzwart-core]
+opt-level = 2
+
+[profile.dev.package.platzwart]
+opt-level = 1

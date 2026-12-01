@@ -1,0 +1,319 @@
+//! State shared by the views, drag payloads, and display helpers.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use platzwart_core::{FsTree, NodeId, NodeKind};
+
+/// The live scan result. Owned by the UI thread; scanners feed it through
+/// `Scanner::drain_into` a few times per second.
+pub type SharedTree = Rc<RefCell<FsTree>>;
+
+/// What a context-menu entry or shortcut asks the app to do. Commands on a
+/// selected entry apply to the whole selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Open,
+    OpenWith,
+    Reveal,
+    CopyPath,
+    Rename,
+    Trash,
+    Properties,
+    /// Go to the parent of the folder shown in the list.
+    Up,
+    Copy,
+    Cut,
+    /// Paste into the given folder.
+    Paste,
+    /// Pin the folder to Schnellzugriff.
+    Pin,
+    /// Scan the folder again.
+    Rescan,
+    /// Pack the selection into an archive.
+    Archive,
+}
+
+/// Runs a [`Command`]; set by the app on the views that offer menus.
+pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
+
+/// Files or folders dragged inside the app. Dropped on a folder they are
+/// copied or moved there; dropped on Schnellzugriff, folders are pinned.
+#[derive(Clone)]
+pub struct DragEntries {
+    pub nodes: Vec<NodeId>,
+    /// Path and whether it is a directory, for drops outside the window.
+    pub paths: Vec<(PathBuf, bool)>,
+}
+
+impl DragEntries {
+    pub fn from_nodes(tree: &FsTree, nodes: Vec<NodeId>) -> Self {
+        let paths = nodes.iter().map(|&n| (tree.path(n), tree.node(n).is_dir())).collect();
+        Self { nodes, paths }
+    }
+
+    pub fn label(&self) -> String {
+        match self.paths.as_slice() {
+            [(path, _)] => path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            paths => format!("{} Elemente", paths.len()),
+        }
+    }
+}
+
+/// The little box following the pointer while dragging.
+pub struct DragPreview(pub SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_sm()
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+/// Where something was dropped.
+#[derive(Clone, Copy, Debug)]
+pub enum DropTarget {
+    Folder(NodeId),
+}
+
+/// Copies or moves dropped paths; set by the app on the drop targets.
+pub type DropHandler = Rc<dyn Fn(DropTarget, Vec<PathBuf>, &mut Window, &mut App)>;
+
+/// Explorer-style type description.
+pub fn type_name(tree: &FsTree, id: NodeId) -> String {
+    let node = tree.node(id);
+    if id == tree.root() {
+        return String::new();
+    }
+    if node.parent == tree.root() {
+        return "Laufwerk".into();
+    }
+    match node.kind {
+        NodeKind::Dir => "Dateiordner".into(),
+        NodeKind::Link => "Verknüpfung".into(),
+        NodeKind::File => {
+            let Some(ext) = extension(tree.name(id)) else { return "Datei".into() };
+            let known = match ext.as_str() {
+                "txt" | "log" => "Textdokument",
+                "pdf" => "PDF-Dokument",
+                "exe" => "Anwendung",
+                "dll" => "Anwendungserweiterung",
+                "zip" => "ZIP-komprimierter Ordner",
+                "lnk" => "Verknüpfung",
+                "doc" | "docx" => "Word-Dokument",
+                "xls" | "xlsx" => "Excel-Arbeitsblatt",
+                "ppt" | "pptx" => "PowerPoint-Präsentation",
+                "md" => "Markdown-Dokument",
+                "html" | "htm" => "HTML-Dokument",
+                _ => "",
+            };
+            if known.is_empty() { format!("{}-Datei", ext.to_uppercase()) } else { known.into() }
+        }
+    }
+}
+
+/// Lower-case extension, if the name has one (`.bashrc` has none).
+pub fn extension(name: &str) -> Option<String> {
+    name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty()).map(|(_, e)| e.to_lowercase())
+}
+
+/// A symbol for the entry until (or where) the system icon is not available.
+pub fn icon_for(tree: &FsTree, id: NodeId, expanded: bool) -> IconName {
+    let node = tree.node(id);
+    if id == tree.root() {
+        return IconName::Monitor;
+    }
+    if node.parent == tree.root() {
+        return IconName::HardDrive;
+    }
+    match node.kind {
+        NodeKind::Dir if expanded => IconName::FolderOpen,
+        NodeKind::Dir => IconName::Folder,
+        NodeKind::Link => IconName::ExternalLink,
+        NodeKind::File => match extension(tree.name(id)).as_deref() {
+            Some("jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "ico" | "heic" | "tif" | "tiff") => {
+                IconName::Image
+            }
+            Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma") => IconName::Music,
+            Some("mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v") => IconName::Film,
+            Some("zip" | "7z" | "rar" | "tar" | "gz" | "zst" | "xz" | "bz2" | "cab" | "iso") => IconName::FileArchive,
+            Some("xls" | "xlsx" | "csv" | "ods") => IconName::FileSpreadsheet,
+            Some(
+                "rs" | "js" | "ts" | "tsx" | "jsx" | "py" | "c" | "cpp" | "h" | "hpp" | "cs" | "java" | "go"
+                | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "htm" | "css" | "sh" | "ps1" | "bat"
+                | "cmd" | "sql",
+            ) => IconName::FileCode,
+            Some("txt" | "md" | "pdf" | "doc" | "docx" | "log" | "rtf" | "odt" | "ini" | "cfg") => {
+                IconName::FileText
+            }
+            _ => IconName::File,
+        },
+    }
+}
+
+/// `TT.MM.JJJJ HH:MM` in local time, empty if unknown.
+pub fn format_date(unix_seconds: i64) -> String {
+    if unix_seconds <= 0 {
+        return String::new();
+    }
+    chrono::DateTime::from_timestamp(unix_seconds, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Explorer's date groups ("Heute", "Gestern", …), newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DateGroup {
+    Future,
+    Today,
+    Yesterday,
+    EarlierThisWeek,
+    LastWeek,
+    EarlierThisMonth,
+    LastMonth,
+    EarlierThisYear,
+    LongAgo,
+    Unknown,
+}
+
+impl DateGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            DateGroup::Future => "Zukünftig",
+            DateGroup::Today => "Heute",
+            DateGroup::Yesterday => "Gestern",
+            DateGroup::EarlierThisWeek => "Anfang dieser Woche",
+            DateGroup::LastWeek => "Letzte Woche",
+            DateGroup::EarlierThisMonth => "Anfang dieses Monats",
+            DateGroup::LastMonth => "Letzter Monat",
+            DateGroup::EarlierThisYear => "Anfang dieses Jahres",
+            DateGroup::LongAgo => "Vor langer Zeit",
+            DateGroup::Unknown => "Unbekannt",
+        }
+    }
+
+    /// The group of a timestamp, relative to `today` (local calendar).
+    pub fn of(unix_seconds: i64, today: chrono::NaiveDate) -> Self {
+        use chrono::{Datelike as _, Days, Months};
+        if unix_seconds <= 0 {
+            return DateGroup::Unknown;
+        }
+        let Some(date) = chrono::DateTime::from_timestamp(unix_seconds, 0)
+            .map(|t| t.with_timezone(&chrono::Local).date_naive())
+        else {
+            return DateGroup::Unknown;
+        };
+        let week_start = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
+        let month_start = today.with_day(1).unwrap_or(today);
+        let year_start = today.with_ordinal(1).unwrap_or(today);
+        if date > today {
+            DateGroup::Future
+        } else if date == today {
+            DateGroup::Today
+        } else if Some(date) == today.pred_opt() {
+            DateGroup::Yesterday
+        } else if date >= week_start {
+            DateGroup::EarlierThisWeek
+        } else if date >= week_start - Days::new(7) {
+            DateGroup::LastWeek
+        } else if date >= month_start {
+            DateGroup::EarlierThisMonth
+        } else if month_start.checked_sub_months(Months::new(1)).is_some_and(|m| date >= m) {
+            DateGroup::LastMonth
+        } else if date >= year_start {
+            DateGroup::EarlierThisYear
+        } else {
+            DateGroup::LongAgo
+        }
+    }
+}
+
+/// When an entry last changed for "Aktualität": a file's own date, a
+/// folder's newest change anywhere below it.
+pub fn recency(tree: &FsTree, id: NodeId) -> i64 {
+    let node = tree.node(id);
+    if node.is_dir() { node.newest } else { node.modified }
+}
+
+/// Parse a size like `100 MB`, `1,5 GB`, `500k`, `2048` (bytes). Binary units.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim().replace(',', ".").to_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let value: f64 = number.trim().parse().ok()?;
+    let factor = match unit.trim().trim_end_matches('b').trim_end_matches("i") {
+        "" | "byte" | "bytes" => 1u64 << 0,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        "t" => 1 << 40,
+        _ => return None,
+    };
+    Some((value * factor as f64) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DateGroup, extension, parse_size};
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("2048"), Some(2048));
+        assert_eq!(parse_size("1,5 KB"), Some(1536));
+        assert_eq!(parse_size("100 MB"), Some(100 << 20));
+        assert_eq!(parse_size("2g"), Some(2 << 30));
+        assert_eq!(parse_size("1 GiB"), Some(1 << 30));
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("viel"), None);
+    }
+
+    #[test]
+    fn date_groups() {
+        use chrono::{NaiveDate, TimeZone as _};
+        // Wednesday, 2026-12-16.
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let at = |y, m, d| {
+            chrono::Local.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap().timestamp()
+        };
+        assert_eq!(DateGroup::of(at(2026, 12, 16), today), DateGroup::Today);
+        assert_eq!(DateGroup::of(at(2026, 12, 15), today), DateGroup::Yesterday);
+        assert_eq!(DateGroup::of(at(2026, 12, 14), today), DateGroup::EarlierThisWeek); // Monday
+        assert_eq!(DateGroup::of(at(2026, 12, 9), today), DateGroup::LastWeek);
+        assert_eq!(DateGroup::of(at(2026, 12, 2), today), DateGroup::EarlierThisMonth);
+        assert_eq!(DateGroup::of(at(2026, 11, 20), today), DateGroup::LastMonth);
+        assert_eq!(DateGroup::of(at(2026, 3, 1), today), DateGroup::EarlierThisYear);
+        assert_eq!(DateGroup::of(at(2025, 12, 31), today), DateGroup::LongAgo);
+        assert_eq!(DateGroup::of(at(2027, 1, 1), today), DateGroup::Future);
+        assert_eq!(DateGroup::of(0, today), DateGroup::Unknown);
+        // On a Monday, yesterday (Sunday) is still "Gestern", not last week.
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        assert_eq!(DateGroup::of(at(2026, 12, 13), monday), DateGroup::Yesterday);
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension("a.TXT").as_deref(), Some("txt"));
+        assert_eq!(extension(".bashrc"), None);
+        assert_eq!(extension("noext"), None);
+    }
+}

@@ -1,0 +1,341 @@
+//! Integration tests against the real Windows shell. File operations only run
+//! inside temporary directories created (and removed) by the tests; the
+//! clipboard test is `#[ignore]`d because it overwrites the user's clipboard.
+
+#![cfg(windows)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use platzwart_shell::{
+    FileOp, Icon, IconSize, OpOutcome, OpUi, clear_file_clipboard, copy_files_to_clipboard,
+    file_operation, files_from_clipboard, folder_icon, icon_for_extension, icon_for_path,
+};
+
+/// A fresh, uniquely named directory under the system temp dir, removed on
+/// drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let name = format!(
+            "platzwart-shell-test-{}-{}-{tag}-{nanos}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed),
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).expect("create temp dir"); // fails if it already exists
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, relative: &str, content: &str) -> PathBuf {
+        let path = self.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// Sorted names of the entries directly inside the directory.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn assert_valid_icon(icon: &Icon, size: u32) {
+    assert_eq!((icon.width, icon.height), (size, size), "{icon:?}");
+    assert_eq!(icon.rgba.len(), (size * size * 4) as usize);
+    let pixels = icon.rgba.as_chunks::<4>().0;
+    assert!(
+        pixels.iter().any(|px| px[3] != 0),
+        "icon is fully transparent"
+    );
+    assert!(
+        pixels.iter().any(|px| px[3] == 0),
+        "icon has no transparent pixel at all"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extension_icons() {
+    assert_valid_icon(&icon_for_extension("txt", IconSize::Small).unwrap(), 16);
+    assert_valid_icon(&icon_for_extension("txt", IconSize::Large).unwrap(), 32);
+    assert_valid_icon(&icon_for_extension(".TXT", IconSize::Small).unwrap(), 16);
+    // Generic file and an extension nobody has registered.
+    assert_valid_icon(&icon_for_extension("", IconSize::Small).unwrap(), 16);
+    assert_valid_icon(
+        &icon_for_extension("platzwart-unknown-ext", IconSize::Small).unwrap(),
+        16,
+    );
+    assert!(icon_for_extension(r"a\b", IconSize::Small).is_none());
+    assert!(icon_for_extension("a/b", IconSize::Small).is_none());
+}
+
+#[test]
+fn folder_icons() {
+    assert_valid_icon(&folder_icon(IconSize::Small, false).unwrap(), 16);
+    assert_valid_icon(&folder_icon(IconSize::Large, false).unwrap(), 32);
+    assert_valid_icon(&folder_icon(IconSize::Small, true).unwrap(), 16);
+}
+
+#[test]
+fn path_icons() {
+    let explorer = Path::new(r"C:\Windows\explorer.exe");
+    assert_valid_icon(&icon_for_path(explorer, IconSize::Small).unwrap(), 16);
+    assert_valid_icon(&icon_for_path(explorer, IconSize::Large).unwrap(), 32);
+    assert_valid_icon(
+        &icon_for_path(Path::new(r"C:\"), IconSize::Small).unwrap(),
+        16,
+    );
+    assert_valid_icon(
+        &icon_for_path(Path::new(r"C:\Windows"), IconSize::Small).unwrap(),
+        16,
+    );
+
+    let dir = TempDir::new("icons");
+    let file = dir.write("note.txt", "hello");
+    assert_valid_icon(&icon_for_path(&file, IconSize::Small).unwrap(), 16);
+    assert!(icon_for_path(&dir.path().join("missing.txt"), IconSize::Small).is_none());
+}
+
+#[test]
+fn icons_from_fresh_threads() {
+    let handles: Vec<_> = (0..4)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let size = if i % 2 == 0 {
+                    IconSize::Small
+                } else {
+                    IconSize::Large
+                };
+                (
+                    icon_for_extension("rs", size).map(|icon| icon.width),
+                    folder_icon(size, false).map(|icon| icon.width),
+                )
+            })
+        })
+        .collect();
+    for (i, handle) in handles.into_iter().enumerate() {
+        let expected = if i % 2 == 0 { 16 } else { 32 };
+        assert_eq!(handle.join().unwrap(), (Some(expected), Some(expected)));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File operations
+// ---------------------------------------------------------------------------
+
+#[test]
+fn copy_then_move_files_and_folder() {
+    let src = TempDir::new("src");
+    let copied = TempDir::new("copied");
+    let moved = TempDir::new("moved");
+    let a = src.write("a.txt", "alpha");
+    let b = src.write("b.bin", "bravo");
+    src.write(r"folder\c.txt", "charlie");
+    src.write(r"folder\nested\d.txt", "delta");
+    let folder = src.path().join("folder");
+    let sources = vec![a, b, folder];
+
+    let outcome = file_operation(FileOp::Copy, &sources, copied.path(), OpUi::Silent).unwrap();
+    assert_eq!(outcome, OpOutcome { aborted: false });
+    assert_eq!(copied.names(), ["a.txt", "b.bin", "folder"]);
+    assert_eq!(
+        fs::read_to_string(copied.path().join("a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        fs::read_to_string(copied.path().join("b.bin")).unwrap(),
+        "bravo"
+    );
+    assert_eq!(
+        fs::read_to_string(copied.path().join(r"folder\nested\d.txt")).unwrap(),
+        "delta"
+    );
+    // Copy leaves the sources alone.
+    assert_eq!(src.names(), ["a.txt", "b.bin", "folder"]);
+
+    let outcome = file_operation(FileOp::Move, &sources, moved.path(), OpUi::Silent).unwrap();
+    assert_eq!(outcome, OpOutcome { aborted: false });
+    assert_eq!(moved.names(), ["a.txt", "b.bin", "folder"]);
+    assert_eq!(
+        fs::read_to_string(moved.path().join(r"folder\c.txt")).unwrap(),
+        "charlie"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.path().join(r"folder\nested\d.txt")).unwrap(),
+        "delta"
+    );
+    assert!(
+        src.names().is_empty(),
+        "sources still there: {:?}",
+        src.names()
+    );
+}
+
+#[test]
+fn collisions_get_new_names() {
+    let src = TempDir::new("collide-src");
+    let dest = TempDir::new("collide-dest");
+    let a = src.write("a.txt", "new");
+    src.write(r"folder\inner.txt", "new inner");
+    dest.write("a.txt", "old");
+    dest.write(r"folder\inner.txt", "old inner");
+
+    let sources = vec![a.clone(), src.path().join("folder")];
+    let outcome = file_operation(FileOp::Copy, &sources, dest.path(), OpUi::Silent).unwrap();
+    assert!(!outcome.aborted);
+
+    let names = dest.names();
+    assert_eq!(names.len(), 4, "expected renamed copies, got {names:?}");
+    // The originals are untouched ...
+    assert_eq!(
+        fs::read_to_string(dest.path().join("a.txt")).unwrap(),
+        "old"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.path().join(r"folder\inner.txt")).unwrap(),
+        "old inner"
+    );
+    // ... and the copies live next to them under new names.
+    let new_file = names
+        .iter()
+        .find(|n| n.as_str() != "a.txt" && n.ends_with(".txt"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.path().join(new_file)).unwrap(),
+        "new"
+    );
+    let new_folder = names
+        .iter()
+        .find(|n| n.as_str() != "folder" && !n.ends_with(".txt"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.path().join(new_folder).join("inner.txt")).unwrap(),
+        "new inner"
+    );
+
+    // Moving onto an existing name renames as well, and removes the source.
+    let outcome = file_operation(
+        FileOp::Move,
+        std::slice::from_ref(&a),
+        dest.path(),
+        OpUi::Silent,
+    )
+    .unwrap();
+    assert!(!outcome.aborted);
+    assert!(!a.exists());
+    assert_eq!(dest.names().len(), 5);
+    assert_eq!(
+        fs::read_to_string(dest.path().join("a.txt")).unwrap(),
+        "old"
+    );
+}
+
+#[test]
+fn copy_into_missing_destination_creates_it() {
+    let src = TempDir::new("mkdir-src");
+    let dest = TempDir::new("mkdir-dest");
+    let a = src.write("a.txt", "alpha");
+    let target = dest.path().join(r"new\deeper");
+    file_operation(
+        FileOp::Copy,
+        std::slice::from_ref(&a),
+        &target,
+        OpUi::Silent,
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(target.join("a.txt")).unwrap(), "alpha");
+
+    // A file is not a destination directory.
+    let not_a_dir = dest.write("plain.txt", "plain");
+    let err = file_operation(FileOp::Copy, &[a], &not_a_dir, OpUi::Silent).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
+    assert_eq!(fs::read_to_string(&not_a_dir).unwrap(), "plain");
+}
+
+#[test]
+fn missing_source_is_an_error() {
+    let src = TempDir::new("missing-src");
+    let dest = TempDir::new("missing-dest");
+    let missing = src.path().join("does-not-exist.txt");
+    let result = file_operation(FileOp::Copy, &[missing], dest.path(), OpUi::Silent);
+    assert!(result.is_err(), "{result:?}");
+    assert!(dest.names().is_empty());
+}
+
+#[test]
+fn empty_source_list_is_a_no_op() {
+    let dest = TempDir::new("empty");
+    let outcome = file_operation(FileOp::Move, &[], dest.path(), OpUi::Silent).unwrap();
+    assert!(!outcome.aborted);
+}
+
+#[test]
+fn wildcards_are_rejected() {
+    let src = TempDir::new("wild-src");
+    let dest = TempDir::new("wild-dest");
+    src.write("a.txt", "alpha");
+    let result = file_operation(
+        FileOp::Copy,
+        &[src.path().join("*")],
+        dest.path(),
+        OpUi::Silent,
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert!(dest.names().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+/// Overwrites (and finally clears) the real clipboard — run manually only:
+/// `cargo test -p platzwart-shell -- --ignored clipboard_roundtrip`.
+#[test]
+#[ignore = "overwrites the user's clipboard"]
+fn clipboard_roundtrip() {
+    let dir = TempDir::new("clipboard");
+    let a = dir.write("a.txt", "alpha");
+    let b = dir.write(r"sub dir\b ü.txt", "bravo");
+    let paths = vec![a, b];
+
+    copy_files_to_clipboard(&paths, false).unwrap();
+    let files = files_from_clipboard().unwrap();
+    assert_eq!(files.paths, paths);
+    assert!(!files.cut);
+
+    copy_files_to_clipboard(&paths, true).unwrap();
+    let files = files_from_clipboard().unwrap();
+    assert_eq!(files.paths, paths);
+    assert!(files.cut);
+
+    assert!(clear_file_clipboard().unwrap());
+    assert!(files_from_clipboard().is_none());
+    assert!(!clear_file_clipboard().unwrap());
+}

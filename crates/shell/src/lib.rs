@@ -1,0 +1,342 @@
+//! Windows shell integration for Platzwart.
+//!
+//! This crate wraps the pieces of the Windows shell the UI needs to feel like
+//! Windows Explorer:
+//!
+//! * **Icons** – [`icon_for_extension`], [`icon_for_path`], [`folder_icon`]
+//!   return shell icons as straight-alpha RGBA8 pixel buffers ([`Icon`]).
+//!   [`needs_own_icon`] tells a caller when an icon cached per extension is
+//!   not good enough (`.exe`, `.lnk`, `.ico`, drive roots, …).
+//! * **File clipboard** – [`copy_files_to_clipboard`], [`files_from_clipboard`]
+//!   and [`clear_file_clipboard`] speak the same clipboard formats as Explorer
+//!   (`CF_HDROP` + `"Preferred DropEffect"`), so copy/cut/paste works in both
+//!   directions between Platzwart and Explorer.
+//! * **Copy / move** – [`file_operation`] runs a native shell copy or move,
+//!   either with Explorer's progress, conflict and error dialogs or silently.
+//!
+//! # Threads and COM
+//!
+//! Every function may be called from any thread, including fresh background
+//! threads. Functions that talk to the shell ([`icon_for_extension`],
+//! [`icon_for_path`], [`folder_icon`], [`file_operation`]) need COM on the
+//! calling thread; they initialize it themselves, once per thread, as a
+//! single-threaded apartment (`CoInitializeEx(COINIT_APARTMENTTHREADED)`) and
+//! balance that with `CoUninitialize` when the thread exits. If the thread
+//! already has COM initialized (STA or MTA, e.g. a UI thread that called
+//! `OleInitialize`) the existing apartment is used as is. The clipboard
+//! functions do not need COM.
+//!
+//! Icon lookups and file operations block (disk access, possibly network
+//! paths, shell extensions; [`file_operation`] for the whole duration of the
+//! copy). Callers should run them on background threads.
+//!
+//! # Other platforms
+//!
+//! On non-Windows targets everything compiles; the icon and clipboard getters
+//! return `None`, the fallible functions return an
+//! [`io::ErrorKind::Unsupported`] error and [`needs_own_icon`] returns `false`.
+
+#![warn(missing_docs)]
+#![warn(clippy::undocumented_unsafe_blocks)]
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as sys;
+
+#[cfg(not(windows))]
+mod unsupported;
+#[cfg(not(windows))]
+use unsupported as sys;
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+/// A decoded icon: RGBA8 pixels with straight (non-premultiplied) alpha,
+/// row-major, top row first, `width * height * 4` bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Icon {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// `width * height` pixels, 4 bytes each (R, G, B, A).
+    pub rgba: Vec<u8>,
+}
+
+impl fmt::Debug for Icon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Icon")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("rgba", &format_args!("[{} bytes]", self.rgba.len()))
+            .finish()
+    }
+}
+
+/// Requested icon size.
+///
+/// The shell decides the actual pixel size: 16 / 32 px at 100 % scaling
+/// (`SM_CXSMICON` / `SM_CXICON`). In a DPI-aware process on a scaled display
+/// the shell may return larger icons; always use [`Icon::width`] /
+/// [`Icon::height`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IconSize {
+    /// Small icon (16 × 16 at 100 %), as in Explorer's details/list view.
+    Small,
+    /// Large icon (32 × 32 at 100 %).
+    Large,
+}
+
+/// The shell icon for files with extension `ext` (with or without leading
+/// dot, case-insensitive). `""` yields the generic "unknown file" icon.
+///
+/// Does not touch the disk (`SHGFI_USEFILEATTRIBUTES`), so the result is the
+/// same for every file of that type and can be cached per extension, except
+/// for types where [`needs_own_icon`] is `true`. Returns `None` if the shell
+/// has no icon or `ext` contains path separators or other characters that
+/// cannot be part of an extension.
+///
+/// Callable from any thread; initializes COM on the calling thread if needed
+/// (see the [crate docs](crate#threads-and-com)). May block briefly while the
+/// shell loads icon resources.
+pub fn icon_for_extension(ext: &str, size: IconSize) -> Option<Icon> {
+    sys::icon_for_extension(ext, size)
+}
+
+/// The real shell icon of the file, folder or drive at `path`, as Explorer
+/// shows it: the embedded icon of an `.exe`, the target icon of a `.lnk`
+/// (with the shortcut arrow overlay), the image of an `.ico`, drive icons for
+/// `C:\`, custom icons of special folders, and so on.
+///
+/// Relative paths are resolved against the current directory. Returns `None`
+/// if the path does not exist or the shell has no icon for it.
+///
+/// Callable from any thread; initializes COM on the calling thread if needed
+/// (see the [crate docs](crate#threads-and-com)). This touches the disk and
+/// may run shell icon handlers, so it can block for a long time on slow or
+/// network drives — call it from a background thread.
+pub fn icon_for_path(path: &Path, size: IconSize) -> Option<Icon> {
+    sys::icon_for_path(path, size)
+}
+
+/// The generic folder icon; `open` selects the "open folder" variant (on
+/// current Windows versions it usually looks the same).
+///
+/// Does not touch the disk. Callable from any thread; initializes COM on the
+/// calling thread if needed (see the [crate docs](crate#threads-and-com)).
+pub fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
+    sys::folder_icon(size, open)
+}
+
+/// Extensions whose shell icon depends on the individual file, not only on
+/// its type (compared case-insensitively).
+const PER_FILE_ICON_EXTENSIONS: &[&str] = &[
+    "exe",        // embedded icon resource
+    "scr",        // screen savers are executables
+    "cpl",        // control panel applets
+    "msc",        // management console snap-ins
+    "lnk",        // shell shortcuts show the target's icon
+    "pif",        // DOS shortcuts
+    "url",        // internet shortcuts (custom / site icons)
+    "website",    // pinned site shortcuts
+    "appref-ms",  // ClickOnce application references
+    "library-ms", // libraries carry their own icon
+    "ico",        // icon files show themselves
+    "cur",        // cursors
+    "ani",        // animated cursors
+];
+
+/// Whether `path` needs its own icon lookup via [`icon_for_path`] because its
+/// icon differs from the per-extension icon of [`icon_for_extension`].
+///
+/// True for file types whose icon is per file (`exe`, `lnk`, `ico`, `url`,
+/// `msc`, `cpl`, `scr`, `cur`, `ani`, `pif`, `website`, `appref-ms`,
+/// `library-ms`) and for drive / share roots such as `C:\`. Pure string check,
+/// no disk access, so it cannot know about directories: callers should use
+/// [`folder_icon`] for ordinary directories and [`icon_for_path`] for special
+/// ones. Always `false` on non-Windows targets.
+pub fn needs_own_icon(path: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    if is_root(path) {
+        return true;
+    }
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            PER_FILE_ICON_EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+        })
+}
+
+/// `C:\`, `C:`, `\\server\share\` and similar: a prefix, at most a root
+/// separator, nothing else.
+fn is_root(path: &Path) -> bool {
+    use std::path::Component;
+    let mut components = path.components();
+    matches!(components.next(), Some(Component::Prefix(_)))
+        && components.all(|c| matches!(c, Component::RootDir))
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+/// Files on the clipboard, as put there by Explorer or
+/// [`copy_files_to_clipboard`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardFiles {
+    /// Absolute paths, in clipboard order.
+    pub paths: Vec<PathBuf>,
+    /// `true` if the files were cut (paste should move them), `false` if
+    /// they were copied.
+    pub cut: bool,
+}
+
+/// Puts `paths` on the clipboard the way Explorer does, so Explorer (and any
+/// other file manager) can paste them: `CF_HDROP` (a wide `DROPFILES` list)
+/// plus the registered `"Preferred DropEffect"` format, `DROPEFFECT_MOVE` for
+/// `cut`, `DROPEFFECT_COPY | DROPEFFECT_LINK` for copy.
+///
+/// Relative paths are made absolute against the current directory. The
+/// previous clipboard content is replaced. Fails with
+/// [`io::ErrorKind::InvalidInput`] for an empty list or paths containing NUL,
+/// and with the OS error if the clipboard stays locked by another process.
+///
+/// Callable from any thread; does not need COM. Blocks for at most about half
+/// a second while waiting for another process to release the clipboard.
+pub fn copy_files_to_clipboard(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    sys::copy_files_to_clipboard(paths, cut)
+}
+
+/// Reads files from the clipboard (`CF_HDROP` + `"Preferred DropEffect"`),
+/// e.g. after Copy / Cut in Explorer. `None` if the clipboard holds no files
+/// or cannot be opened.
+///
+/// `cut` is `true` only if the preferred drop effect is unambiguously a move;
+/// anything else is treated as a copy.
+///
+/// Callable from any thread; does not need COM.
+pub fn files_from_clipboard() -> Option<ClipboardFiles> {
+    sys::files_from_clipboard()
+}
+
+/// Empties the clipboard if (and only if) it currently holds files. Explorer
+/// clears the clipboard after the files of a "cut" were pasted (moved); call
+/// this after completing such a paste so the stale paths cannot be pasted a
+/// second time. Returns whether the clipboard was cleared.
+///
+/// Callable from any thread; does not need COM.
+pub fn clear_file_clipboard() -> io::Result<bool> {
+    sys::clear_file_clipboard()
+}
+
+// ---------------------------------------------------------------------------
+// File operations
+// ---------------------------------------------------------------------------
+
+/// The kind of [`file_operation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileOp {
+    /// Copy the sources into the destination directory.
+    Copy,
+    /// Move the sources into the destination directory.
+    Move,
+}
+
+/// How much UI a [`file_operation`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpUi {
+    /// Explorer's native progress dialog, "replace or skip" conflict dialog
+    /// and error dialogs (which offer retry / skip / cancel).
+    Explorer,
+    /// No UI at all: name collisions get a new name (e.g. "a (2).txt",
+    /// "a - Copy.txt"; the exact pattern is the shell's and localized) and
+    /// errors are returned instead of shown. For tests and automation.
+    Silent,
+}
+
+/// Result of a [`file_operation`] that did not fail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpOutcome {
+    /// The user cancelled the operation or skipped some items; only some (or
+    /// none) of the sources were copied / moved.
+    pub aborted: bool,
+}
+
+/// Copies or moves `sources` (files and folders) into `dest_dir` with the
+/// Windows shell (`SHFileOperationW`, `FOF_ALLOWUNDO`), like a paste in
+/// Explorer.
+///
+/// Relative paths are made absolute against the current directory. A missing
+/// `dest_dir` is created first (so a single file is never copied *as*
+/// `dest_dir`); an existing non-directory `dest_dir` is an
+/// [`io::ErrorKind::NotADirectory`] error. With [`OpUi::Explorer`] the shell
+/// shows progress, conflict and error dialogs; errors the user already saw in
+/// a dialog may still be returned as `Err`. With [`OpUi::Silent`] nothing is
+/// shown and colliding names are renamed. An empty `sources` list is a no-op.
+/// Source paths containing `*` or `?` are rejected
+/// ([`io::ErrorKind::InvalidInput`]) because the shell would expand them as
+/// wildcards.
+///
+/// Callable from any thread; initializes COM on the calling thread if needed
+/// (see the [crate docs](crate#threads-and-com)). **Blocks until the whole
+/// operation is finished** (and, with [`OpUi::Explorer`], while dialogs are
+/// open) — run it on a background thread, never on the UI thread.
+///
+/// Paths longer than `MAX_PATH` are not supported by this shell API.
+pub fn file_operation(
+    op: FileOp,
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    ui: OpUi,
+) -> io::Result<OpOutcome> {
+    sys::file_operation(op, sources, dest_dir, ui)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn needs_own_icon_by_extension() {
+        assert!(needs_own_icon(Path::new(r"C:\Windows\explorer.exe")));
+        assert!(needs_own_icon(Path::new(r"C:\x\Shortcut.LNK")));
+        assert!(needs_own_icon(Path::new("favicon.ico")));
+        assert!(needs_own_icon(Path::new("app.appref-ms")));
+        assert!(!needs_own_icon(Path::new(r"C:\x\notes.txt")));
+        assert!(!needs_own_icon(Path::new(r"C:\x\archive.tar.gz")));
+        assert!(!needs_own_icon(Path::new(r"C:\x\no_extension")));
+        assert!(!needs_own_icon(Path::new(r"C:\x\exe")));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn needs_own_icon_for_roots() {
+        assert!(needs_own_icon(Path::new(r"C:\")));
+        assert!(needs_own_icon(Path::new("D:")));
+        assert!(needs_own_icon(Path::new(r"\\server\share\")));
+        assert!(!needs_own_icon(Path::new(r"C:\Windows")));
+        assert!(!needs_own_icon(Path::new(r"\")));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn everything_unsupported() {
+        assert!(!needs_own_icon(Path::new("a.exe")));
+        assert!(icon_for_extension("txt", IconSize::Small).is_none());
+        assert!(folder_icon(IconSize::Small, false).is_none());
+        assert!(files_from_clipboard().is_none());
+        let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+}

@@ -7,3 +7,19 @@ license.workspace = true
 [dependencies]
 platzwart-core.workspace = true
 gpui-kit.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+trash = "5"
+platzwart-archive.workspace = true
+platzwart-shell.workspace = true
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"

@@ -1,0 +1,14 @@
+[package]
+name = "make-icon"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Renders assets/platzwart.svg into the Windows .ico and PNGs. Run after
+# changing the SVG:  cargo run --release --manifest-path tools/make-icon/Cargo.toml
+
+[workspace]
+
+[dependencies]
+resvg = { version = "0.50", default-features = false }
+ico = "0.6"

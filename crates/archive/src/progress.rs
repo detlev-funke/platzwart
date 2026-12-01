@@ -1,0 +1,148 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+use crate::ArchiveError;
+
+/// Where [`crate::create`] currently is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    /// Walking the entries; the totals are still growing.
+    Scanning,
+    /// Writing the archive; the totals are final (apart from files that change meanwhile).
+    Writing,
+    /// The archive is complete.
+    Finished,
+}
+
+/// Shared progress and cancellation state of one [`crate::create`] call.
+///
+/// All methods take `&self`; share it with the UI thread (e.g. in an `Arc`).
+#[derive(Debug, Default)]
+pub struct Progress {
+    total_files: AtomicU64,
+    total_bytes: AtomicU64,
+    files_done: AtomicU64,
+    bytes_done: AtomicU64,
+    cancelled: AtomicBool,
+    phase: AtomicU8,
+    current: Mutex<String>,
+}
+
+impl Progress {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests cancellation. The archive call stops at the next check (between files and
+    /// between chunks of a file), deletes its partial output and returns `Err(Cancelled)`.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn phase(&self) -> Phase {
+        match self.phase.load(Ordering::Relaxed) {
+            0 => Phase::Scanning,
+            1 => Phase::Writing,
+            _ => Phase::Finished,
+        }
+    }
+
+    /// Number of files found by the scan (directories not counted).
+    pub fn total_files(&self) -> u64 {
+        self.total_files.load(Ordering::Relaxed)
+    }
+
+    /// Total size of the files found by the scan.
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Files finished so far (stored or skipped).
+    pub fn files_done(&self) -> u64 {
+        self.files_done.load(Ordering::Relaxed)
+    }
+
+    /// Bytes finished so far (skipped files count with their full size).
+    pub fn bytes_done(&self) -> u64 {
+        self.bytes_done.load(Ordering::Relaxed)
+    }
+
+    /// While scanning, the folder being read; while writing, the archive path of the file being
+    /// compressed. Empty when finished.
+    pub fn current_file(&self) -> String {
+        self.current.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Completed fraction in `0.0..=1.0` (by bytes, or by files when all files are empty).
+    /// 0 while scanning, at most 0.99 while writing, 1 when finished.
+    ///
+    /// Bytes count when the compressor takes them. Multithreaded compressors (7z LZMA2, zstd)
+    /// buffer some chunks ahead, so for 7z with large files the last part of the work can
+    /// happen after `bytes_done` reached `total_bytes`; the cap keeps a UI from showing 100 %
+    /// during that time.
+    pub fn fraction(&self) -> f64 {
+        match self.phase() {
+            Phase::Scanning => 0.0,
+            Phase::Finished => 1.0,
+            Phase::Writing => {
+                let (done, total) = match self.total_bytes() {
+                    0 => (self.files_done(), self.total_files()),
+                    total => (self.bytes_done(), total),
+                };
+                if total == 0 {
+                    0.0
+                } else {
+                    (done as f64 / total as f64).clamp(0.0, 0.99)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_phase(&self, phase: Phase) {
+        let value = match phase {
+            Phase::Scanning => 0,
+            Phase::Writing => 1,
+            Phase::Finished => 2,
+        };
+        self.phase.store(value, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_current(&self, current: String) {
+        if let Ok(mut guard) = self.current.lock() {
+            *guard = current;
+        }
+    }
+
+    pub(crate) fn check_cancel(&self) -> Result<(), ArchiveError> {
+        if self.is_cancelled() {
+            Err(ArchiveError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn add_total(&self, files: u64, bytes: u64) {
+        self.total_files.fetch_add(files, Ordering::Relaxed);
+        self.total_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn add_bytes(&self, bytes: u64) {
+        self.bytes_done.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// Marks a file as done after `read` of its `expected` (scanned) bytes were counted with
+    /// [`Self::add_bytes`]. Keeps `bytes_done <= total_bytes` when the file changed size.
+    pub(crate) fn finish_file(&self, expected: u64, read: u64) {
+        if read < expected {
+            self.add_bytes(expected - read);
+        } else if read > expected {
+            self.total_bytes
+                .fetch_add(read - expected, Ordering::Relaxed);
+        }
+        self.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+}

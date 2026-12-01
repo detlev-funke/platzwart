@@ -1,0 +1,578 @@
+//! Explorer-style folder tree: Schnellzugriff on top, then "Dieser PC" with
+//! the drives and their folders, each with its size so far.
+//!
+//! Mouse: click selects, ▸ or double-click expands, right-click opens the
+//! context menu, folders can be dragged onto other folders (copy/move) or
+//! onto Schnellzugriff (pin). Keyboard: ↑ ↓ Pos1 Ende Bild↑ Bild↓ move, →
+//! expands or enters, ← collapses or goes to the parent.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use platzwart_core::search::Exclusions;
+use platzwart_core::{DirState, FsTree, NodeId, format};
+
+use crate::favorites::{self, Favorite};
+use crate::icons::{self, IconCache, SharedIcons};
+use crate::model::{
+    self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
+};
+use crate::shell;
+
+const ROW_HEIGHT: f32 = 24.0;
+const INDENT: f32 = 14.0;
+
+pub enum FolderEvent {
+    Selected(NodeId),
+}
+
+impl EventEmitter<FolderEvent> for FolderTree {}
+dock_panel!(FolderTree, "folders", "Ordner");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    Header,
+    Favorite(usize),
+    Node { node: NodeId, depth: u16 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Favorite(usize),
+    Node(NodeId),
+}
+
+pub struct FolderTree {
+    tree: Option<SharedTree>,
+    favorites: Vec<Favorite>,
+    /// Node of each favorite, once that part of the drive is scanned.
+    resolved: Vec<Option<NodeId>>,
+    expanded: HashSet<NodeId>,
+    /// While searching: only folders on the way to a hit.
+    filter: Option<Rc<HashSet<NodeId>>>,
+    exclusions: Option<Rc<Exclusions>>,
+    rows: Vec<Row>,
+    selected: Option<Selection>,
+    menu_target: Option<Row>,
+    on_command: Option<CommandHandler>,
+    on_drop: Option<DropHandler>,
+    icons: Option<SharedIcons>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+impl FolderTree {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let favorites = favorites::load();
+        Self {
+            tree: None,
+            resolved: vec![None; favorites.len()],
+            favorites,
+            expanded: HashSet::new(),
+            filter: None,
+            exclusions: None,
+            rows: Vec::new(),
+            selected: None,
+            menu_target: None,
+            on_command: None,
+            on_drop: None,
+            icons: None,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn set_icons(&mut self, icons: SharedIcons) {
+        self.icons = Some(icons);
+    }
+
+    pub fn set_handlers(&mut self, command: CommandHandler, drop: DropHandler) {
+        self.on_command = Some(command);
+        self.on_drop = Some(drop);
+    }
+
+    pub fn set_tree(&mut self, tree: SharedTree, cx: &mut Context<Self>) {
+        let root = tree.borrow().root();
+        self.expanded.clear();
+        self.expanded.insert(root);
+        self.selected = Some(Selection::Node(root));
+        self.filter = None;
+        self.tree = Some(tree);
+        self.refresh(cx);
+    }
+
+    /// Show only these folders (search hits and their ancestors), or all.
+    pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>, cx: &mut Context<Self>) {
+        if let (Some(filter), Some(tree)) = (&filter, &self.tree) {
+            // Open the way to every hit, like a search result tree.
+            let tree = tree.borrow();
+            self.expanded.extend(filter.iter().copied().filter(|&n| tree.node(n).is_dir()));
+        }
+        self.filter = filter;
+        self.refresh(cx);
+    }
+
+    /// Hide excluded folders (and what is below them).
+    pub fn set_exclusions(&mut self, exclusions: Option<Rc<Exclusions>>, cx: &mut Context<Self>) {
+        self.exclusions = exclusions;
+        self.refresh(cx);
+    }
+
+    // --- Schnellzugriff -------------------------------------------------------
+
+    pub fn pin(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if self.favorites.iter().any(|f| f.path == path) {
+            return;
+        }
+        self.favorites.push(favorites::for_path(path));
+        favorites::save(&self.favorites);
+        self.refresh(cx);
+    }
+
+    fn unpin(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.favorites.len() {
+            self.favorites.remove(ix);
+            favorites::save(&self.favorites);
+            if matches!(self.selected, Some(Selection::Favorite(_))) {
+                self.selected = None;
+            }
+            self.refresh(cx);
+        }
+    }
+
+    fn pin_paths(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>, cx: &mut Context<Self>) {
+        for path in paths.into_iter().filter(|p| p.is_dir()) {
+            self.pin(&path, cx);
+        }
+    }
+
+    // --- rows -------------------------------------------------------------------
+
+    /// Rebuild the visible rows from the (possibly grown) tree.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.rows.clear();
+        self.rows.push(Row::Header);
+        if let Some(tree) = &self.tree {
+            let tree = tree.borrow();
+            self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
+            self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
+
+            let mut stack = vec![(tree.root(), 0u16)];
+            while let Some((node, depth)) = stack.pop() {
+                self.rows.push(Row::Node { node, depth });
+                if self.expanded.contains(&node) {
+                    let children = subfolders(&tree, node, self.filter.as_deref(), self.exclusions.as_deref());
+                    stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn row_index(&self, row: Row) -> Option<usize> {
+        self.rows.iter().position(|&r| r == row)
+    }
+
+    fn node_row(&self, node: NodeId) -> Option<usize> {
+        self.rows.iter().position(|r| matches!(r, Row::Node { node: n, .. } if *n == node))
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        match self.selected? {
+            Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
+            Selection::Node(node) => self.node_row(node),
+        }
+    }
+
+    fn toggle(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&node) {
+            self.expanded.insert(node);
+        }
+        self.refresh(cx);
+    }
+
+    fn activate_row(&mut self, row: Row, cx: &mut Context<Self>) {
+        match row {
+            Row::Header => {}
+            Row::Favorite(ix) => {
+                self.selected = Some(Selection::Favorite(ix));
+                if let Some(Some(node)) = self.resolved.get(ix) {
+                    cx.emit(FolderEvent::Selected(*node));
+                }
+                cx.notify();
+            }
+            Row::Node { node, .. } => {
+                if self.selected != Some(Selection::Node(node)) {
+                    self.reveal(node, cx);
+                    cx.emit(FolderEvent::Selected(node));
+                }
+            }
+        }
+    }
+
+    /// Expand the ancestors of `node`, select it and scroll to it, without
+    /// emitting an event.
+    pub fn reveal(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.tree {
+            let tree = tree.borrow();
+            let parents: Vec<_> = tree.ancestors_and_self(node).skip(1).collect();
+            self.expanded.extend(parents);
+        }
+        self.selected = Some(Selection::Node(node));
+        self.refresh(cx);
+        if let Some(row) = self.node_row(node) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let current = self.selected_row();
+        let last = self.rows.len().saturating_sub(1);
+        let selected_node = match self.selected {
+            Some(Selection::Node(n)) => Some(n),
+            _ => None,
+        };
+        let target = match event.keystroke.key.as_str() {
+            "down" => current.map_or(1, |r| (r + 1).min(last)),
+            "up" => current.map_or(1, |r| r.saturating_sub(1).max(1)),
+            "home" => 1,
+            "end" => last,
+            "pagedown" => current.map_or(1, |r| (r + 20).min(last)),
+            "pageup" => current.map_or(1, |r| r.saturating_sub(20).max(1)),
+            "right" => {
+                let Some(node) = selected_node else { return };
+                if !self.expanded.contains(&node) {
+                    self.toggle(node, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                let children = subfolders(&tree.borrow(), node, self.filter.as_deref(), self.exclusions.as_deref());
+                match children.first().and_then(|&c| self.node_row(c)) {
+                    Some(row) => row,
+                    None => return,
+                }
+            }
+            "left" => {
+                let Some(node) = selected_node else { return };
+                if self.expanded.contains(&node) && node != tree.borrow().root() {
+                    self.toggle(node, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                let parent = tree.borrow().node(node).parent;
+                match self.node_row(parent) {
+                    Some(row) => row,
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        if let Some(row) = self.rows.get(target).copied() {
+            self.activate_row(row, cx);
+            self.scroll.scroll_to_item(target, ScrollStrategy::Center);
+        }
+        cx.stop_propagation();
+    }
+
+    // --- rendering ----------------------------------------------------------------
+
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
+        let tree = tree.borrow();
+        range
+            .filter_map(|ix| self.rows.get(ix).copied().map(|row| (ix, row)))
+            .map(|(ix, row)| match row {
+                Row::Header => self.render_header(cx),
+                Row::Favorite(fav) => self.render_favorite(ix, fav, cx),
+                Row::Node { node, depth } => self.render_node(&tree, ix, node, depth, cx),
+            })
+            .collect()
+    }
+
+    fn row_base(&self, ix: usize, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        h_flex()
+            .id(("folder-row", ix))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .pr_2()
+            .gap_1p5()
+            .when(selected, |this| this.bg(theme.list_active))
+            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, accent) = (theme.muted_foreground, theme.list_active);
+        self.row_base(0, false, cx)
+            .pl_2()
+            .text_xs()
+            .text_color(muted)
+            .child(Icon::new(IconName::Star).xsmall())
+            .child("Schnellzugriff — Ordner hierher ziehen zum Anheften")
+            .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
+            .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
+                let paths: Vec<_> = entries.paths.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+                this.pin_paths(paths, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.pin_paths(paths.paths().iter().cloned(), cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_favorite(&self, ix: usize, fav: usize, cx: &mut Context<Self>) -> AnyElement {
+        let favorite = &self.favorites[fav];
+        let resolved = self.resolved.get(fav).copied().flatten();
+        let fav_icon = self.icons.as_ref().and_then(|i| IconCache::path_icon(i, &favorite.path, cx));
+        let selected = self.selected == Some(Selection::Favorite(fav));
+        let theme = cx.theme();
+        let (fg, muted, accent, primary) = (theme.foreground, theme.muted_foreground, theme.list_active, theme.primary);
+        self.row_base(ix, selected, cx)
+            .pl(px(6. + INDENT))
+            .child(icons::icon_element(fav_icon, IconName::Folder, primary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(if resolved.is_some() { fg } else { muted })
+                    .child(favorite.label.clone()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.activate_row(Row::Favorite(fav), cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Favorite(fav))),
+            )
+            .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
+            .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
+                let paths: Vec<_> = entries.paths.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+                this.pin_paths(paths, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_node(
+        &self,
+        tree: &FsTree,
+        ix: usize,
+        node_id: NodeId,
+        depth: u16,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let node = tree.node(node_id);
+        let selected = self.selected == Some(Selection::Node(node_id));
+        let expanded = self.expanded.contains(&node_id);
+        let expandable = node.dirs > 0 || node.state == DirState::Pending;
+        let disclosure = match (expandable, expanded) {
+            (false, _) => "",
+            (true, true) => "▾",
+            (true, false) => "▸",
+        };
+        let theme = cx.theme();
+        let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
+        let icon_color = if node_id == tree.root() || node.parent == tree.root() { muted } else { theme.primary };
+        let is_folder = node_id != tree.root() && node.parent != tree.root();
+        let drag = DragEntries::from_nodes(tree, vec![node_id]);
+
+        self.row_base(ix, selected, cx)
+            .pl(px(6. + INDENT * depth as f32))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    if event.click_count >= 2 {
+                        this.toggle(node_id, cx);
+                    } else {
+                        this.activate_row(Row::Node { node: node_id, depth }, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                    this.menu_target = Some(Row::Node { node: node_id, depth });
+                }),
+            )
+            .when(is_folder, |this| {
+                this.on_drag(drag, |entries, _, _, cx| cx.new(|_| DragPreview(entries.label().into())))
+            })
+            .when(node_id != tree.root(), |this| {
+                this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
+                    .on_drop(cx.listener(move |this, entries: &DragEntries, window, cx| {
+                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        this.dropped(node_id, paths, window, cx);
+                    }))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                        this.dropped(node_id, paths.paths().to_vec(), window, cx);
+                    }))
+            })
+            .child(
+                div()
+                    .id(("folder-disclosure", ix))
+                    .w(px(10.))
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(disclosure)
+                    .when(!disclosure.is_empty(), |this| {
+                        this.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.toggle(node_id, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    }),
+            )
+            .child(icons::icon_element(
+                self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node_id, expanded, cx)),
+                model::icon_for(tree, node_id, expanded),
+                icon_color,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(fg)
+                    .child(tree.display_name(node_id).to_string()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .when(!node.is_complete(), |this| this.italic())
+                    .child(format::bytes(node.size)),
+            )
+            .into_any_element()
+    }
+
+    fn dropped(&mut self, target: NodeId, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_drop.clone() {
+            // Deferred: the handler updates other views and may update this one.
+            window.defer(cx, move |window, cx| handler(DropTarget::Folder(target), paths, window, cx));
+        }
+    }
+
+    fn context_menu(&self, menu: PopupMenu, this: WeakEntity<Self>) -> PopupMenu {
+        let Some(handler) = self.on_command.clone() else { return menu };
+        match self.menu_target {
+            Some(Row::Favorite(ix)) => {
+                let mut menu = menu;
+                if let Some(Some(node)) = self.resolved.get(ix) {
+                    menu = folder_menu(menu, *node, handler, false).separator();
+                }
+                menu.item(PopupMenuItem::new("Vom Schnellzugriff lösen").on_click(move |_, _, cx| {
+                    this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
+                }))
+            }
+            Some(Row::Node { node, .. }) if node != 0 => {
+                let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
+                folder_menu(menu, node, handler, !is_drive)
+            }
+            _ => menu,
+        }
+    }
+}
+
+/// Subfolders of `id`, by name like Explorer, restricted to `filter` if set.
+fn subfolders(
+    tree: &FsTree,
+    id: NodeId,
+    filter: Option<&HashSet<NodeId>>,
+    exclusions: Option<&Exclusions>,
+) -> Vec<NodeId> {
+    let mut dirs: Vec<NodeId> = tree
+        .live_children(id)
+        .filter(|&c| tree.node(c).is_dir() && filter.is_none_or(|f| f.contains(&c)))
+        .filter(|&c| exclusions.is_none_or(|e| !e.excludes(tree.name(c), true, 0)))
+        .collect();
+    if id != tree.root() {
+        dirs.sort_by_cached_key(|&c| tree.name(c).to_lowercase());
+    }
+    dirs
+}
+
+impl Focusable for FolderTree {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for FolderTree {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = uniform_list(
+            "folder-tree",
+            self.rows.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+
+        let this = cx.entity().downgrade();
+        div()
+            .id("folder-tree-container")
+            .key_context("FolderTree")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
+            .size_full()
+            .py_1()
+            .text_sm()
+            .child(list)
+            .context_menu(move |menu, _, cx| match this.upgrade() {
+                Some(view) => view.read(cx).context_menu(menu, this.clone()),
+                None => menu,
+            })
+    }
+}
+
+/// The context menu for a folder (also used by the file list).
+pub fn folder_menu(menu: PopupMenu, node: NodeId, handler: CommandHandler, can_pin: bool) -> PopupMenu {
+    let item = |label: &'static str, command: Command| {
+        let handler = handler.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
+    };
+    let mut menu = menu
+        .item(item("Öffnen", Command::Open))
+        .item(item(shell::reveal_label(), Command::Reveal));
+    if can_pin {
+        menu = menu.item(item("An Schnellzugriff anheften", Command::Pin));
+    }
+    menu = menu
+        .separator()
+        .item(item("Ausschneiden", Command::Cut))
+        .item(item("Kopieren", Command::Copy))
+        .item(item("Einfügen", Command::Paste))
+        .separator()
+        .item(item("Pfad kopieren", Command::CopyPath))
+        .item(item("Als Archiv packen …", Command::Archive))
+        .item(item("Neu einlesen", Command::Rescan))
+        .separator()
+        .item(item("Umbenennen", Command::Rename))
+        .item(item("Löschen", Command::Trash));
+    if shell::HAS_PROPERTIES {
+        menu = menu.separator().item(item("Eigenschaften", Command::Properties));
+    }
+    menu
+}

@@ -1,0 +1,25 @@
+[package]
+name = "platzwart-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows shell integration for Platzwart: file icons, file clipboard, native copy/move"
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# GetGuiResources for the handle-leak test.
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
