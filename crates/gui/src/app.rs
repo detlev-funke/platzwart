@@ -29,7 +29,7 @@ use platzwart_core::{FsTree, NodeId, Scanner, format, scan};
 use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
-use crate::details_panel::DetailsPanel;
+use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
@@ -212,6 +212,15 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
+            cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
+                DetailsEvent::Reveal(node) => {
+                    if let Some(parent) = this.parent_of(*node) {
+                        this.open_folder(parent, Origin::Other, window, cx);
+                        this.select_in_list(*node, cx);
+                    }
+                }
+                DetailsEvent::ShowFiles { title, nodes } => this.show_files(title, nodes.clone(), window, cx),
+            }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
                 let FolderEvent::Selected(node) = event;
                 this.open_folder(*node, Origin::FolderTree, window, cx);
@@ -645,6 +654,24 @@ impl Platzwart {
                 cx.notify();
             }
         }
+    }
+
+    /// `nodes` as one table, largest first (from the details panel).
+    fn show_files(&mut self, title: &str, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.navigation_target(window, cx);
+        self.activate_view(ix, cx);
+        let count = nodes.len() as u64;
+        self.views[ix].table.update(cx, |t, cx| {
+            let list = t.delegate_mut();
+            list.set_mode(ListMode::Flat(nodes));
+            list.sort_by_title("Größe");
+            list.set_descending(true);
+            t.refresh(cx);
+            t.scroll_to_row(0, cx);
+            cx.notify();
+        });
+        self.message = Some(format!("{title}: {} Dateien", format::count(count)).into());
+        cx.notify();
     }
 
     fn select_in_list(&mut self, node: NodeId, cx: &mut Context<Self>) {

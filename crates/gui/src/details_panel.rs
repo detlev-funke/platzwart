@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +17,15 @@ use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{self, SharedTree};
 
 dock_panel!(DetailsPanel, "details", "Details");
+
+pub enum DetailsEvent {
+    /// Go to this file in its folder.
+    Reveal(NodeId),
+    /// Show these files as one table.
+    ShowFiles { title: String, nodes: Vec<NodeId> },
+}
+
+impl EventEmitter<DetailsEvent> for DetailsPanel {}
 
 /// Folders are walked to the bottom, but not forever.
 const MAX_VISITED: usize = 3_000_000;
@@ -133,6 +143,45 @@ impl DetailsPanel {
         }
     }
 
+    /// What the statistics are about: the selection, or the folder.
+    fn subject(&self) -> Vec<NodeId> {
+        if self.nodes.is_empty() { vec![self.folder] } else { self.nodes.clone() }
+    }
+
+    /// The files of one type (`"…"`: of the types not listed) as a table.
+    fn show_type(&mut self, ext: String, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let listed: Vec<String> = self.stats.by_type.iter().map(|(e, _, _)| e.clone()).filter(|e| e != "…").collect();
+        let tree = tree.borrow();
+        let nodes = files_below(&tree, &self.subject(), |name| {
+            let file_ext = model::extension(name).unwrap_or_default();
+            if ext == "…" { !listed.contains(&file_ext) } else { file_ext == ext }
+        });
+        let label = match ext.as_str() {
+            "" => "Dateien ohne Endung".to_string(),
+            "…" => "Dateien weiterer Typen".to_string(),
+            _ => format!(".{ext}-Dateien"),
+        };
+        let title = format!("{label} in {}", self.subject_name(&tree));
+        cx.emit(DetailsEvent::ShowFiles { title, nodes });
+    }
+
+    fn show_all_files(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let tree = tree.borrow();
+        let nodes = files_below(&tree, &self.subject(), |_| true);
+        let title = format!("Alle Dateien in {}", self.subject_name(&tree));
+        cx.emit(DetailsEvent::ShowFiles { title, nodes });
+    }
+
+    fn subject_name(&self, tree: &FsTree) -> String {
+        match self.nodes.as_slice() {
+            [] => format!("„{}“", tree.display_name(self.folder)),
+            [node] => format!("„{}“", tree.display_name(*node)),
+            nodes => format!("{} ausgewählten Elementen", format::count(nodes.len() as u64)),
+        }
+    }
+
     fn render_body(&self, tree: &FsTree, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = &self.stats;
@@ -190,12 +239,24 @@ impl DetailsPanel {
             let total = s.size.max(1);
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child("Nach Dateityp"))
-                .children(s.by_type.iter().map(|(ext, count, bytes)| {
+                .child(div().text_xs().text_color(muted).child("Nach Dateityp – anklicken für eine Tabelle"))
+                .children(s.by_type.iter().enumerate().map(|(ix, (ext, count, bytes))| {
                     let share = *bytes as f32 / total as f32;
-                    let label = if ext.is_empty() { "ohne Endung".to_string() } else { format!(".{ext}") };
+                    let label = match ext.as_str() {
+                        "" => "ohne Endung".to_string(),
+                        "…" => "weitere Typen".to_string(),
+                        _ => format!(".{ext}"),
+                    };
+                    let ext = ext.clone();
                     v_flex()
+                        .id(("type", ix))
                         .gap_0p5()
+                        .px_1()
+                        .py_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_type(ext.clone(), cx)))
                         .child(
                             h_flex()
                                 .justify_between()
@@ -217,15 +278,34 @@ impl DetailsPanel {
         let largest = (!single_file && s.largest.len() > 1).then(|| {
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child("Größte Dateien"))
-                .children(s.largest.iter().map(|&n| {
+                .child(div().text_xs().text_color(muted).child("Größte Dateien – anklicken, um hinzuspringen"))
+                .children(s.largest.iter().enumerate().map(|(ix, &n)| {
+                    let path = tree.path(n).display().to_string();
                     h_flex()
+                        .id(("largest", ix))
                         .justify_between()
                         .gap_2()
+                        .px_1()
+                        .rounded_sm()
                         .text_xs()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(DetailsEvent::Reveal(n))))
                         .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(tree.name(n).to_string()))
                         .child(div().flex_shrink_0().text_color(muted).child(format::bytes(tree.node(n).size)))
                 }))
+                .child(
+                    div()
+                        .id("all-files")
+                        .px_1()
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(|this, _, _, cx| this.show_all_files(cx)))
+                        .child(format!("Alle {} Dateien als Tabelle", format::count(s.files))),
+                )
         });
 
         let preview = match &self.preview {
@@ -329,6 +409,26 @@ fn count(tree: &FsTree, roots: &[NodeId]) -> Stats {
     stats.by_type = types;
     stats.largest = largest;
     stats
+}
+
+/// The files at or below `roots` whose name passes `keep`.
+fn files_below(tree: &FsTree, roots: &[NodeId], keep: impl Fn(&str) -> bool) -> Vec<NodeId> {
+    let mut files = Vec::new();
+    let mut stack: Vec<NodeId> = roots.to_vec();
+    let mut visited = 0usize;
+    while let Some(id) = stack.pop() {
+        visited += 1;
+        if visited > MAX_VISITED {
+            break;
+        }
+        let node = tree.node(id);
+        if node.is_dir() {
+            stack.extend(tree.live_children(id));
+        } else if node.kind == NodeKind::File && keep(tree.name(id)) {
+            files.push(id);
+        }
+    }
+    files
 }
 
 /// The start of a text file, or `None` for binary files.
