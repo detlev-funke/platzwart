@@ -445,6 +445,28 @@ impl FileList {
         self.rebuild();
     }
 
+    /// For the "Sortieren" menu: the columns shown, and the one sorted by.
+    pub fn sort_choices(&self) -> Vec<(&'static str, bool)> {
+        self.columns().into_iter().map(|col| (col.title(), col == self.sort.col)).collect()
+    }
+
+    pub fn sort_by_title(&mut self, title: &str) {
+        if let Some(col) = self.columns().into_iter().find(|col| col.title() == title)
+            && col != self.sort.col
+        {
+            self.sort_by(col);
+        }
+    }
+
+    pub fn is_descending(&self) -> bool {
+        self.sort.descending
+    }
+
+    pub fn set_descending(&mut self, descending: bool) {
+        self.sort.descending = descending;
+        self.rebuild();
+    }
+
     /// The value a column filter compares: what the cell shows, coarsened
     /// for sizes, dates and names so the values are worth choosing from.
     fn filter_value(&self, tree: &FsTree, node: NodeId, col: Col) -> String {
@@ -918,7 +940,7 @@ impl TableDelegate for FileList {
         }
     }
 
-    fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, _: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
+    fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
         let (Some(node), Some(handler), Some(tree)) =
             (self.entry_at(row_ix), self.on_command.clone(), self.tree.clone())
         else {
@@ -929,6 +951,12 @@ impl TableDelegate for FileList {
             self.select_only(node);
             cx.notify();
         }
+        // "Neu" creates in the folder shown (for search hits: next to the entry).
+        let new_folder = match &self.mode {
+            ListMode::Folder(folder) => *folder,
+            ListMode::Flat(_) => tree.borrow().node(node).parent,
+        };
+        let new_item = (new_folder != tree.borrow().root()).then(|| model::new_submenu(handler.clone(), new_folder, window, cx));
         let tree = tree.borrow();
         let item = |label: &'static str, command: Command| {
             let handler = handler.clone();
@@ -939,7 +967,7 @@ impl TableDelegate for FileList {
             return if shell::HAS_PROPERTIES { menu.separator().item(item("Eigenschaften", Command::Properties)) } else { menu };
         }
         if tree.node(node).is_dir() {
-            return folder_menu(menu, node, handler, true);
+            return folder_menu(menu, node, handler, true, new_item);
         }
         let mut menu = menu.item(item("Öffnen", Command::Open));
         if shell::HAS_OPEN_WITH {
@@ -956,6 +984,9 @@ impl TableDelegate for FileList {
             .separator()
             .item(item("Umbenennen", Command::Rename))
             .item(item("Löschen", Command::Trash));
+        if let Some(new_item) = new_item {
+            menu = menu.separator().item(new_item);
+        }
         if shell::HAS_PROPERTIES {
             menu = menu.separator().item(item("Eigenschaften", Command::Properties));
         }

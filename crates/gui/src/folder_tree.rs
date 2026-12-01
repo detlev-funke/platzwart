@@ -288,11 +288,13 @@ impl FolderTree {
     }
 
     fn row_base(&self, ix: usize, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let lines = crate::lines::enabled(cx);
         let theme = cx.theme();
         h_flex()
             .id(("folder-row", ix))
             .h(crate::zoom::scaled(ROW_HEIGHT, cx))
             .w_full()
+            .when(lines, |this| this.border_b_1().border_color(theme.table_row_border))
             .pr_2()
             .gap_1p5()
             .when(selected, |this| this.bg(theme.list_active))
@@ -466,13 +468,24 @@ impl FolderTree {
         }
     }
 
-    fn context_menu(&self, menu: PopupMenu, this: WeakEntity<Self>) -> PopupMenu {
+    /// The folder "Neu" creates in for the row right-clicked, and the handler.
+    fn menu_folder(&self) -> Option<(NodeId, CommandHandler)> {
+        let handler = self.on_command.clone()?;
+        let node = match self.menu_target? {
+            Row::Favorite(ix) => (*self.resolved.get(ix)?)?,
+            Row::Node { node, .. } if node != 0 => node,
+            _ => return None,
+        };
+        Some((node, handler))
+    }
+
+    fn context_menu(&self, menu: PopupMenu, new_item: Option<PopupMenuItem>, this: WeakEntity<Self>) -> PopupMenu {
         let Some(handler) = self.on_command.clone() else { return menu };
         match self.menu_target {
             Some(Row::Favorite(ix)) => {
                 let mut menu = menu;
                 if let Some(Some(node)) = self.resolved.get(ix) {
-                    menu = folder_menu(menu, *node, handler, false).separator();
+                    menu = folder_menu(menu, *node, handler, false, new_item).separator();
                 }
                 menu.item(PopupMenuItem::new("Vom Schnellzugriff lösen").on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
@@ -480,7 +493,7 @@ impl FolderTree {
             }
             Some(Row::Node { node, .. }) if node != 0 => {
                 let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
-                folder_menu(menu, node, handler, !is_drive)
+                folder_menu(menu, node, handler, !is_drive, new_item)
             }
             _ => menu,
         }
@@ -529,15 +542,26 @@ impl Render for FolderTree {
             .py_1()
             .text_sm()
             .child(list)
-            .context_menu(move |menu, _, cx| match this.upgrade() {
-                Some(view) => view.read(cx).context_menu(menu, this.clone()),
+            .context_menu(move |menu, window, cx| match this.upgrade() {
+                Some(view) => {
+                    let target = view.read(cx).menu_folder();
+                    let new_item = target.map(|(folder, handler)| model::new_submenu(handler, folder, window, cx));
+                    view.read(cx).context_menu(menu, new_item, this.clone())
+                }
                 None => menu,
             })
     }
 }
 
 /// The context menu for a folder (also used by the file list).
-pub fn folder_menu(menu: PopupMenu, node: NodeId, handler: CommandHandler, can_pin: bool) -> PopupMenu {
+/// `new_item` ("Neu ▸") goes before the properties.
+pub fn folder_menu(
+    menu: PopupMenu,
+    node: NodeId,
+    handler: CommandHandler,
+    can_pin: bool,
+    new_item: Option<PopupMenuItem>,
+) -> PopupMenu {
     let item = |label: &'static str, command: Command| {
         let handler = handler.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
@@ -560,6 +584,9 @@ pub fn folder_menu(menu: PopupMenu, node: NodeId, handler: CommandHandler, can_p
         .separator()
         .item(item("Umbenennen", Command::Rename))
         .item(item("Löschen", Command::Trash));
+    if let Some(new_item) = new_item {
+        menu = menu.separator().item(new_item);
+    }
     if shell::HAS_PROPERTIES {
         menu = menu.separator().item(item("Eigenschaften", Command::Properties));
     }

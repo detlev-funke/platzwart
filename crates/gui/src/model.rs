@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use platzwart_core::{FsTree, NodeId, NodeKind};
 
@@ -36,6 +37,8 @@ pub enum Command {
     Rescan,
     /// Pack the selection into an archive.
     Archive,
+    /// Create a folder or file in the given folder (in the folder a file sits in).
+    New(NewKind),
 }
 
 /// Runs a [`Command`]; set by the app on the views that offer menus.
@@ -285,4 +288,65 @@ mod tests {
         assert_eq!(extension(".bashrc"), None);
         assert_eq!(extension("noext"), None);
     }
+}
+
+/// What "Neu" can create.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NewKind {
+    Folder,
+    Text,
+    Markdown,
+    Json,
+    Empty,
+}
+
+impl NewKind {
+    pub const ALL: [NewKind; 5] = [NewKind::Folder, NewKind::Text, NewKind::Markdown, NewKind::Json, NewKind::Empty];
+
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Ordner                    Strg+Umschalt+N",
+            NewKind::Text => "Textdokument            Strg+Alt+N",
+            NewKind::Markdown => "Markdown-Dokument",
+            NewKind::Json => "JSON-Datei",
+            NewKind::Empty => "Leere Datei",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Neuer Ordner",
+            _ => "Neue Datei",
+        }
+    }
+
+    pub fn default_name(self) -> &'static str {
+        match self {
+            NewKind::Folder => "Neuer Ordner",
+            NewKind::Text => "Neues Textdokument.txt",
+            NewKind::Markdown => "Neues Dokument.md",
+            NewKind::Json => "Neue Datei.json",
+            NewKind::Empty => "Neue Datei",
+        }
+    }
+
+    pub fn content(self) -> &'static [u8] {
+        match self {
+            NewKind::Json => b"{}\n",
+            _ => b"",
+        }
+    }
+}
+
+/// "Neu ▸" for a context menu: creates in `folder`.
+pub fn new_submenu(handler: CommandHandler, folder: NodeId, window: &mut Window, cx: &mut App) -> PopupMenuItem {
+    let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        NewKind::ALL.iter().fold(menu, |menu, &kind| {
+            let handler = handler.clone();
+            menu.item(PopupMenuItem::new(kind.menu_label()).on_click(move |_, window, cx| {
+                handler(Command::New(kind), folder, window, cx)
+            }))
+        })
+    });
+    PopupMenuItem::submenu("Neu", menu)
 }
