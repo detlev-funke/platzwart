@@ -19,6 +19,7 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_archive::{ArchiveSpec, Progress as ArchiveProgress};
 use platzwart_core::browse::{self, DriveInfo};
@@ -1509,7 +1510,6 @@ impl Platzwart {
     }
 
     fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let flags = self.flags;
         let toggle = |id: &'static str, icon: IconName, tooltip: &'static str, on: bool| {
             Button::new(id).xsmall().ghost().icon(Icon::new(icon)).tooltip(tooltip).selected(on)
@@ -1534,48 +1534,48 @@ impl Platzwart {
             .suffix(switches)
             .disabled(self.search_expanded);
 
-        // Expanded: a card floating under the field, above the panels.
-        let card = self.search_expanded.then(|| {
-            deferred(
-                v_flex()
-                    .id("search-card")
-                    .absolute()
-                    .top(px(38.))
-                    .right_0()
-                    .w(px(640.))
+        div().w(px(440.)).child(field).into_any_element()
+    }
+
+    /// Expanded search: a card below the toolbar that pushes the panels
+    /// down and stays until it is folded in again.
+    fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let label = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+        div()
+            .px_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_4()
                     .p_3()
-                    .gap_3()
                     .rounded_lg()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
-                    .shadow_lg()
-                    .occlude()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.toggle_expanded(window, cx);
-                        }
-                    }))
+                    .shadow_sm()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(260.))
                             .gap_1()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("Suchbegriffe – einer pro Zeile, ein Treffer genügt"))
+                            .child(label("Suchbegriffe – einer pro Zeile, ein Treffer genügt"))
                             .child(Textarea::new(&self.terms)),
                     )
-                    .child(self.exclusion_editor.clone())
+                    .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone()))
                     .child(
-                        h_flex()
-                            .justify_end()
+                        v_flex()
                             .gap_2()
+                            .pt_4()
                             .child(Button::new("search-reset").small().label("Zurücksetzen").on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx))))
-                            .child(Button::new("search-close").small().primary().label("Fertig").on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
+                            .child(Button::new("search-close").small().icon(Icon::new(IconName::ChevronUp)).label("Einklappen").on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
                     ),
             )
-            .with_priority(1)
-        });
-
-        div().relative().w(px(440.)).child(field).children(card).into_any_element()
+            .into_any_element()
     }
 
     fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1599,7 +1599,7 @@ impl Platzwart {
         h_flex()
             .p_2()
             .gap_2()
-            .border_b_1()
+            .when(!self.search_expanded, |this| this.border_b_1())
             .border_color(theme.border)
             .child(Button::new("up").ghost().icon(Icon::new(IconName::ArrowUp)).tooltip("Übergeordneter Ordner").on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))))
             .child(self.render_address(window, cx))
@@ -1644,6 +1644,7 @@ impl Render for Platzwart {
         let exclusions_note = self.exclusions.as_ref().map(|_| "Ausschlüsse aktiv");
 
         let toolbar = self.render_toolbar(window, cx);
+        let search_card = self.search_expanded.then(|| self.render_search_card(cx));
         let status_bar = h_flex()
             .px_3()
             .py_1()
@@ -1692,6 +1693,7 @@ impl Render for Platzwart {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(toolbar)
+            .children(search_card)
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
             // Strg + mouse wheel zooms, wherever the pointer is: caught before

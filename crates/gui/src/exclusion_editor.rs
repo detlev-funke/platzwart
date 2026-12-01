@@ -7,6 +7,8 @@
 //! empty field removes the last one. Clicking a chip switches it on or off,
 //! its symbol switches the kind, × removes it.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -26,6 +28,8 @@ impl EventEmitter<ExclusionEditorEvent> for ExclusionEditor {}
 /// Slider positions 0..=STEPS on a logarithmic scale; 0 is "no lower
 /// limit", STEPS is "no upper limit".
 const STEPS: f32 = 100.0;
+/// While the size slider is dragged, apply it at most this often.
+const LIVE_EVERY: Duration = Duration::from_millis(120);
 /// log2 of the largest size the scale covers (16 TiB).
 const MAX_LOG2: f32 = 44.0;
 
@@ -109,6 +113,8 @@ pub struct ExclusionEditor {
     slider: Entity<SliderState>,
     /// Main switch; off means no exclusions apply, whatever the chips say.
     active: bool,
+    /// When the slider last applied its value while being dragged.
+    last_live: Option<Instant>,
     /// Whether changes are written to disk (not for the archive dialog's copy).
     persist: bool,
     _subscriptions: Vec<Subscription>,
@@ -163,9 +169,16 @@ impl ExclusionEditor {
             cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| match event {
                 // Labels follow the drag; the (costly) filtering waits for the release.
                 SliderEvent::Change(value) => {
+                    // Filter while dragging, but not on every pixel: a recount
+                    // of a whole drive takes a moment.
                     this.set_sizes(*value);
-                    this.update_exclusions();
-                    cx.notify();
+                    if this.last_live.is_none_or(|t| t.elapsed() >= LIVE_EVERY) {
+                        this.last_live = Some(Instant::now());
+                        this.changed(cx);
+                    } else {
+                        this.update_exclusions();
+                        cx.notify();
+                    }
                 }
                 SliderEvent::Release(value) => {
                     this.set_sizes(*value);
@@ -174,7 +187,7 @@ impl ExclusionEditor {
             }),
         ];
         let mut this =
-            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, persist, _subscriptions: subscriptions };
+            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, persist, _subscriptions: subscriptions };
         this.update_exclusions();
         this
     }
@@ -217,6 +230,10 @@ impl ExclusionEditor {
         let SliderValue::Range(low, high) = value else { return };
         self.saved.min_size = (low > 0.0).then(|| size_at(low));
         self.saved.max_size = (high < STEPS).then(|| size_at(high));
+        // Narrowing the range means the user wants it to apply.
+        if self.saved.min_size.is_some() || self.saved.max_size.is_some() {
+            self.active = true;
+        }
     }
 
     /// Turn the typed text into chips.
