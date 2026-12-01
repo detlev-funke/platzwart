@@ -1,0 +1,5 @@
+# gpui-pre 0.3.x uses std APIs stabilized after Rust 1.99.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
