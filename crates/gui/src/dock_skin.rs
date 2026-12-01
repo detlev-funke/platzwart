@@ -3,8 +3,8 @@
 //! - scales with the zoom and carries a light accent tint,
 //! - shows the tabs when a group holds several panels, or a grip to drag
 //!   the panel elsewhere when it holds one,
-//! - ends with the panel's buttons (the pin of a file panel) and a close
-//!   button,
+//! - starts with the panel's own buttons (the pin of a file panel) and
+//!   ends with a close button,
 //! - and has a context menu on each tab.
 
 use std::rc::Rc;
@@ -163,16 +163,14 @@ impl TabGroupRenderer for Tabs {
             .border_color(border)
             .text_sm()
             .text_color(muted)
+            // The panel's own buttons (the pin) on the left, where the mouse
+            // usually comes from; closing stays on the far right.
+            .when(!buttons.is_empty(), |this| {
+                this.child(h_flex().h_full().pl_1().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
+            })
             .child(leading)
             .child(space)
-            .child(
-                h_flex()
-                    .h_full()
-                    .px_1()
-                    .gap_0p5()
-                    .children(buttons.into_iter().map(|button| button.xsmall().ghost()))
-                    .children(close),
-            )
+            .child(h_flex().h_full().px_1().children(close))
             .into_any_element()
     }
 }
