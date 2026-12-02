@@ -2997,8 +2997,9 @@ impl Platzwart {
     }
 
     /// The search field: the arrow to expand (outside the text field, so it
-    /// works while the field is disabled by the expanded search), the chips
-    /// (expanded: with the terms there), the text, a magnifier. The options are in the expanded search.
+    /// works while the field is disabled by the expanded search), a list
+    /// from the details panel, the chips (expanded: with the terms there),
+    /// the text, a magnifier. The options are in the expanded search.
     fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.search_line.focus_handle(cx).is_focused(window);
         let muted = cx.theme().muted_foreground;
@@ -3022,9 +3023,10 @@ impl Platzwart {
         } else {
             self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect()
         };
+        let restriction = self.render_restriction(cx);
         let types = self.render_groups_info(cx);
         let field_empty = self.search_line.read(cx).value().is_empty();
-        let wide = !chips.is_empty();
+        let wide = !chips.is_empty() || restriction.is_some();
 
         let frame = field_frame(focused, cx)
             .relative()
@@ -3032,15 +3034,23 @@ impl Platzwart {
             .pl_1()
             .pr_2()
             .gap_1()
-            // Backspace in the empty field takes the last chip back.
+            // Backspace in the empty field takes the last chip back, then
+            // the list from the details panel.
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "backspace" && field_empty && !this.search_chips.is_empty() {
+                if event.keystroke.key != "backspace" || !field_empty {
+                    return;
+                }
+                if !this.search_chips.is_empty() {
                     let last = this.search_chips.len() - 1;
                     this.remove_chip(last, cx);
+                    cx.stop_propagation();
+                } else if this.search.as_ref().is_some_and(|s| s.from_details) {
+                    this.clear_search(cx);
                     cx.stop_propagation();
                 }
             }))
             .child(expand)
+            .children(restriction)
             .children(chips)
             .child(div().flex_1().min_w(px(60.)).child(field))
             .child(types)
@@ -3048,6 +3058,38 @@ impl Platzwart {
             .child(self.search_help.clone());
         // Up, Down, Enter, Tab and Escape reach the list below first.
         chip_help::keys(frame, &self.search_help).into_any_element()
+    }
+
+    /// A list from the details panel (the files of a type …) filters like a
+    /// search: shown in the search field as a chip, a click on it ends it.
+    fn render_restriction(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary: SharedString = self.search.as_ref().filter(|s| s.from_details)?.summary.clone().into();
+        let (color, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+        let tip = summary.clone();
+        let chip = h_flex()
+            .id("restriction-chip")
+            .debug_selector(|| "restriction-chip".into())
+            .flex_shrink_1()
+            .min_w(px(60.))
+            .max_w(zoom::scaled(280., cx))
+            .gap_1()
+            .pl_1()
+            .pr_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(color.opacity(0.45))
+            .bg(color.opacity(0.12))
+            .text_xs()
+            .cursor_pointer()
+            .tooltip(move |window, cx| {
+                let text = format!("{tip}\n{}", tr!("Click to remove the filter"));
+                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
+            .child(Icon::new(IconName::Funnel).xsmall().text_color(color))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(summary))
+            .child(div().flex_shrink_0().px_0p5().text_color(muted).child("×"));
+        Some(chip.into_any_element())
     }
 
     /// The info button: all search groups with their codes (typed as
