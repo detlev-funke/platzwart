@@ -1352,7 +1352,8 @@ impl Platzwart {
             return;
         }
         let exclusions = self.exclusions.as_deref().cloned().unwrap_or_default();
-        let form = cx.new(|cx| ArchiveForm::new(entries, total, &exclusions, window, cx));
+        let nodes: Vec<NodeId> = targets.to_vec();
+        let form = cx.new(|cx| ArchiveForm::new(entries, total, &exclusions, tree.clone(), nodes, window, cx));
         let weak = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let (form_ok, weak) = (form.clone(), weak.clone());
@@ -2345,7 +2346,7 @@ impl Render for Platzwart {
             (None, Some(message)) => message.to_string(),
             (None, None) => String::new(),
         };
-        let archive = self.archive_jobs.first().map(|job| job.status());
+        let archive = self.archive_jobs.first().map(|job| (job.status(), job.fraction()));
         let exclusions_note = self.exclusions.as_ref().map(|_| tr!("Exclusions active"));
 
         let toolbar = self.render_toolbar(window, cx);
@@ -2382,11 +2383,20 @@ impl Render for Platzwart {
                     .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
             }))
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(middle))
-            .children(archive.map(|status| {
+            .children(archive.map(|(status, fraction)| {
                 h_flex()
                     .flex_shrink_0()
                     .gap_2()
                     .text_color(theme.foreground)
+                    // A bar for the progress, next to the text.
+                    .child(
+                        div()
+                            .w(zoom::scaled(160., cx))
+                            .h(px(6.))
+                            .rounded_sm()
+                            .bg(theme.muted)
+                            .child(div().h_full().rounded_sm().bg(theme.primary).w(relative(fraction))),
+                    )
                     .child(status)
                     .child(Button::new("archive-stop").xsmall().label(tr!("Cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
             }))

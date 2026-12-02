@@ -43,5 +43,7 @@
   "Click to remove the filter": "Klik om het filter te verwijderen",
   "Flat": "Plat",
   "Group by date: today, yesterday, last week …": "Groeperen op datum: vandaag, gisteren, vorige week…",
-  "Groups": "Groepen"
+  "Groups": "Groepen",
+  "Goes into the archive: {n} files, {size}": "Gaat in het archief: {n} bestanden, {size}",
+  "Goes into the archive: {n} files, {size}|one": "Gaat in het archief: {n} bestand, {size}"
 }

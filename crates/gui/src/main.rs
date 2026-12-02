@@ -34,6 +34,7 @@ use gpui_kit::*;
 fn main() {
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
+        exclusion_editor::init(cx);
         i18n::init();
 
         cx.on_window_closed(|cx, _| {

@@ -11,7 +11,9 @@ use platzwart_archive::{ArchiveSpec, Format, Progress};
 use platzwart_core::format;
 use platzwart_core::search::Exclusions;
 
-use crate::exclusion_editor::ExclusionEditor;
+use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
+use crate::model::SharedTree;
+use platzwart_core::NodeId;
 
 const FORMATS: [(Format, &str); 4] =
     [(Format::Zip, "ZIP"), (Format::SevenZ, "7z"), (Format::TarGz, "tar.gz"), (Format::TarZst, "tar.zst")];
@@ -58,6 +60,12 @@ pub struct ArchiveForm {
     format: Format,
     strength: Strength,
     error: Option<SharedString>,
+    /// For the expected totals: the selection in the scanned tree.
+    tree: SharedTree,
+    nodes: Vec<NodeId>,
+    /// Files and bytes that go into the archive with the exclusions as set.
+    totals: (u64, u64),
+    _subscription: Subscription,
 }
 
 impl ArchiveForm {
@@ -67,6 +75,8 @@ impl ArchiveForm {
         entries: Vec<PathBuf>,
         total_size: u64,
         exclusions: &Exclusions,
+        tree: SharedTree,
+        nodes: Vec<NodeId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,16 +91,29 @@ impl ArchiveForm {
         let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        Self {
+        let editor = cx.new(|cx| ExclusionEditor::new(exclusions, window, cx));
+        // The totals follow every change of the exclusions (also while the
+        // size slider is dragged).
+        let subscription = cx.subscribe(&editor, |this, _, ExclusionEditorEvent::Changed, cx| {
+            this.recount(cx);
+            cx.notify();
+        });
+        let mut form = Self {
             output: input(output.display().to_string(), tr!("Destination file"), window, cx),
             base: input(base.display().to_string(), tr!("Base folder"), window, cx),
-            exclusions: cx.new(|cx| ExclusionEditor::new(exclusions, window, cx)),
+            exclusions: editor,
             entries,
             total_size,
             format,
             strength: Strength::Normal,
             error: None,
-        }
+            tree,
+            nodes,
+            totals: (0, 0),
+            _subscription: subscription,
+        };
+        form.recount(cx);
+        form
     }
 
     fn set_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
@@ -131,6 +154,28 @@ impl ArchiveForm {
         Ok((spec, exclusions))
     }
 
+    /// Counts what the archive will hold: the selection without what the
+    /// exclusions leave out (as far as it is scanned).
+    fn recount(&mut self, cx: &App) {
+        let matcher = self.exclusions.read(cx).exclusions().matcher();
+        let tree = self.tree.borrow();
+        let (mut files, mut bytes) = (0u64, 0u64);
+        let mut stack = self.nodes.clone();
+        while let Some(id) = stack.pop() {
+            let node = tree.node(id);
+            if node.removed || matcher.excludes(tree.name(id), node.is_dir(), node.size) {
+                continue;
+            }
+            if node.is_dir() {
+                stack.extend(node.children());
+            } else {
+                files += 1;
+                bytes += node.size;
+            }
+        }
+        self.totals = (files, bytes);
+    }
+
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error.into());
         cx.notify();
@@ -149,6 +194,12 @@ impl Render for ArchiveForm {
         v_flex()
             .gap_3()
             .child(div().text_sm().child(summary))
+            .child(div().text_sm().text_color(theme.primary).child(trn!(
+                self.totals.0,
+                "Goes into the archive: {n} file, {size}",
+                "Goes into the archive: {n} files, {size}",
+                size = format::bytes(self.totals.1),
+            )))
             .child(v_flex().gap_1().child(label(tr!("Format"))).child(h_flex().gap_1().children(FORMATS.iter().map(|&(format, name)| {
                 Button::new(name)
                     .small()
@@ -183,6 +234,12 @@ pub struct ArchiveJob {
 }
 
 impl ArchiveJob {
+    /// How far it is, 0.0 to 1.0.
+    pub fn fraction(&self) -> f32 {
+        let p = &self.progress;
+        (p.bytes_done() as f64 / p.total_bytes().max(1) as f64).clamp(0.0, 1.0) as f32
+    }
+
     pub fn status(&self) -> String {
         let p = &self.progress;
         let (bytes_done, total_bytes) = (p.bytes_done(), p.total_bytes().max(1));

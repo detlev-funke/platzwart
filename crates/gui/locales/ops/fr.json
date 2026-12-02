@@ -43,5 +43,7 @@
   "Click to remove the filter": "Cliquez pour retirer le filtre",
   "Flat": "À plat",
   "Group by date: today, yesterday, last week …": "Regrouper par date : aujourd’hui, hier, la semaine dernière…",
-  "Groups": "Groupes"
+  "Groups": "Groupes",
+  "Goes into the archive: {n} files, {size}": "Dans l’archive : {n} fichiers, {size}",
+  "Goes into the archive: {n} files, {size}|one": "Dans l’archive : {n} fichier, {size}"
 }

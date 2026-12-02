@@ -53,5 +53,9 @@
   "Click to remove the filter": "Kliknij, aby usunąć filtr",
   "Flat": "Płasko",
   "Group by date: today, yesterday, last week …": "Grupuj według daty: dzisiaj, wczoraj, w zeszłym tygodniu…",
-  "Groups": "Grupy"
+  "Groups": "Grupy",
+  "Goes into the archive: {n} files, {size}": "Trafi do archiwum: {n} plików, {size}",
+  "Goes into the archive: {n} files, {size}|one": "Trafi do archiwum: {n} plik, {size}",
+  "Goes into the archive: {n} files, {size}|few": "Trafią do archiwum: {n} pliki, {size}",
+  "Goes into the archive: {n} files, {size}|many": "Trafi do archiwum: {n} plików, {size}"
 }
