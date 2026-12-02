@@ -1231,6 +1231,25 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         let paths: Vec<PathBuf> = {
             let tree = tree.borrow();
+            // While searching, a selected folder stands for the matches in it:
+            // those are renamed (flat), not the folder.
+            let targets: Vec<NodeId> = match &self.search {
+                Some(active) => {
+                    let hits: std::collections::HashSet<NodeId> = active.hits.iter().copied().collect();
+                    let mut expanded = Vec::new();
+                    for &target in targets {
+                        if hits.contains(&target) || !tree.node(target).is_dir() {
+                            expanded.push(target);
+                        } else {
+                            expanded.extend(active.hits.iter().copied().filter(|&h| tree.ancestors_and_self(h).skip(1).any(|a| a == target)));
+                        }
+                    }
+                    expanded.sort_unstable();
+                    expanded.dedup();
+                    expanded
+                }
+                None => targets.to_vec(),
+            };
             targets.iter().filter(|&&n| tree.node(n).parent != tree.root()).map(|&n| tree.path(n)).collect()
         };
         let panel = self.rename.clone();
