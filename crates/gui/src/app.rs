@@ -2200,7 +2200,8 @@ impl Platzwart {
         let theme = cx.theme().clone();
         let flags = self.flags;
         let option = |id: &'static str, icon: IconName, text: &'static str, on: bool| {
-            Button::new(id).xsmall().ghost().icon(Icon::new(icon)).label(text).selected(on)
+            // Outlined, so they read as buttons; switched on they are filled.
+            Button::new(id).xsmall().outline().icon(Icon::new(icon)).label(text).selected(on)
         };
         let options = h_flex()
             .flex_wrap()

@@ -1,6 +1,4 @@
 {
-  "Exclude": "Wyklucz",
-  "Exclusions on": "Wykluczenia aktywne",
   "node_modules/, *.log, Thumbs.db…": "node_modules/, *.log, Thumbs.db…",
   "folder/ · *.extension · file.txt or pattern* – Enter adds · a click switches on/off": "folder/ · *.rozszerzenie · plik.txt lub wzorzec* – Enter dodaje · kliknięcie włącza/wyłącza",
   "Extension": "Rozszerzenie",

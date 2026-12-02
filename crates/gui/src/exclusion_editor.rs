@@ -401,26 +401,22 @@ impl Render for ExclusionEditor {
                     .child(
                         h_flex()
                             .justify_between()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("Exclude")))
+                            // The switch says whether they apply; its label names them.
                             .child(
-                                h_flex()
-                                    .gap_3()
-                                    .when(self.offers_reset, |this| {
-                                        this.child(
-                                            Button::new("exclusions-reset")
-                                                .xsmall()
-                                                .label(tr!("Reset"))
-                                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ExclusionEditorEvent::Reset))),
-                                        )
-                                    })
-                                    .child(
-                                        Switch::new("exclusions-active")
-                                            .small()
-                                            .checked(self.active)
-                                            .label(tr!("Exclusions on"))
-                                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
-                                    ),
-                            ),
+                                Switch::new("exclusions-active")
+                                    .small()
+                                    .checked(self.active)
+                                    .label(tr!("Exclusions"))
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
+                            )
+                            .when(self.offers_reset, |this| {
+                                this.child(
+                                    Button::new("exclusions-reset")
+                                        .xsmall()
+                                        .label(tr!("Reset"))
+                                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ExclusionEditorEvent::Reset))),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()

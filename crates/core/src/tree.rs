@@ -724,6 +724,15 @@ mod tests {
         // Clearing the filter brings everything back.
         late.set_exclusions(None);
         assert_eq!(totals(&late), (3022, 5, 3));
+
+        // A size range: only files from 100 bytes on count, in every folder.
+        let sizes = Exclusions { min_size: Some(100), ..Default::default() };
+        late.set_exclusions(Some(&sizes));
+        assert_eq!(totals(&late), (3000, 2, 3));
+        let node_modules = late.node(1).children().find(|&c| late.name(c) == "node_modules").unwrap();
+        assert_eq!(late.node(node_modules).files, 2);
+        let src = late.node(1).children().find(|&c| late.name(c) == "src").unwrap();
+        assert_eq!(late.node(src).files, 0);
     }
 
     #[test]
