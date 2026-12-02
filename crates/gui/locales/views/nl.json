@@ -156,5 +156,7 @@
   "Open in terminal window": "Openen in terminalvenster",
   "Open the folder in a terminal window": "De map openen in een terminalvenster",
   "ended": "beëindigd",
-  "{shell} could not be started: {error}": "{shell} kon niet worden gestart: {error}"
+  "{shell} could not be started: {error}": "{shell} kon niet worden gestart: {error}",
+  "Large tiles": "Grote tegels",
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grote tegels met voorbeelden – Ctrl + muiswiel verandert hun grootte"
 }

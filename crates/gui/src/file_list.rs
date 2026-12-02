@@ -455,7 +455,7 @@ impl FileList {
     }
 
     /// Mouse click on a row, with Explorer's modifier rules.
-    fn click(&mut self, node: NodeId, modifiers: Modifiers) {
+    pub fn click(&mut self, node: NodeId, modifiers: Modifiers) {
         if modifiers.shift {
             self.select_range_to(node, modifiers.control);
         } else if modifiers.control || modifiers.platform && cfg!(target_os = "macos") {
@@ -703,13 +703,13 @@ impl FileList {
         }
     }
 
-    fn dropped(&self, target: NodeId, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
+    pub fn dropped(&self, target: NodeId, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
         if let Some(handler) = self.on_drop.clone() {
             window.defer(cx, move |window, cx| handler(DropTarget::Folder(target), paths, window, cx));
         }
     }
 
-    fn run(&self, command: Command, node: NodeId, window: &mut Window, cx: &mut App) {
+    pub fn run(&self, command: Command, node: NodeId, window: &mut Window, cx: &mut App) {
         if let Some(handler) = self.on_command.clone() {
             // Deferred: the handler updates the table this runs inside of.
             window.defer(cx, move |window, cx| handler(command, node, window, cx));
@@ -1130,9 +1130,31 @@ impl TableDelegate for FileList {
     }
 
     fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
-        let (Some(node), Some(handler), Some(tree)) =
-            (self.entry_at(row_ix), self.on_command.clone(), self.tree.clone())
-        else {
+        match self.entry_at(row_ix) {
+            Some(node) => self.menu_for(node, menu, window, cx),
+            None => menu,
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        let tree = self.tree.as_ref()?.borrow();
+        match self.rows.get(row_ix)? {
+            Row::Entry(node) => Some(self.text(&tree, *node, self.col_at(col_ix)).into()),
+            Row::Group { group, count, .. } if col_ix == 0 => Some(format!("{} ({count})", group.label()).into()),
+            Row::Group { .. } => None,
+        }
+    }
+
+    fn cell_text(&self, row_ix: usize, col_ix: usize, cx: &App) -> String {
+        self.cell_label(row_ix, col_ix, cx).map(|s| s.to_string()).unwrap_or_default()
+    }
+}
+
+impl FileList {
+    /// The context menu of `node` (the selection, if it is part of it) – for
+    /// rows and for tiles.
+    pub fn menu_for(&mut self, node: NodeId, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
+        let (Some(handler), Some(tree)) = (self.on_command.clone(), self.tree.clone()) else {
             return menu;
         };
         // Like Explorer: right-clicking outside the selection selects that entry.
@@ -1167,17 +1189,8 @@ impl TableDelegate for FileList {
         entry_menu::build(menu, target, handler, new_item, explorer)
     }
 
-    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
-        let tree = self.tree.as_ref()?.borrow();
-        match self.rows.get(row_ix)? {
-            Row::Entry(node) => Some(self.text(&tree, *node, self.col_at(col_ix)).into()),
-            Row::Group { group, count, .. } if col_ix == 0 => Some(format!("{} ({count})", group.label()).into()),
-            Row::Group { .. } => None,
-        }
-    }
-
-    fn cell_text(&self, row_ix: usize, col_ix: usize, cx: &App) -> String {
-        self.cell_label(row_ix, col_ix, cx).map(|s| s.to_string()).unwrap_or_default()
+    pub fn is_selected(&self, node: NodeId) -> bool {
+        self.selection.contains(&node)
     }
 }
 

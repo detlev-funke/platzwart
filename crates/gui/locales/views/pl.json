@@ -166,5 +166,7 @@
   "Open in terminal window": "Otwórz w oknie terminala",
   "Open the folder in a terminal window": "Otwórz folder w oknie terminala",
   "ended": "zakończona",
-  "{shell} could not be started: {error}": "Nie udało się uruchomić {shell}: {error}"
+  "{shell} could not be started: {error}": "Nie udało się uruchomić {shell}: {error}",
+  "Large tiles": "Duże kafelki",
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Duże kafelki z podglądem – Ctrl + kółko myszy zmienia ich rozmiar"
 }

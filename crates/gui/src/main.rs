@@ -34,6 +34,7 @@ mod model;
 mod zoom;
 mod search_chips;
 mod shell;
+mod tiles;
 mod treemap_view;
 mod visits;
 

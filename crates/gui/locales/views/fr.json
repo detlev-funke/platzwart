@@ -156,5 +156,7 @@
   "Open in terminal window": "Ouvrir dans une fenêtre de terminal",
   "Open the folder in a terminal window": "Ouvrir le dossier dans une fenêtre de terminal",
   "ended": "terminé",
-  "{shell} could not be started: {error}": "Impossible de démarrer {shell} : {error}"
+  "{shell} could not be started: {error}": "Impossible de démarrer {shell} : {error}",
+  "Large tiles": "Grandes vignettes",
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grandes vignettes avec aperçus – Ctrl + molette change leur taille"
 }

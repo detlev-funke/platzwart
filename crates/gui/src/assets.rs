@@ -64,6 +64,7 @@ gpui_kit::assets::icon_assets!(
         ReplaceAll,
         Scissors,
         Search,
+        Images,
         Settings,
         SquareTerminal,
         Star,

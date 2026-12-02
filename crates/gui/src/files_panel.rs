@@ -3,6 +3,13 @@
 //!
 //! Keys (Explorer): ↑ ↓ Home End (with ⇧ to extend), Ctrl+A, Enter opens,
 //! Del to the recycle bin, F2 renames, ⌫ goes up, Ctrl+C/X/V clipboard.
+//!
+//! As tiles (see `tiles`), the entries are pictures in a grid: ← → ↑ ↓ move
+//! through it, Ctrl + mouse wheel changes their size.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{DataTable, TableState};
@@ -13,6 +20,9 @@ use platzwart_core::browse::{DriveInfo, DriveKind};
 use platzwart_core::{NodeId, format};
 
 use crate::file_list::FileList;
+use crate::tiles::{self, SharedThumbs, ThumbCache};
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, SharedTree};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -33,6 +43,14 @@ pub struct FilesPanel {
     on_drop: Option<DropHandler>,
     /// A pinned panel keeps its folder; navigation opens another panel.
     pub pinned: bool,
+    thumbs: Option<SharedThumbs>,
+    tile_scroll: UniformListScrollHandle,
+    /// Where the tiles were drawn last (for how many fit in a row).
+    tiles_area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Tiles per row, as drawn last.
+    tile_columns: usize,
+    /// The tile right-clicked (`None`: the empty area).
+    menu_node: Rc<Cell<Option<NodeId>>>,
     _observe: Subscription,
 }
 
@@ -46,8 +64,22 @@ impl FilesPanel {
             on_command: None,
             on_drop: None,
             pinned: false,
+            thumbs: None,
+            tile_scroll: UniformListScrollHandle::new(),
+            tiles_area: Rc::new(Cell::new(None)),
+            tile_columns: 1,
+            menu_node: Rc::new(Cell::new(None)),
             _observe: observe,
         }
+    }
+
+    pub fn set_thumbs(&mut self, thumbs: SharedThumbs) {
+        self.thumbs = Some(thumbs);
+    }
+
+    /// Whether the entries show as tiles (not in "This PC").
+    fn shows_tiles(&self, cx: &App) -> bool {
+        tiles::view().tiles && !self.table.read(cx).delegate().is_this_pc()
     }
 
     pub fn set_drop_handler(&mut self, handler: DropHandler) {
@@ -94,7 +126,9 @@ impl FilesPanel {
         }
         let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
         let shift = keystroke.modifiers.shift;
-        let page = 20;
+        let tiled = self.shows_tiles(cx);
+        let columns = self.tile_columns.max(1) as isize;
+        let page = if tiled { columns * 3 } else { 20 };
 
         let current_folder = match self.table.read(cx).delegate().mode() {
             crate::file_list::ListMode::Folder(id) => *id,
@@ -102,6 +136,10 @@ impl FilesPanel {
         };
         let cursor = self.table.read(cx).delegate().cursor();
         let movement = match keystroke.key.as_str() {
+            "down" if tiled => Some(columns),
+            "up" if tiled => Some(-columns),
+            "right" if tiled => Some(1),
+            "left" if tiled => Some(-1),
             "down" => Some(1),
             "up" => Some(-1),
             "pagedown" => Some(page),
@@ -111,11 +149,18 @@ impl FilesPanel {
             _ => None,
         };
         if let Some(delta) = movement {
+            let tile_scroll = self.tile_scroll.clone();
             self.table.update(cx, |table, cx| {
                 if let Some(row) = table.delegate_mut().move_cursor(delta, shift) {
-                    let visible = table.visible_range().rows().clone();
-                    if !visible.contains(&row) || row + 1 >= visible.end {
-                        table.scroll_to_row(row, cx);
+                    if tiled {
+                        let list = table.delegate();
+                        let at = list.cursor().and_then(|c| list.entries().iter().position(|&e| e == c)).unwrap_or(0);
+                        tile_scroll.scroll_to_item(at / columns as usize, ScrollStrategy::Nearest);
+                    } else {
+                        let visible = table.visible_range().rows().clone();
+                        if !visible.contains(&row) || row + 1 >= visible.end {
+                            table.scroll_to_row(row, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -258,8 +303,9 @@ impl Focusable for FilesPanel {
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this_pc = self.table.read(cx).delegate().is_this_pc();
+        let tiled = self.shows_tiles(cx);
         // The rubber band while marking, drawn over everything at the pointer.
         let band = self.table.read(cx).delegate().band().map(|bounds| {
             let accent = cx.theme().primary;
@@ -286,9 +332,17 @@ impl Render for FilesPanel {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let tiled = this.shows_tiles(cx);
                     this.table.update(cx, |t, cx| {
-                        if t.delegate_mut().background_pressed(event.modifiers, event.position) {
+                        // Between the tiles: the selection goes (with Ctrl it stays).
+                        if tiled {
+                            if !(event.modifiers.control || event.modifiers.platform) {
+                                t.delegate_mut().clear_selection();
+                            }
+                            t.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        } else if t.delegate_mut().background_pressed(event.modifiers, event.position) {
                             cx.notify();
                         }
                     });
@@ -322,6 +376,8 @@ impl Render for FilesPanel {
             .map(|this| {
                 if this_pc {
                     this.child(self.render_this_pc(cx))
+                } else if tiled {
+                    this.child(self.render_tiles(window, cx))
                 } else {
                     let row = crate::zoom::scaled(ROW_HEIGHT, cx);
                     this.child(DataTable::new(&self.table).with_size(Size::Size(row)))
@@ -382,6 +438,239 @@ impl FilesPanel {
     }
 }
 
+/// Room around a tile's picture, and between tiles.
+const TILE_PAD: f32 = 10.0;
+const TILE_GAP: f32 = 6.0;
+/// Below the picture: two lines of name.
+const TILE_LABEL: f32 = 34.0;
+
+impl FilesPanel {
+    /// The entries as tiles in rows, as many per row as fit.
+    fn render_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let size = crate::zoom::scaled(tiles::view().size, cx);
+        let tile_width = size + px(2. * TILE_PAD);
+        let width = self.tiles_area.get().map_or(px(800.), |b| b.size.width);
+        let columns = (f32::from(width - px(2. * TILE_PAD) + px(TILE_GAP)) / f32::from(tile_width + px(TILE_GAP))).floor().max(1.) as usize;
+        self.tile_columns = columns;
+        let count = self.table.read(cx).delegate().len();
+        let rows = count.div_ceil(columns);
+        let pixels = f32::from(size) * window.scale_factor();
+        let list = uniform_list(
+            "tiles",
+            rows,
+            cx.processor(move |this, range: Range<usize>, _, cx| this.render_tile_rows(range, columns, size, pixels, cx)),
+        )
+        .track_scroll(&self.tile_scroll)
+        .size_full();
+        let area = self.tiles_area.clone();
+        let (menu_node, table) = (self.menu_node.clone(), self.table.clone());
+        let focus = self.table.focus_handle(cx);
+        div()
+            .id("tiles-area")
+            .track_focus(&focus)
+            .relative()
+            .size_full()
+            .pt(px(TILE_PAD))
+            // A right click on the empty area is for the folder shown.
+            .capture_any_mouse_down({
+                let menu_node = menu_node.clone();
+                move |_, _, _| menu_node.set(None)
+            })
+            // Ctrl + wheel: larger or smaller tiles.
+            .on_scroll(cx.listener(|_, event: &ScrollEvent, _, cx| {
+                if !(event.modifiers.control || event.modifiers.platform) {
+                    return;
+                }
+                let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
+                if delta != 0.0 {
+                    let view = tiles::view();
+                    tiles::set_view(tiles::View { size: view.size + delta.signum() * 16., ..view });
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(list)
+            // Another width fits another number of tiles: drawn again at once.
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let width_changed = area.get().is_none_or(|old| old.size.width != bounds.size.width);
+                        area.set(Some(bounds));
+                        if width_changed {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .vertical_scrollbar(&self.tile_scroll)
+            .context_menu(move |menu, window, cx| {
+                let node = menu_node.get().or_else(|| match table.read(cx).delegate().mode() {
+                    crate::file_list::ListMode::Folder(folder) if *folder != 0 => Some(*folder),
+                    _ => None,
+                });
+                match node {
+                    Some(node) => table.update(cx, |t, cx| t.delegate_mut().menu_for(node, menu, window, cx)),
+                    None => menu,
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_tile_rows(&mut self, range: Range<usize>, columns: usize, size: Pixels, pixels: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
+        let entries: Vec<(usize, NodeId, bool)> = {
+            let table = self.table.read(cx);
+            let list = table.delegate();
+            let all = list.entries();
+            let from = (range.start * columns).min(all.len());
+            let to = (range.end * columns).min(all.len());
+            all[from..to].iter().enumerate().map(|(ix, &n)| (from + ix, n, list.is_selected(n))).collect()
+        };
+        let class = tiles::size_class(pixels);
+        let height = size + px(2. * TILE_PAD + TILE_LABEL);
+        entries
+            .chunks(columns)
+            .enumerate()
+            .map(|(row, chunk)| {
+                let tiles: Vec<AnyElement> =
+                    chunk.iter().map(|&(ix, node, selected)| self.render_tile(&tree, ix, node, selected, size, class, cx)).collect();
+                h_flex()
+                    .id(("tile-row", range.start + row))
+                    .h(height + px(TILE_GAP))
+                    .px(px(TILE_PAD))
+                    .gap(px(TILE_GAP))
+                    .items_start()
+                    .children(tiles)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile(
+        &self,
+        tree: &SharedTree,
+        ix: usize,
+        node: NodeId,
+        selected: bool,
+        size: Pixels,
+        class: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (path, name, is_dir, modified, repository, fallback, drag) = {
+            let tree = tree.borrow();
+            let n = tree.node(node);
+            (
+                tree.path(node),
+                crate::model::display_name(&tree, node).to_string(),
+                n.is_dir(),
+                n.modified,
+                n.repository,
+                crate::model::icon_for(&tree, node, false),
+                DragEntries::from_nodes(&tree, vec![node]),
+            )
+        };
+        let picture = self.thumbs.as_ref().and_then(|thumbs| ThumbCache::get(thumbs, &path, class, modified, cx));
+        let picture: AnyElement = match picture {
+            Some(image) => img(image).max_w(size).max_h(size).object_fit(ObjectFit::Contain).into_any_element(),
+            None => Icon::new(fallback)
+                .size(size * 0.45)
+                .text_color(if is_dir { theme.primary } else { theme.muted_foreground })
+                .into_any_element(),
+        };
+        let (table, menu_node) = (self.table.clone(), self.menu_node.clone());
+        let accent = theme.accent;
+        v_flex()
+            .id(("tile", node as usize))
+            .debug_selector(|| format!("tile-{ix}"))
+            .w(size + px(2. * TILE_PAD))
+            .h(size + px(2. * TILE_PAD + TILE_LABEL))
+            .p(px(TILE_PAD))
+            .gap_1()
+            .items_center()
+            .rounded_md()
+            .when(selected, |this| this.bg(theme.list_active))
+            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
+            .child(div().size(size).flex().items_center().justify_center().child(picture))
+            .child(
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_center()
+                    .line_clamp(2)
+                    .when(repository, |this| this.text_color(crate::model::repository_color()))
+                    .child(name),
+            )
+            .on_mouse_down(MouseButton::Left, {
+                let table = table.clone();
+                move |event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    table.update(cx, |t, cx| {
+                        t.focus_handle(cx).focus(window, cx);
+                        let list = t.delegate_mut();
+                        if event.click_count >= 2 {
+                            list.select_only(node);
+                            list.run(Command::Open, node, window, cx);
+                        } else if !(list.is_selected(node) && event.modifiers == Modifiers::none()) {
+                            // A plain click on a selected tile keeps the selection, so it can be dragged.
+                            list.click(node, event.modifiers);
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .on_mouse_up(MouseButton::Left, {
+                let table = table.clone();
+                move |event: &MouseUpEvent, _, cx| {
+                    table.update(cx, |t, cx| {
+                        let list = t.delegate_mut();
+                        if event.modifiers == Modifiers::none() && list.selection().len() > 1 && list.is_selected(node) {
+                            list.select_only(node);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let table = table.clone();
+                move |_: &MouseDownEvent, _, cx| {
+                    menu_node.set(Some(node));
+                    table.update(cx, |t, cx| {
+                        if !t.delegate().is_selected(node) {
+                            t.delegate_mut().select_only(node);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_drag(drag, |entries, _, _, cx| cx.new(|_| crate::model::DragPreview(entries.label().into())))
+            .when(is_dir, |this| {
+                let (table, table2) = (table.clone(), table.clone());
+                this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
+                    .on_drop(move |entries: &DragEntries, window, cx| {
+                        cx.stop_propagation();
+                        if entries.nodes.contains(&node) {
+                            return;
+                        }
+                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        table.update(cx, |t, cx| t.delegate().dropped(node, paths, window, cx));
+                    })
+                    .on_drop(move |paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        table2.update(cx, |t, cx| t.delegate().dropped(node, paths.paths().to_vec(), window, cx));
+                    })
+            })
+            .into_any_element()
+    }
+}
+
 impl gpui_kit::EventEmitter<gpui_kit::component::dock::PanelEvent> for FilesPanel {}
 
 impl gpui_kit::component::dock::BasePanel for FilesPanel {
@@ -430,5 +719,78 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
                 window.refresh();
             }));
         Some(vec![pin])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FilesPanel;
+    use crate::file_list::{FileList, ListMode};
+    use crate::tiles;
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, point, px, size};
+    use platzwart_core::scan::Entry;
+    use platzwart_core::{FsTree, Listing, NodeKind};
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    /// As tiles, the entries of a folder are drawn in rows as wide as the
+    /// panel (in a window that is never shown); a click selects one tile,
+    /// Ctrl+click adds another.
+    #[gpui_kit::test]
+    fn tiles_fill_rows_and_select(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |n: usize| Entry {
+            name: format!("bild{n:02}.png"),
+            kind: NodeKind::File,
+            size: 1000,
+            modified: 0,
+            created: 0,
+            subdir: None,
+        };
+        tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0 });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = Rc::new(RefCell::new(tree));
+        tiles::set_view(tiles::View { tiles: true, size: 100. });
+
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_thumbs(tiles::ThumbCache::shared());
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(700.), px(600.)));
+        cx.run_until_parked();
+        // The first frame measures the new width; the next lays out by it.
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        // Tiles of 120 px with 6 px between them: five fit into 700 px.
+        let columns = panel.read_with(cx, |p, _| p.tile_columns);
+        assert_eq!(columns, 5);
+
+        let first = cx.debug_bounds("tile-0").expect("first tile drawn");
+        let sixth = cx.debug_bounds("tile-5").expect("sixth tile drawn");
+        assert!(sixth.origin.y > first.origin.y && (sixth.origin.x - first.origin.x).abs() < px(1.));
+
+        cx.simulate_mouse_down(first.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(first.center(), MouseButton::Left, Modifiers::none());
+        let third = cx.debug_bounds("tile-2").unwrap();
+        cx.simulate_mouse_down(third.center(), MouseButton::Left, Modifiers::control());
+        cx.simulate_mouse_up(third.center(), MouseButton::Left, Modifiers::control());
+        let selected = panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection().len());
+        assert_eq!(selected, 2);
+        let _ = point(px(0.), px(0.));
+        tiles::set_view(tiles::View::default());
     }
 }

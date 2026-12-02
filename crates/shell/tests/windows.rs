@@ -507,3 +507,41 @@ fn preview_pane_shows_pdf_invisibly() {
     // SAFETY: created above on this thread.
     unsafe { DestroyWindow(parent) };
 }
+
+/// A picture gets a thumbnail from the shell (its own pixels, fitted into
+/// the size asked for); a text file gets its icon, and no thumbnail when
+/// only thumbnails are wanted.
+#[test]
+fn thumbnails_from_the_shell() {
+    let dir = TempDir::new("thumbnails");
+    // A 64 × 32 BMP, 24 bit, red on the left half, blue on the right.
+    let (width, height) = (64u32, 32u32);
+    let row = (width * 3).div_ceil(4) * 4;
+    let mut bmp = Vec::new();
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(54 + row * height).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&(width as i32).to_le_bytes());
+    bmp.extend_from_slice(&(height as i32).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&[0; 24]);
+    for _ in 0..height {
+        for x in 0..width {
+            bmp.extend_from_slice(if x < width / 2 { &[0, 0, 255] } else { &[255, 0, 0] });
+        }
+        bmp.resize(bmp.len() + (row - width * 3) as usize, 0);
+    }
+    let picture = dir.path().join("bild.bmp");
+    std::fs::write(&picture, &bmp).unwrap();
+    let thumb = platzwart_shell::thumbnail(&picture, 48, true).expect("a thumbnail");
+    assert!(thumb.width <= 48 && thumb.height <= 48 && thumb.width > thumb.height, "{thumb:?}");
+    let left = &thumb.rgba[..4];
+    assert!(left[0] > 200 && left[2] < 60 && left[3] == 255, "left pixel {left:?}");
+
+    let text = dir.write("notiz.txt", "Hallo");
+    assert!(platzwart_shell::thumbnail(&text, 96, false).is_some());
+    assert!(platzwart_shell::thumbnail(&text, 96, true).is_none());
+}

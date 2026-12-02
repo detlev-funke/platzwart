@@ -32,6 +32,7 @@ use platzwart_shell::{FileOp, OpUi};
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::console_panel::{self, ConsolePanel};
+use crate::tiles;
 use crate::preview_panel::PreviewPanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
@@ -154,6 +155,8 @@ pub struct Platzwart {
     last_structure: u64,
 
     icons: SharedIcons,
+    thumbs: tiles::SharedThumbs,
+    tile_slider: Entity<SliderState>,
     on_command: CommandHandler,
     on_drop: DropHandler,
 
@@ -244,6 +247,9 @@ impl Platzwart {
             (!e.is_empty()).then(|| Rc::new(e))
         };
 
+        let tile_slider = cx.new(|_| {
+            SliderState::new().min(tiles::MIN_SIZE).max(tiles::MAX_SIZE).step(8.).default_value(tiles::view().size)
+        });
         let zoom_slider = cx.new(|_| {
             SliderState::new().min(zoom::MIN * 100.).max(zoom::MAX * 100.).step(5.).default_value(100.)
         });
@@ -387,6 +393,15 @@ impl Platzwart {
                     zoom::set(percent / 100.0, window, cx);
                 }
             }),
+            cx.subscribe(&tile_slider, |this, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                if let SliderValue::Single(size) = value
+                    && (*size - tiles::view().size).abs() >= 1.0
+                {
+                    tiles::set_view(tiles::View { size: *size, ..tiles::view() });
+                    this.refresh_views(cx);
+                }
+            }),
             cx.subscribe(&cache_slider, |_, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
                 if let SliderValue::Single(step) = value
@@ -424,6 +439,8 @@ impl Platzwart {
             last_version: 0,
             last_structure: 0,
             icons,
+            thumbs: tiles::ThumbCache::shared(),
+            tile_slider,
             on_command,
             on_drop,
             address,
@@ -505,6 +522,7 @@ impl Platzwart {
             list.set_icons(self.icons.clone());
         });
         panel.update(cx, |p, _| {
+            p.set_thumbs(self.thumbs.clone());
             p.set_command_handler(self.on_command.clone());
             p.set_drop_handler(self.on_drop.clone());
         });
@@ -1830,6 +1848,19 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// Details or tiles, for all file lists.
+    fn set_tiles(&mut self, on: bool, cx: &mut Context<Self>) {
+        tiles::set_view(tiles::View { tiles: on, ..tiles::view() });
+        self.refresh_views(cx);
+    }
+
+    fn refresh_views(&mut self, cx: &mut Context<Self>) {
+        for view in &self.views {
+            view.panel.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
     fn toggle_grouping(&mut self, cx: &mut Context<Self>) {
         if let Some(table) = self.table().cloned() {
             table.update(cx, |t, cx| {
@@ -2283,6 +2314,37 @@ impl Platzwart {
     }
 
     /// The gear: a small card with the panels to show, and the zoom.
+    /// Details or large tiles, and with tiles their size.
+    fn render_view_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = tiles::view();
+        // Ctrl + wheel over the tiles changes the size too: the slider follows.
+        if let SliderValue::Single(size) = self.tile_slider.read(cx).value()
+            && (size - view.size).abs() >= 1.0
+        {
+            self.tile_slider.update(cx, |s, cx| s.set_value(view.size, window, cx));
+        }
+        h_flex()
+            .gap_0p5()
+            .child(
+                Button::new("view-details")
+                    .ghost()
+                    .icon(Icon::new(IconName::LayoutList))
+                    .tooltip(tr!("Details"))
+                    .selected(!view.tiles)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tiles(false, cx))),
+            )
+            .child(
+                Button::new("view-tiles")
+                    .ghost()
+                    .icon(Icon::new(IconName::Images))
+                    .tooltip(tr!("Large tiles with previews – Ctrl + mouse wheel changes their size"))
+                    .selected(view.tiles)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tiles(true, cx))),
+            )
+            .when(view.tiles, |this| this.child(div().w(zoom::scaled(90., cx)).child(Slider::new(&self.tile_slider))))
+            .into_any_element()
+    }
+
     fn render_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let button = Button::new("settings")
@@ -2917,6 +2979,16 @@ impl Platzwart {
             .dropdown_menu({
                 let weak = weak.clone();
                 move |menu, _, cx| {
+                    let tiled = tiles::view().tiles;
+                    let (w1, w2) = (weak.clone(), weak.clone());
+                    let menu = menu
+                        .item(PopupMenuItem::new(tr!("Details")).icon(IconName::LayoutList).checked(!tiled).on_click(move |_, _, cx| {
+                            w1.update(cx, |this, cx| this.set_tiles(false, cx)).ok();
+                        }))
+                        .item(PopupMenuItem::new(tr!("Large tiles")).icon(IconName::Images).checked(tiled).on_click(move |_, _, cx| {
+                            w2.update(cx, |this, cx| this.set_tiles(true, cx)).ok();
+                        }))
+                        .separator();
                     let w = weak.clone();
                     let menu = menu
                         .item(PopupMenuItem::new(tr!("Group by date modified")).checked(grouped).on_click(move |_, _, cx| {
@@ -3057,6 +3129,7 @@ impl Platzwart {
             .child(separator())
             .child(sort)
             .child(view)
+            .child(self.render_view_switch(window, cx))
             .child(separator())
             .child(more)
             .child(div().flex_1())

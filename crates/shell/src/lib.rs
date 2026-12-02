@@ -139,6 +139,18 @@ pub fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
     sys::folder_icon(size, open)
 }
 
+/// A picture of the file at about `size` pixels (the longer side; it fits
+/// in a `size` square), as Explorer shows it in its large views: a
+/// thumbnail from the system's thumbnail cache (made by the thumbnail
+/// handler of the type when missing) or, unless `only_thumbnail`, the
+/// large icon. `None` where the platform has none (not on Windows yet).
+///
+/// Touches the disk and may run thumbnail handlers: call it from a
+/// background thread.
+pub fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<Icon> {
+    sys::thumbnail(path, size, only_thumbnail)
+}
+
 /// Extensions whose shell icon depends on the individual file, not only on
 /// its type (compared case-insensitively).
 const PER_FILE_ICON_EXTENSIONS: &[&str] = &[

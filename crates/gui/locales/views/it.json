@@ -156,5 +156,7 @@
   "Open in terminal window": "Apri in una finestra del terminale",
   "Open the folder in a terminal window": "Apri la cartella in una finestra del terminale",
   "ended": "terminata",
-  "{shell} could not be started: {error}": "Impossibile avviare {shell}: {error}"
+  "{shell} could not be started: {error}": "Impossibile avviare {shell}: {error}",
+  "Large tiles": "Riquadri grandi",
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Riquadri grandi con anteprime – Ctrl + rotellina ne cambia le dimensioni"
 }

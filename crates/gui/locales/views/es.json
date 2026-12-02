@@ -156,5 +156,7 @@
   "Open in terminal window": "Abrir en una ventana de terminal",
   "Open the folder in a terminal window": "Abrir la carpeta en una ventana de terminal",
   "ended": "terminado",
-  "{shell} could not be started: {error}": "No se pudo iniciar {shell}: {error}"
+  "{shell} could not be started: {error}": "No se pudo iniciar {shell}: {error}",
+  "Large tiles": "Mosaicos grandes",
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Mosaicos grandes con vistas previas – Ctrl + rueda del ratón cambia su tamaño"
 }
