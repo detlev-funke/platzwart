@@ -168,5 +168,10 @@
   "ended": "zakończona",
   "{shell} could not be started: {error}": "Nie udało się uruchomić {shell}: {error}",
   "Large tiles": "Duże kafelki",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Duże kafelki z podglądem – Ctrl + kółko myszy zmienia ich rozmiar"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Duże kafelki z podglądem – Ctrl + kółko myszy zmienia ich rozmiar",
+  "only the first {n} entries": "tylko pierwsze {n} pozycji",
+  "{n} files, {size} unpacked": "{n} plików, {size} po rozpakowaniu",
+  "{n} files, {size} unpacked|one": "{n} plik, {size} po rozpakowaniu",
+  "{n} files, {size} unpacked|few": "{n} pliki, {size} po rozpakowaniu",
+  "{n} files, {size} unpacked|many": "{n} plików, {size} po rozpakowaniu"
 }

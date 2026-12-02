@@ -158,5 +158,8 @@
   "ended": "beëindigd",
   "{shell} could not be started: {error}": "{shell} kon niet worden gestart: {error}",
   "Large tiles": "Grote tegels",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grote tegels met voorbeelden – Ctrl + muiswiel verandert hun grootte"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grote tegels met voorbeelden – Ctrl + muiswiel verandert hun grootte",
+  "only the first {n} entries": "alleen de eerste {n} items",
+  "{n} files, {size} unpacked": "{n} bestanden, {size} uitgepakt",
+  "{n} files, {size} unpacked|one": "{n} bestand, {size} uitgepakt"
 }

@@ -21,7 +21,9 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_archive::{Block, Document};
+use std::ops::Range;
+
+use platzwart_archive::{Block, Contents, Document};
 use platzwart_core::format;
 use platzwart_shell::{PreviewPane, PreviewStatus};
 
@@ -82,9 +84,14 @@ enum Content {
     },
     /// Drawn by the installed preview handler in a native window.
     Native(PathBuf),
+    /// What an archive holds.
+    Archive(Contents),
     /// No preview for this kind of file.
     Other(PathBuf),
 }
+
+/// Archives list at most this many entries.
+const MAX_ENTRIES: usize = 20_000;
 
 pub struct PreviewPanel {
     focus: FocusHandle,
@@ -105,6 +112,7 @@ pub struct PreviewPanel {
     placed: Option<((i32, i32, i32, i32), bool)>,
     /// Markdown is shown as source (the user switched to it).
     markdown_source: bool,
+    archive_scroll: UniformListScrollHandle,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
 }
@@ -122,6 +130,7 @@ impl PreviewPanel {
             area: Rc::new(Cell::new(None)),
             placed: None,
             markdown_source: false,
+            archive_scroll: UniformListScrollHandle::new(),
             _task: None,
             _watch: None,
         }
@@ -187,6 +196,7 @@ impl PreviewPanel {
                         this.start_native = true;
                         Content::Native(path)
                     }
+                    Found::Archive(contents) => Content::Archive(contents),
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -276,6 +286,8 @@ enum Found {
     Text { text: String, truncated: bool, markdown: bool },
     /// Its previewer shows it.
     Native,
+    /// An archive's entries.
+    Archive(Contents),
     Nothing,
 }
 
@@ -297,6 +309,11 @@ fn find(path: &Path, native: bool) -> Found {
         && !document.blocks.is_empty()
     {
         return Found::Text { text: document_markdown(&document), truncated: document.truncated, markdown: true };
+    }
+    if platzwart_archive::ExtractKind::of(path).is_some()
+        && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES)
+    {
+        return Found::Archive(contents);
     }
     Found::Nothing
 }
@@ -481,6 +498,57 @@ fn decode(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// An archive's entries: a line with what it holds, then path and size of
+/// each (folders muted).
+fn render_archive(contents: &Contents, scroll: &UniformListScrollHandle, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let files = contents.entries.iter().filter(|e| !e.is_dir).count();
+    let bytes: u64 = contents.entries.iter().map(|e| e.size).sum();
+    let summary = trn!(files, "{n} file, {size} unpacked", "{n} files, {size} unpacked", size = format::bytes(bytes));
+    let summary = if contents.truncated { format!("{summary} · {}", tr!("only the first {n} entries", n = format::count(MAX_ENTRIES as u64))) } else { summary };
+    let rows: Rc<Vec<(SharedString, String, bool)>> = Rc::new(
+        contents
+            .entries
+            .iter()
+            .map(|e| (SharedString::from(e.path.trim_end_matches('/').to_string()), if e.is_dir { String::new() } else { format::bytes(e.size) }, e.is_dir))
+            .collect(),
+    );
+    let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+    let count = rows.len();
+    v_flex()
+        .size_full()
+        .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
+        .child(
+            uniform_list("archive-entries", count, move |range: Range<usize>, _, _| {
+                range
+                    .filter_map(|ix| rows.get(ix).cloned())
+                    .map(|(path, size, is_dir)| {
+                        h_flex()
+                            .px_2()
+                            .h(px(22.))
+                            .gap_2()
+                            .text_xs()
+                            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).xsmall().text_color(muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(if is_dir { muted } else { fg })
+                                    .child(path),
+                            )
+                            .child(div().flex_shrink_0().text_color(muted).child(size))
+                            .into_any_element()
+                    })
+                    .collect()
+            })
+            .track_scroll(scroll)
+            .flex_1(),
+        )
+        .into_any_element()
+}
+
 impl Focusable for PreviewPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -584,9 +652,11 @@ impl Render for PreviewPanel {
                     .size_full()
                     .relative()
                     .child(centered(div().child(tr!("Loading …")).into_any_element()))
-                    .child(canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+                    // At the top left: without, it would sit below the text.
+                    .child(canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .into_any_element()
             }
+            Content::Archive(contents) => render_archive(contents, &self.archive_scroll, &theme),
             Content::Other(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let open = path.clone();
@@ -769,5 +839,46 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The native previewer is placed over the whole panel, from its top –
+    /// not below the "Loading" text (drawn in a window that is never shown;
+    /// no previewer is started).
+    #[gpui_kit::test]
+    fn native_area_covers_the_panel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(600.)));
+        panel.update(cx, |p, cx| {
+            p.content = Content::Native(std::path::PathBuf::from("bericht.pdf"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let area = panel.read_with(cx, |p, _| p.area.get()).expect("measured");
+        assert_eq!(area.origin.y, gpui_kit::px(0.));
+        assert_eq!(area.size.height, gpui_kit::px(600.));
+    }
+
+    /// An archive shows what it holds.
+    #[test]
+    fn archives_list_their_entries() {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-zip-{}", std::process::id()));
+        let source = dir.join("inhalt");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("liesmich.txt"), "Hallo").unwrap();
+        let zip = dir.join("paket.zip");
+        let spec = platzwart_archive::ArchiveSpec {
+            output: zip.clone(),
+            format: platzwart_archive::Format::Zip,
+            level: 6,
+            base: dir.clone(),
+            entries: vec![source.clone()],
+        };
+        platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
+        match find(&zip, false) {
+            Found::Archive(contents) => assert!(contents.entries.iter().any(|e| e.path == "inhalt/liesmich.txt" && e.size == 5)),
+            _ => panic!("not listed"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

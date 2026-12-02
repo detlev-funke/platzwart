@@ -300,6 +300,83 @@ fn safe_relative(name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// An entry of an archive, as listed without extracting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveEntry {
+    /// Its path inside the archive, with `/`.
+    pub path: String,
+    /// Unpacked size (0 for folders).
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// What [`list`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub entries: Vec<ArchiveEntry>,
+    /// There are more entries than the limit.
+    pub truncated: bool,
+}
+
+/// The entries of `archive` (up to `limit`), without extracting anything:
+/// ZIP and 7z from their table of contents; tar is read through.
+pub fn list(archive: &Path, limit: usize) -> Result<Contents, ArchiveError> {
+    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
+    let open = || File::open(archive).map_err(|e| ArchiveError::Io(archive.to_path_buf(), e));
+    let failed = |e: &dyn std::fmt::Display| ArchiveError::Archive(e.to_string());
+    let mut contents = Contents::default();
+    let mut add = |entry: ArchiveEntry| {
+        if contents.entries.len() >= limit {
+            contents.truncated = true;
+            return false;
+        }
+        contents.entries.push(entry);
+        true
+    };
+    match kind {
+        Kind::Zip => {
+            let mut zip = zip::ZipArchive::new(io::BufReader::new(open()?)).map_err(|e| failed(&e))?;
+            for ix in 0..zip.len() {
+                let entry = zip.by_index_raw(ix).map_err(|e| failed(&e))?;
+                let path = entry.name().map_err(|e| failed(&e))?.into_owned();
+                if !add(ArchiveEntry { size: entry.size(), is_dir: entry.is_dir(), path }) {
+                    break;
+                }
+            }
+        }
+        Kind::SevenZ => {
+            let reader = sevenz_rust2::ArchiveReader::new(open()?, sevenz_rust2::Password::empty()).map_err(|e| failed(&e))?;
+            for entry in &reader.archive().files {
+                let is_dir = entry.is_directory();
+                if !add(ArchiveEntry { path: entry.name().to_string(), size: if is_dir { 0 } else { entry.size() }, is_dir }) {
+                    break;
+                }
+            }
+        }
+        Kind::Tar | Kind::TarGz | Kind::TarZst => {
+            let file = io::BufReader::new(open()?);
+            let source: Box<dyn Read> = match kind {
+                Kind::TarGz => Box::new(flate2::read::MultiGzDecoder::new(file)),
+                Kind::TarZst => Box::new(zstd::stream::read::Decoder::new(file).map_err(|e| failed(&e))?),
+                _ => Box::new(file),
+            };
+            let mut tar = tar::Archive::new(source);
+            for entry in tar.entries().map_err(|e| failed(&e))? {
+                let entry = entry.map_err(|e| failed(&e))?;
+                let kind = entry.header().entry_type();
+                if !(kind.is_dir() || kind.is_file() || kind.is_contiguous()) {
+                    continue;
+                }
+                let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+                if !add(ArchiveEntry { path, size: if kind.is_dir() { 0 } else { entry.size() }, is_dir: kind.is_dir() }) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(contents)
+}
+
 fn read_zip<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
     let mut zip = zip::ZipArchive::new(source).map_err(|e| ArchiveError::Archive(e.to_string()))?;
     for ix in 0..zip.len() {
@@ -370,10 +447,39 @@ fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, extract, safe_relative};
+    use super::{Kind, extract, list, safe_relative};
     use crate::{ArchiveSpec, Format, Progress, create};
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    /// Every format lists its files with their sizes, and folders; a limit
+    /// cuts the list short.
+    #[test]
+    fn lists_contents_in_every_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Projekt");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "Hallo").unwrap();
+        fs::write(src.join("sub/b.bin"), vec![7u8; 3000]).unwrap();
+        for format in Format::ALL {
+            let archive = dir.path().join(format!("p.{}", format.extension()));
+            let spec = ArchiveSpec {
+                output: archive.clone(),
+                format,
+                level: format.default_level(),
+                base: dir.path().to_path_buf(),
+                entries: vec![src.clone()],
+            };
+            create(&spec, None, &Progress::new()).unwrap();
+            let contents = list(&archive, 100).unwrap();
+            assert!(!contents.truncated);
+            let file = |name: &str| contents.entries.iter().find(|e| e.path.trim_end_matches('/') == name).map(|e| (e.size, e.is_dir));
+            assert_eq!(file("Projekt/a.txt"), Some((5, false)), "{format:?}: {:?}", contents.entries);
+            assert_eq!(file("Projekt/sub/b.bin"), Some((3000, false)), "{format:?}");
+            assert_eq!(file("Projekt/sub").map(|(_, d)| d), Some(true), "{format:?}");
+            assert!(list(&archive, 1).unwrap().truncated);
+        }
+    }
 
     #[test]
     fn names_and_paths() {

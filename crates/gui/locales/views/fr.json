@@ -158,5 +158,8 @@
   "ended": "terminé",
   "{shell} could not be started: {error}": "Impossible de démarrer {shell} : {error}",
   "Large tiles": "Grandes vignettes",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grandes vignettes avec aperçus – Ctrl + molette change leur taille"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Grandes vignettes avec aperçus – Ctrl + molette change leur taille",
+  "only the first {n} entries": "seulement les {n} premières entrées",
+  "{n} files, {size} unpacked": "{n} fichiers, {size} décompressés",
+  "{n} files, {size} unpacked|one": "{n} fichier, {size} décompressé"
 }

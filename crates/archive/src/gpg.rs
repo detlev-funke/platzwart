@@ -133,8 +133,7 @@ impl Gpg {
         let message = errors
             .lines()
             .map(|l| l.trim().trim_start_matches("gpg: ").trim())
-            .filter(|l| !l.is_empty())
-            .next_back()
+            .rfind(|l| !l.is_empty())
             .unwrap_or("gpg failed")
             .to_string();
         Err(io::Error::other(message))

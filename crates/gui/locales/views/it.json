@@ -158,5 +158,8 @@
   "ended": "terminata",
   "{shell} could not be started: {error}": "Impossibile avviare {shell}: {error}",
   "Large tiles": "Riquadri grandi",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Riquadri grandi con anteprime – Ctrl + rotellina ne cambia le dimensioni"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Riquadri grandi con anteprime – Ctrl + rotellina ne cambia le dimensioni",
+  "only the first {n} entries": "solo le prime {n} voci",
+  "{n} files, {size} unpacked": "{n} file, {size} decompressi",
+  "{n} files, {size} unpacked|one": "{n} file, {size} decompresso"
 }

@@ -158,5 +158,8 @@
   "ended": "beendet",
   "{shell} could not be started: {error}": "{shell} ließ sich nicht starten: {error}",
   "Large tiles": "Große Kacheln",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Große Kacheln mit Vorschaubildern – Strg + Mausrad ändert ihre Größe"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Große Kacheln mit Vorschaubildern – Strg + Mausrad ändert ihre Größe",
+  "only the first {n} entries": "nur die ersten {n} Einträge",
+  "{n} files, {size} unpacked": "{n} Dateien, {size} entpackt",
+  "{n} files, {size} unpacked|one": "{n} Datei, {size} entpackt"
 }

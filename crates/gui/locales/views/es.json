@@ -158,5 +158,8 @@
   "ended": "terminado",
   "{shell} could not be started: {error}": "No se pudo iniciar {shell}: {error}",
   "Large tiles": "Mosaicos grandes",
-  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Mosaicos grandes con vistas previas – Ctrl + rueda del ratón cambia su tamaño"
+  "Large tiles with previews – Ctrl + mouse wheel changes their size": "Mosaicos grandes con vistas previas – Ctrl + rueda del ratón cambia su tamaño",
+  "only the first {n} entries": "solo las primeras {n} entradas",
+  "{n} files, {size} unpacked": "{n} archivos, {size} descomprimidos",
+  "{n} files, {size} unpacked|one": "{n} archivo, {size} descomprimido"
 }
