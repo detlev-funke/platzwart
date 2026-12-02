@@ -75,5 +75,10 @@
   "Images": "Imágenes",
   "Programs": "Programas",
   "Source code": "Código fuente",
-  "Spreadsheets": "Hojas de cálculo"
+  "Spreadsheets": "Hojas de cálculo",
+  "Save as group …": "Guardar como grupo …",
+  "Save as group": "Guardar como grupo",
+  "Delete group": "Eliminar grupo",
+  "Name of the group": "Nombre del grupo",
+  "Save": "Guardar"
 }

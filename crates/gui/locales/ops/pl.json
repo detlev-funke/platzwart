@@ -89,5 +89,10 @@
   "Images": "Obrazy",
   "Programs": "Programy",
   "Source code": "Kod źródłowy",
-  "Spreadsheets": "Arkusze kalkulacyjne"
+  "Spreadsheets": "Arkusze kalkulacyjne",
+  "Save as group …": "Zapisz jako grupę …",
+  "Save as group": "Zapisz jako grupę",
+  "Delete group": "Usuń grupę",
+  "Name of the group": "Nazwa grupy",
+  "Save": "Zapisz"
 }

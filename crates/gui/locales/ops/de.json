@@ -75,5 +75,10 @@
   "Images": "Bilder",
   "Programs": "Programme",
   "Source code": "Quelltext",
-  "Spreadsheets": "Tabellen"
+  "Spreadsheets": "Tabellen",
+  "Save as group …": "Als Gruppe speichern …",
+  "Save as group": "Als Gruppe speichern",
+  "Delete group": "Gruppe löschen",
+  "Name of the group": "Name der Gruppe",
+  "Save": "Speichern"
 }

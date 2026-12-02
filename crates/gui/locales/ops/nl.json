@@ -75,5 +75,10 @@
   "Images": "Afbeeldingen",
   "Programs": "Programma’s",
   "Source code": "Broncode",
-  "Spreadsheets": "Spreadsheets"
+  "Spreadsheets": "Spreadsheets",
+  "Save as group …": "Opslaan als groep …",
+  "Save as group": "Opslaan als groep",
+  "Delete group": "Groep verwijderen",
+  "Name of the group": "Naam van de groep",
+  "Save": "Opslaan"
 }

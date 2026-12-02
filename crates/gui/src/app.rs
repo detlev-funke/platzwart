@@ -1619,6 +1619,74 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// Asks for a name, then saves the switched-on chips as a group of one's
+    /// own; in the field, the group's chip takes their place.
+    fn ask_group_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Name of the group")));
+        let weak = cx.entity().downgrade();
+        let confirm = {
+            let (input, weak) = (input.clone(), weak.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let name = input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                weak.update(cx, |this, cx| this.save_group(&name, cx)).ok();
+                window.close_dialog(cx);
+            })
+        };
+        let enter = confirm.clone();
+        self._subscriptions.push(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                enter(window, cx);
+            }
+        }));
+        let saved: Vec<String> = self.search_chips.iter().filter(|c| c.on).map(|c| c.kind.label()).collect();
+        let saved = saved.join(", ");
+        let dialog_input = input.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let ok = confirm.clone();
+            dialog
+                .title(tr!("Save as group"))
+                .w(px(440.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&dialog_input))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(saved.clone())),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("group-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("group-ok").primary().label(tr!("Save")).on_click(move |_, window, cx| ok(window, cx))),
+                )
+        });
+        window.focus(&input.focus_handle(cx), cx);
+    }
+
+    fn save_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        let on: Vec<ChipKind> = self.search_chips.iter().filter(|c| c.on).map(|c| c.kind.clone()).collect();
+        let Some(group) = search_chips::save_group(name, &on) else { return };
+        let at = self.search_chips.iter().position(|c| c.on).unwrap_or(0);
+        self.search_chips.retain(|c| !c.on && c.kind != group);
+        self.search_chips.insert(at.min(self.search_chips.len()), Chip { kind: group, on: true });
+        self.run_search(cx);
+        cx.notify();
+    }
+
+    fn delete_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        search_chips::delete_group(name);
+        let before = self.search_chips.len();
+        self.search_chips.retain(|c| c.kind != ChipKind::Own(name.to_string()));
+        if self.search_chips.len() != before {
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
     fn toggle_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(chip) = self.search_chips.get_mut(ix) {
             chip.on = !chip.on;
@@ -2331,13 +2399,41 @@ impl Platzwart {
             .ghost()
             .icon(Icon::new(IconName::FileType))
             .tooltip(tr!("File types – or type *.pdf, folder/ or @code"))
-            .dropdown_menu(move |menu, _, _| {
-                platzwart_core::search::TYPE_GROUPS.iter().fold(menu, |menu, (key, _)| {
+            .dropdown_menu(move |menu, window, cx| {
+                let menu = platzwart_core::search::TYPE_GROUPS.iter().fold(menu, |menu, (key, _)| {
                     let weak = weak.clone();
                     let key: &'static str = key;
                     menu.item(PopupMenuItem::new(search_chips::group_label(key)).on_click(move |_, _, cx| {
                         weak.update(cx, |this, cx| this.add_chip(ChipKind::Group(key), cx)).ok();
                     }))
+                });
+                // Groups of one's own below the built-in ones.
+                let own = search_chips::own_groups();
+                let menu = own.iter().fold(menu.separator(), |menu, group| {
+                    let (weak, name) = (weak.clone(), group.name.clone());
+                    menu.item(PopupMenuItem::new(group.name.clone()).icon(IconName::Star).on_click(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.add_chip(ChipKind::Own(name.clone()), cx)).ok();
+                    }))
+                });
+                let can_save = weak.upgrade().is_some_and(|this| this.read(cx).search_chips.iter().any(|c| c.on));
+                let save = {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(tr!("Save as group …")).disabled(!can_save).on_click(move |_, window, cx| {
+                        weak.update(cx, |this, cx| this.ask_group_name(window, cx)).ok();
+                    })
+                };
+                let menu = menu.separator().item(save);
+                if own.is_empty() {
+                    return menu;
+                }
+                let weak = weak.clone();
+                menu.submenu(tr!("Delete group"), window, cx, move |menu, _, _| {
+                    search_chips::own_groups().into_iter().fold(menu, |menu, group| {
+                        let weak = weak.clone();
+                        menu.item(PopupMenuItem::new(group.name.clone()).on_click(move |_, _, cx| {
+                            weak.update(cx, |this, cx| this.delete_group(&group.name, cx)).ok();
+                        }))
+                    })
                 })
             });
         let field_empty = self.search_line.read(cx).value().is_empty();
@@ -2369,6 +2465,7 @@ impl Platzwart {
             ChipKind::Extension(_) => (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText),
             ChipKind::Folder(_) => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder),
             ChipKind::Group(_) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType),
+            ChipKind::Own(_) => (hsla(0.38, 0.55, 0.42, 1.), IconName::Star),
         };
         let muted = cx.theme().muted_foreground;
         let (on, explain) = (chip.on, chip.kind.explain());

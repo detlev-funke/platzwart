@@ -6,12 +6,16 @@
 //! - `*.pdf` or `.pdf` – an extension (`*` and `?` allowed: `*.c*`),
 //! - `Projekte/` (or `Projekte\`) – everything somewhere inside folders of
 //!   that name,
-//! - `@code` – a group of types (also from the "File types" menu).
+//! - `@code` – a group of types (also from the "File types" menu), or a
+//!   group of one's own, saved from chips ("Save as group …").
 //!
 //! Extensions and groups widen each other (any of them), folders too; the
 //! two kinds narrow each other. A chip clicked is switched off (and on
 //! again), × removes it.
 
+use std::sync::{LazyLock, Mutex};
+
+use platzwart_core::browse;
 use platzwart_core::search::{TYPE_GROUPS, type_group};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +23,8 @@ pub enum ChipKind {
     Extension(String),
     Folder(String),
     Group(&'static str),
+    /// A group of one's own, by name (see [`own_groups`]).
+    Own(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +39,13 @@ impl ChipKind {
         let word = word.trim();
         if let Some(group) = word.strip_prefix('@') {
             let group = group.to_lowercase();
-            return TYPE_GROUPS
+            let built_in = TYPE_GROUPS
                 .iter()
                 .map(|(key, _)| *key)
                 .find(|key| *key == group || group_label(key).to_lowercase() == group)
                 .map(ChipKind::Group);
+            return built_in
+                .or_else(|| own_groups().into_iter().find(|g| g.name.to_lowercase() == group).map(|g| ChipKind::Own(g.name)));
         }
         if let Some(folder) = word.strip_suffix(['/', '\\']) {
             return (!folder.is_empty() && !folder.contains(['/', '\\'])).then(|| ChipKind::Folder(folder.to_string()));
@@ -56,6 +64,16 @@ impl ChipKind {
             ChipKind::Extension(ext) => format!("*.{ext}"),
             ChipKind::Folder(name) => format!("{name}/"),
             ChipKind::Group(key) => group_label(key).to_string(),
+            ChipKind::Own(name) => name.clone(),
+        }
+    }
+
+    /// As written in a saved group: like the label, groups with `@`.
+    fn word(&self) -> String {
+        match self {
+            ChipKind::Group(key) => format!("@{key}"),
+            ChipKind::Own(name) => format!("@{name}"),
+            other => other.label(),
         }
     }
 
@@ -67,6 +85,10 @@ impl ChipKind {
             ChipKind::Group(key) => {
                 let extensions: Vec<String> = type_group(key).unwrap_or_default().iter().map(|e| format!("*.{e}")).collect();
                 extensions.join(", ")
+            }
+            ChipKind::Own(name) => {
+                let members = own_group(name).map(|g| g.members).unwrap_or_default();
+                members.iter().map(ChipKind::label).collect::<Vec<_>>().join(", ")
             }
         }
     }
@@ -116,19 +138,116 @@ pub fn take_chips(text: &str, all: bool) -> (Vec<ChipKind>, String) {
 /// The extensions and folders the switched-on chips stand for.
 pub fn filters(chips: &[Chip]) -> (Vec<String>, Vec<String>) {
     let (mut extensions, mut folders) = (Vec::new(), Vec::new());
-    for chip in chips.iter().filter(|c| c.on) {
-        match &chip.kind {
-            ChipKind::Extension(ext) => extensions.push(ext.clone()),
-            ChipKind::Folder(name) => folders.push(name.clone()),
+    let on: Vec<ChipKind> = chips.iter().filter(|c| c.on).map(|c| c.kind.clone()).collect();
+    for kind in expand(&on) {
+        match kind {
+            ChipKind::Extension(ext) => extensions.push(ext),
+            ChipKind::Folder(name) => folders.push(name),
             ChipKind::Group(key) => extensions.extend(type_group(key).unwrap_or_default().iter().map(|e| e.to_string())),
+            ChipKind::Own(_) => {} // expanded above
         }
     }
     (extensions, folders)
 }
 
+/// The chips with groups of one's own replaced by what they hold (built-in
+/// groups stay), without duplicates.
+pub fn expand(chips: &[ChipKind]) -> Vec<ChipKind> {
+    let mut out: Vec<ChipKind> = Vec::new();
+    for chip in chips {
+        let members = match chip {
+            ChipKind::Own(name) => own_group(name).map(|g| g.members).unwrap_or_default(),
+            other => vec![other.clone()],
+        };
+        for member in members {
+            if !out.contains(&member) {
+                out.push(member);
+            }
+        }
+    }
+    out
+}
+
+/// A group of one's own: a name and the chips it stands for (extensions,
+/// folders, built-in groups – never other groups of one's own).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnGroup {
+    pub name: String,
+    pub members: Vec<ChipKind>,
+}
+
+/// The saved groups, loaded once; tests start without any and never save.
+static OWN_GROUPS: LazyLock<Mutex<Vec<OwnGroup>>> = LazyLock::new(|| {
+    let text = if cfg!(test) { None } else { groups_file().and_then(|f| std::fs::read_to_string(f).ok()) };
+    Mutex::new(text.map(|t| parse_groups(&t)).unwrap_or_default())
+});
+
+/// The groups of one's own, in the order they were saved.
+pub fn own_groups() -> Vec<OwnGroup> {
+    OWN_GROUPS.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+fn own_group(name: &str) -> Option<OwnGroup> {
+    own_groups().into_iter().find(|g| g.name == name)
+}
+
+/// Saves `chips` as a group called `name` (replacing one of the same name)
+/// and returns the chip that stands for it, or `None` if there is nothing
+/// to save.
+pub fn save_group(name: &str, chips: &[ChipKind]) -> Option<ChipKind> {
+    let name = name.trim().replace(['\t', '\n', '\r'], " ");
+    let members = expand(chips);
+    if name.is_empty() || members.is_empty() {
+        return None;
+    }
+    let mut groups = OWN_GROUPS.lock().ok()?;
+    groups.retain(|g| g.name.to_lowercase() != name.to_lowercase());
+    groups.push(OwnGroup { name: name.clone(), members });
+    store(&groups);
+    Some(ChipKind::Own(name))
+}
+
+pub fn delete_group(name: &str) {
+    if let Ok(mut groups) = OWN_GROUPS.lock() {
+        groups.retain(|g| g.name != name);
+        store(&groups);
+    }
+}
+
+fn store(groups: &[OwnGroup]) {
+    let Some(file) = groups_file().filter(|_| !cfg!(test)) else { return };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, groups_text(groups));
+}
+
+fn groups_file() -> Option<std::path::PathBuf> {
+    browse::config_dir().map(|d| d.join("suchgruppen.txt"))
+}
+
+/// One group per line: the name, a tab, the chips as typed.
+fn groups_text(groups: &[OwnGroup]) -> String {
+    groups
+        .iter()
+        .map(|g| format!("{}\t{}\n", g.name, g.members.iter().map(ChipKind::word).collect::<Vec<_>>().join(" ")))
+        .collect()
+}
+
+fn parse_groups(text: &str) -> Vec<OwnGroup> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, words) = line.split_once('\t')?;
+            let members: Vec<ChipKind> =
+                words.split(' ').filter_map(ChipKind::parse).filter(|m| !matches!(m, ChipKind::Own(_))).collect();
+            (!name.trim().is_empty() && !members.is_empty()).then(|| OwnGroup { name: name.trim().to_string(), members })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Chip, ChipKind, filters, take_chips};
+    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, save_group, take_chips};
 
     #[test]
     fn only_clear_forms_become_chips() {
@@ -168,5 +287,32 @@ mod tests {
         let (extensions, folders) = filters(&chips);
         assert!(extensions.contains(&"pdf".to_string()) && extensions.contains(&"mp3".to_string()));
         assert!(folders.is_empty());
+    }
+
+    #[test]
+    fn own_groups_hold_chips_and_filter_like_them() {
+        let chips = [
+            ChipKind::Extension("h".into()),
+            ChipKind::Extension("cpp".into()),
+            ChipKind::Folder("src".into()),
+            ChipKind::Group("music"),
+        ];
+        let group = save_group("  Mein C++ ", &chips).unwrap();
+        assert_eq!(group, ChipKind::Own("Mein C++".into()));
+        assert_eq!(group.label(), "Mein C++");
+        assert!(group.explain().contains("*.cpp") && group.explain().contains("src/"));
+        let (extensions, folders) = filters(&[Chip { kind: group.clone(), on: true }]);
+        assert!(extensions.contains(&"h".to_string()) && extensions.contains(&"mp3".to_string()));
+        assert_eq!(folders, ["src"]);
+        // A group made of a group holds what that one holds.
+        let bigger = save_group("Mehr", &[group, ChipKind::Extension("rs".into())]).unwrap();
+        assert_eq!(filters(&[Chip { kind: bigger, on: true }]).1, ["src"]);
+        assert_eq!(ChipKind::parse("@mehr"), Some(ChipKind::Own("Mehr".into())));
+        assert_eq!(save_group(" ", &chips), None);
+
+        // The file keeps them as typed.
+        let saved = [OwnGroup { name: "Web Sachen".into(), members: chips.to_vec() }];
+        assert_eq!(groups_text(&saved), "Web Sachen\t*.h *.cpp src/ @music\n");
+        assert_eq!(parse_groups(&groups_text(&saved)), saved);
     }
 }
