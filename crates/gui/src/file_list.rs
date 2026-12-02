@@ -98,6 +98,9 @@ pub struct FileList {
     /// on the empty area below the rows.
     press_handled: bool,
     marquee: Option<Marquee>,
+    /// The rubber band drawn while marking: where it started, where the
+    /// pointer is (window coordinates).
+    band: Option<(Point<Pixels>, Point<Pixels>)>,
 }
 
 impl FileList {
@@ -126,6 +129,7 @@ impl FileList {
             press_on_name: false,
             press_handled: false,
             marquee: None,
+            band: None,
         }
     }
 
@@ -289,7 +293,8 @@ impl FileList {
 
     /// Mouse down outside the name: clear (or with Ctrl keep) the selection
     /// and start marking a range by dragging.
-    fn start_marquee(&mut self, node: NodeId, modifiers: Modifiers) {
+    fn start_marquee(&mut self, node: NodeId, modifiers: Modifiers, position: Point<Pixels>) {
+        self.band = Some((position, position));
         // Without Ctrl the range replaces the selection; with Ctrl it is
         // added to what was selected before this press.
         let additive = modifiers.control || modifiers.platform && cfg!(target_os = "macos");
@@ -301,15 +306,20 @@ impl FileList {
 
     /// The pointer moved over `node`: mark everything from the start row to
     /// here. Returns whether the selection changed.
-    fn extend_marquee(&mut self, node: NodeId, pressed: Option<MouseButton>) -> bool {
+    fn extend_marquee(&mut self, node: NodeId, position: Point<Pixels>, pressed: Option<MouseButton>) -> bool {
         let Some(marquee) = &mut self.marquee else { return false };
         if pressed != Some(MouseButton::Left) {
             // The button went up outside the table.
             self.marquee = None;
-            return false;
+            self.band = None;
+            return true;
+        }
+        if let Some((_, current)) = &mut self.band {
+            *current = position;
         }
         if marquee.last == Some(node) {
-            return false;
+            // The band still moved.
+            return true;
         }
         marquee.last = Some(node);
         let (anchor, mut selection) = (marquee.anchor, marquee.base.clone());
@@ -329,10 +339,11 @@ impl FileList {
     /// A press that no row or heading handled: on the empty area below the
     /// last entry. Clears the selection (with Ctrl it stays), like Explorer,
     /// and starts a band selection from there.
-    pub fn background_pressed(&mut self, modifiers: Modifiers) -> bool {
+    pub fn background_pressed(&mut self, modifiers: Modifiers, position: Point<Pixels>) -> bool {
         if std::mem::take(&mut self.press_handled) {
             return false;
         }
+        self.band = Some((position, position));
         let additive = modifiers.control || modifiers.platform && cfg!(target_os = "macos");
         let base = if additive { self.selection.clone() } else { HashSet::new() };
         let had = !self.selection.is_empty() && !additive;
@@ -346,6 +357,36 @@ impl FileList {
     /// The button went up: the band selection ends.
     pub fn end_marquee(&mut self) {
         self.marquee = None;
+        self.band = None;
+    }
+
+    /// The pointer moved (anywhere over the list) while marking: the band
+    /// follows. Returns whether there is something to draw anew.
+    pub fn move_band(&mut self, position: Point<Pixels>, pressed: Option<MouseButton>) -> bool {
+        if self.marquee.is_none() {
+            return false;
+        }
+        if pressed != Some(MouseButton::Left) {
+            self.end_marquee();
+            return true;
+        }
+        match &mut self.band {
+            Some((_, current)) if *current != position => {
+                *current = position;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The rubber band to draw, once it is more than a click.
+    pub fn band(&self) -> Option<Bounds<Pixels>> {
+        let (start, end) = self.band?;
+        let bounds = Bounds::from_corners(
+            point(start.x.min(end.x), start.y.min(end.y)),
+            point(start.x.max(end.x), start.y.max(end.y)),
+        );
+        (bounds.size.width > px(3.) || bounds.size.height > px(3.)).then_some(bounds)
     }
 
     pub fn clear_selection(&mut self) {
@@ -839,7 +880,7 @@ impl TableDelegate for FileList {
                         // Outside the name: select this row at once; dragging
                         // from here marks a range.
                         list.click(node, event.modifiers);
-                        list.start_marquee(node, event.modifiers);
+                        list.start_marquee(node, event.modifiers, event.position);
                     } else if !(list.selection.contains(&node) && event.modifiers == Modifiers::none()) {
                         // A plain click on a selected name keeps the selection, so it can be dragged.
                         list.click(node, event.modifiers);
@@ -848,7 +889,7 @@ impl TableDelegate for FileList {
                 }),
             )
             .on_mouse_move(cx.listener(move |table, event: &MouseMoveEvent, _, cx| {
-                if table.delegate_mut().extend_marquee(node, event.pressed_button) {
+                if table.delegate_mut().extend_marquee(node, event.position, event.pressed_button) {
                     cx.notify();
                 }
             }))
@@ -857,6 +898,8 @@ impl TableDelegate for FileList {
                 cx.listener(move |table, event: &MouseUpEvent, _, cx| {
                     let list = table.delegate_mut();
                     if list.marquee.take().is_some() {
+                        list.band = None;
+                        cx.notify();
                         return;
                     }
                     if event.modifiers == Modifiers::none() && list.selection.len() > 1 && list.selection.contains(&node) {

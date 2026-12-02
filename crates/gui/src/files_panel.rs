@@ -260,6 +260,21 @@ impl Focusable for FilesPanel {
 impl Render for FilesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this_pc = self.table.read(cx).delegate().is_this_pc();
+        // The rubber band while marking, drawn over everything at the pointer.
+        let band = self.table.read(cx).delegate().band().map(|bounds| {
+            let accent = cx.theme().primary;
+            deferred(
+                anchored().position(bounds.origin).child(
+                    div()
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .bg(accent.opacity(0.12))
+                        .border_1()
+                        .border_color(accent.opacity(0.6)),
+                ),
+            )
+            .with_priority(2)
+        });
         let content = div()
             .id("files-panel")
             .relative()
@@ -273,17 +288,28 @@ impl Render for FilesPanel {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.table.update(cx, |t, cx| {
-                        if t.delegate_mut().background_pressed(event.modifiers) {
+                        if t.delegate_mut().background_pressed(event.modifiers, event.position) {
                             cx.notify();
                         }
                     });
                 }),
             )
+            // The rubber band follows the pointer, also over the empty area.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.table.update(cx, |t, cx| {
+                    if t.delegate_mut().move_band(event.position, event.pressed_button) {
+                        cx.notify();
+                    }
+                });
+            }))
             // A band selection started below the rows ends where the button goes up.
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.table.update(cx, |t, _| t.delegate_mut().end_marquee());
+                    this.table.update(cx, |t, cx| {
+                        t.delegate_mut().end_marquee();
+                        cx.notify();
+                    });
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -308,6 +334,7 @@ impl Render for FilesPanel {
             // Any click makes this the panel the app works with.
             .capture_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FilesEvent::Activated)))
             .child(content)
+            .children(band)
     }
 }
 
