@@ -142,8 +142,11 @@ impl Render for GroupEditor {
     }
 }
 
+/// What runs after "Save".
+pub type OnSaved = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Opens the dialog; after "Save" the groups are replaced and `saved` runs.
-pub fn open(window: &mut Window, cx: &mut App, saved: Rc<dyn Fn(&mut Window, &mut App)>) {
+pub fn open(window: &mut Window, cx: &mut App, saved: OnSaved) {
     let editor = cx.new(|cx| GroupEditor::new(window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         let (editor_ok, saved) = (editor.clone(), saved.clone());
