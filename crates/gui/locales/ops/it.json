@@ -69,7 +69,6 @@
   "folder/ · *.ext · name* – Enter adds": "cartella/ · *.est · nome* – Invio aggiunge",
   "Archives": "Archivi",
   "Everything inside folders named “{name}”": "Tutto nelle cartelle di nome «{name}»",
-  "File types – or type *.pdf, folder/ or @code": "Tipi di file – oppure digita *.pdf, cartella/ o @code",
   "Files ending in .{ext}": "File con estensione .{ext}",
   "Images": "Immagini",
   "Programs": "Programmi",
@@ -87,5 +86,19 @@
   "{name} extracted: {n} files, {size}|one": "{name} estratto: {n} file, {size}",
   "{n} skipped (exist already, links or unsafe paths)": "{n} saltati (già esistenti, collegamenti o percorsi non sicuri)",
   "{n} skipped (exist already, links or unsafe paths)|one": "{n} saltato (già esistente, collegamento o percorso non sicuro)",
-  "Extract {name}": "Estrai {name}"
+  "Extract {name}": "Estrai {name}",
+  "Name, e.g. C++": "Nome, ad es. C++",
+  "e.g. *.h *.cpp src/ @code": "ad es. *.h *.cpp src/ @code",
+  "Not a chip, left out: {words}": "Non è un chip, ignorato: {words}",
+  "Chips narrow a search to file types and folders: type *.pdf for an ending, Projects/ for everything inside folders of that name, @code for a group of types – a space or Enter turns the word into a chip.": "I chip limitano una ricerca a tipi di file e cartelle: digita *.pdf per un’estensione, Progetti/ per tutto ciò che sta in cartelle con quel nome, @code per un gruppo di tipi – uno spazio o Invio trasforma la parola in un chip.",
+  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Groups” menu. Type @Name in the search field – or pick it in that menu – to use it.": "Un gruppo personale riunisce dei chip sotto un nome. Crealo qui, oppure attiva dei chip nel campo di ricerca e scegli «Salva come gruppo …» nel menu «Gruppi». Per usarlo digita @Nome nel campo di ricerca o sceglilo in quel menu.",
+  "Chips, separated by spaces": "Chip, separati da spazi",
+  "No groups of your own yet.": "Ancora nessun gruppo personale.",
+  "New group": "Nuovo gruppo",
+  "Search groups": "Gruppi di ricerca",
+  "File types and your own search groups – or type *.pdf, folder/ or @group": "Tipi di file e i tuoi gruppi di ricerca – oppure digita *.pdf, cartella/ o @gruppo",
+  "File types": "Tipi di file",
+  "Your groups": "I tuoi gruppi",
+  "None yet – switch on chips, then “Save as group …”": "Ancora nessuno – attiva dei chip, poi «Salva come gruppo …»",
+  "Manage groups …": "Gestisci gruppi …"
 }

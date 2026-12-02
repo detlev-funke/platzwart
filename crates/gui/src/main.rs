@@ -28,6 +28,7 @@ mod content_memory;
 mod file_list;
 mod files_panel;
 mod folder_tree;
+mod group_dialog;
 mod model;
 mod zoom;
 mod search_chips;

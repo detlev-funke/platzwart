@@ -207,11 +207,35 @@ pub fn save_group(name: &str, chips: &[ChipKind]) -> Option<ChipKind> {
     Some(ChipKind::Own(name))
 }
 
-pub fn delete_group(name: &str) {
-    if let Ok(mut groups) = OWN_GROUPS.lock() {
-        groups.retain(|g| g.name != name);
-        store(&groups);
+/// Replaces all groups of one's own (the group dialog's "Save"). Of groups
+/// with the same name (any case) the first counts.
+pub fn replace_groups(new: Vec<OwnGroup>) {
+    let Ok(mut groups) = OWN_GROUPS.lock() else { return };
+    groups.clear();
+    for group in new {
+        if !groups.iter().any(|g| g.name.to_lowercase() == group.name.to_lowercase()) {
+            groups.push(group);
+        }
     }
+    store(&groups);
+}
+
+/// A group's chips as typed, separated by spaces (`*.h src/ @code`).
+pub fn words(members: &[ChipKind]) -> String {
+    members.iter().map(ChipKind::word).collect::<Vec<_>>().join(" ")
+}
+
+/// Typed words as a group's chips (groups of one's own in it replaced by
+/// what they hold), and the words that are no chips.
+pub fn parse_members(text: &str) -> (Vec<ChipKind>, Vec<String>) {
+    let (mut chips, mut wrong) = (Vec::new(), Vec::new());
+    for word in text.split([' ', ',']).filter(|w| !w.is_empty()) {
+        match ChipKind::parse(word) {
+            Some(chip) => chips.push(chip),
+            None => wrong.push(word.to_string()),
+        }
+    }
+    (expand(&chips), wrong)
 }
 
 fn store(groups: &[OwnGroup]) {
@@ -247,7 +271,16 @@ fn parse_groups(text: &str) -> Vec<OwnGroup> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, save_group, take_chips};
+    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, parse_members, save_group, take_chips, words};
+
+    /// Typed into the group dialog: chips kept, other words reported.
+    #[test]
+    fn groups_from_typed_words() {
+        let (members, wrong) = parse_members("*.h, src/  foo @code *.h");
+        assert_eq!(members, [ChipKind::Extension("h".into()), ChipKind::Folder("src".into()), ChipKind::Group("code")]);
+        assert_eq!(wrong, ["foo"]);
+        assert_eq!(words(&members), "*.h src/ @code");
+    }
 
     #[test]
     fn only_clear_forms_become_chips() {

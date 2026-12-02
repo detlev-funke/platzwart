@@ -1752,13 +1752,12 @@ impl Platzwart {
         cx.notify();
     }
 
-    fn delete_group(&mut self, name: &str, cx: &mut Context<Self>) {
-        search_chips::delete_group(name);
-        let before = self.search_chips.len();
-        self.search_chips.retain(|c| c.kind != ChipKind::Own(name.to_string()));
-        if self.search_chips.len() != before {
-            self.run_search(cx);
-        }
+    /// The group dialog saved: chips of groups that are gone leave the
+    /// search field; the search runs again with what the others hold now.
+    fn groups_changed(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = search_chips::own_groups().into_iter().map(|g| g.name).collect();
+        self.search_chips.retain(|c| !matches!(&c.kind, ChipKind::Own(name) if !names.contains(name)));
+        self.run_search(cx);
         cx.notify();
     }
 
@@ -2575,9 +2574,10 @@ impl Platzwart {
             .xsmall()
             .ghost()
             .icon(Icon::new(IconName::FileType))
-            .tooltip(tr!("File types – or type *.pdf, folder/ or @code"))
-            .dropdown_menu(move |menu, window, cx| {
-                let menu = platzwart_core::search::TYPE_GROUPS.iter().fold(menu, |menu, (key, _)| {
+            .label(tr!("Groups"))
+            .tooltip(tr!("File types and your own search groups – or type *.pdf, folder/ or @group"))
+            .dropdown_menu(move |menu, _, cx| {
+                let menu = platzwart_core::search::TYPE_GROUPS.iter().fold(menu.label(tr!("File types")), |menu, (key, _)| {
                     let weak = weak.clone();
                     let key: &'static str = key;
                     menu.item(PopupMenuItem::new(search_chips::group_label(key)).on_click(move |_, _, cx| {
@@ -2586,12 +2586,17 @@ impl Platzwart {
                 });
                 // Groups of one's own below the built-in ones.
                 let own = search_chips::own_groups();
-                let menu = own.iter().fold(menu.separator(), |menu, group| {
-                    let (weak, name) = (weak.clone(), group.name.clone());
-                    menu.item(PopupMenuItem::new(group.name.clone()).icon(IconName::Star).on_click(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.add_chip(ChipKind::Own(name.clone()), cx)).ok();
-                    }))
-                });
+                let menu = menu.separator().label(tr!("Your groups"));
+                let menu = if own.is_empty() {
+                    menu.item(PopupMenuItem::new(tr!("None yet – switch on chips, then “Save as group …”")).disabled(true))
+                } else {
+                    own.iter().fold(menu, |menu, group| {
+                        let (weak, name) = (weak.clone(), group.name.clone());
+                        menu.item(PopupMenuItem::new(group.name.clone()).icon(IconName::Star).on_click(move |_, _, cx| {
+                            weak.update(cx, |this, cx| this.add_chip(ChipKind::Own(name.clone()), cx)).ok();
+                        }))
+                    })
+                };
                 let can_save = weak.upgrade().is_some_and(|this| this.read(cx).search_chips.iter().any(|c| c.on));
                 let save = {
                     let weak = weak.clone();
@@ -2599,19 +2604,20 @@ impl Platzwart {
                         weak.update(cx, |this, cx| this.ask_group_name(window, cx)).ok();
                     })
                 };
-                let menu = menu.separator().item(save);
-                if own.is_empty() {
-                    return menu;
-                }
-                let weak = weak.clone();
-                menu.submenu(tr!("Delete group"), window, cx, move |menu, _, _| {
-                    search_chips::own_groups().into_iter().fold(menu, |menu, group| {
+                let manage = {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(tr!("Manage groups …")).icon(IconName::Settings).on_click(move |_, window, cx| {
                         let weak = weak.clone();
-                        menu.item(PopupMenuItem::new(group.name.clone()).on_click(move |_, _, cx| {
-                            weak.update(cx, |this, cx| this.delete_group(&group.name, cx)).ok();
-                        }))
+                        crate::group_dialog::open(
+                            window,
+                            cx,
+                            Rc::new(move |_, cx| {
+                                weak.update(cx, |this, cx| this.groups_changed(cx)).ok();
+                            }),
+                        );
                     })
-                })
+                };
+                menu.separator().item(save).item(manage)
             });
         let field_empty = self.search_line.read(cx).value().is_empty();
 
