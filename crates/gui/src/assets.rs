@@ -25,6 +25,7 @@ gpui_kit::assets::icon_assets!(
         Ellipsis,
         Cloud,
         ExternalLink,
+        Clock,
         File,
         FileArchive,
         FileCode,
@@ -54,6 +55,7 @@ gpui_kit::assets::icon_assets!(
         Star,
         TextCursorInput,
         Trash,
+        TrendingUp,
         Usb,
         WholeWord,
         X

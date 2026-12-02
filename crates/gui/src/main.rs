@@ -21,6 +21,7 @@ mod model;
 mod zoom;
 mod shell;
 mod treemap_view;
+mod visits;
 
 use gpui_kit::*;
 

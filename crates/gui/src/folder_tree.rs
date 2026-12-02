@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,6 +24,7 @@ use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
 use crate::shell;
+use crate::visits::{self, Visit, Visits};
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
@@ -34,16 +36,30 @@ pub enum FolderEvent {
 impl EventEmitter<FolderEvent> for FolderTree {}
 dock_panel!(FolderTree, "folders", "Ordner");
 
+/// Visited folders shown per section.
+const VISITS_SHOWN: usize = 4;
+
+/// The parts above "Dieser PC".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Section {
+    Favorites,
+    Frequent,
+    Recent,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
-    Header,
+    Heading(Section),
     Favorite(usize),
+    /// A frequently or recently visited folder.
+    Visit(NodeId),
     Node { node: NodeId, depth: u16 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
     Favorite(usize),
+    Visit(NodeId),
     Node(NodeId),
 }
 
@@ -52,6 +68,7 @@ pub struct FolderTree {
     favorites: Vec<Favorite>,
     /// Node of each favorite, once that part of the drive is scanned.
     resolved: Vec<Option<NodeId>>,
+    visits: Visits,
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
@@ -72,6 +89,7 @@ impl FolderTree {
             tree: None,
             resolved: vec![None; favorites.len()],
             favorites,
+            visits: Visits::load(),
             expanded: HashSet::new(),
             filter: None,
             rows: Vec::new(),
@@ -143,16 +161,67 @@ impl FolderTree {
         }
     }
 
+    // --- visited folders ------------------------------------------------------
+
+    /// The app opened `node`: count it for "Häufig" and "Zuletzt besucht".
+    pub fn record_visit(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        let path = {
+            let tree = tree.borrow();
+            if node == tree.root() {
+                return;
+            }
+            tree.path(node)
+        };
+        self.visits.record(&path, visits::now());
+        self.visits.save();
+        self.refresh(cx);
+    }
+
+    fn forget_visit(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        let path = tree.borrow().path(node);
+        self.visits.forget(&path);
+        self.visits.save();
+        if self.selected == Some(Selection::Visit(node)) {
+            self.selected = None;
+        }
+        self.refresh(cx);
+    }
+
     // --- rows -------------------------------------------------------------------
 
     /// Rebuild the visible rows from the (possibly grown) tree.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
-        self.rows.push(Row::Header);
+        self.rows.push(Row::Heading(Section::Favorites));
         if let Some(tree) = &self.tree {
             let tree = tree.borrow();
             self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
             self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
+
+            // Visited folders that are scanned (and still there); a folder
+            // listed as frequent is not repeated as recent.
+            let resolve = |visits: &[&Visit]| -> Vec<(NodeId, usize)> {
+                visits
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, v)| tree.find_path(&v.path).map(|n| (n, ix)))
+                    .filter(|&(n, _)| tree.node(n).is_dir() && !tree.node(n).removed)
+                    .take(VISITS_SHOWN)
+                    .collect()
+            };
+            let frequent = self.visits.frequent(VISITS_SHOWN * 3);
+            let frequent_nodes = resolve(&frequent);
+            let shown: Vec<&Visit> = frequent_nodes.iter().map(|&(_, ix)| frequent[ix]).collect();
+            let recent = self.visits.recent(VISITS_SHOWN * 3, &shown);
+            let recent_nodes = resolve(&recent);
+            for (section, nodes) in [(Section::Frequent, frequent_nodes), (Section::Recent, recent_nodes)] {
+                if !nodes.is_empty() {
+                    self.rows.push(Row::Heading(section));
+                    self.rows.extend(nodes.into_iter().map(|(n, _)| Row::Visit(n)));
+                }
+            }
 
             let mut stack = vec![(tree.root(), 0u16)];
             while let Some((node, depth)) = stack.pop() {
@@ -177,6 +246,7 @@ impl FolderTree {
     fn selected_row(&self) -> Option<usize> {
         match self.selected? {
             Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
+            Selection::Visit(node) => self.row_index(Row::Visit(node)),
             Selection::Node(node) => self.node_row(node),
         }
     }
@@ -190,7 +260,12 @@ impl FolderTree {
 
     fn activate_row(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
-            Row::Header => {}
+            Row::Heading(_) => {}
+            Row::Visit(node) => {
+                self.selected = Some(Selection::Visit(node));
+                cx.emit(FolderEvent::Selected(node));
+                cx.notify();
+            }
             Row::Favorite(ix) => {
                 self.selected = Some(Selection::Favorite(ix));
                 if let Some(Some(node)) = self.resolved.get(ix) {
@@ -280,7 +355,9 @@ impl FolderTree {
         range
             .filter_map(|ix| self.rows.get(ix).copied().map(|row| (ix, row)))
             .map(|(ix, row)| match row {
-                Row::Header => self.render_header(cx),
+                Row::Heading(Section::Favorites) => self.render_header(cx),
+                Row::Heading(section) => self.render_heading(ix, section, cx),
+                Row::Visit(node) => self.render_visit(&tree, ix, node, cx),
                 Row::Favorite(fav) => self.render_favorite(ix, fav, cx),
                 Row::Node { node, depth } => self.render_node(&tree, ix, node, depth, cx),
             })
@@ -319,6 +396,56 @@ impl FolderTree {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.pin_paths(paths.paths().iter().cloned(), cx);
             }))
+            .into_any_element()
+    }
+
+    /// "Häufig besucht" or "Zuletzt besucht".
+    fn render_heading(&self, ix: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
+        let (icon, label) = match section {
+            Section::Frequent => (IconName::TrendingUp, "Häufig besucht"),
+            _ => (IconName::Clock, "Zuletzt besucht"),
+        };
+        let muted = cx.theme().muted_foreground;
+        self.row_base(ix, false, cx)
+            .pl_2()
+            .text_xs()
+            .text_color(muted)
+            .child(Icon::new(icon).xsmall())
+            .child(label)
+            .into_any_element()
+    }
+
+    fn render_visit(&self, tree: &FsTree, ix: usize, node: NodeId, cx: &mut Context<Self>) -> AnyElement {
+        let image = self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node, false, cx));
+        let selected = self.selected == Some(Selection::Visit(node));
+        let path = tree.path(node).display().to_string();
+        let fg = cx.theme().foreground;
+        let primary = cx.theme().primary;
+        self.row_base(ix, selected, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .child(icons::icon_element(image, model::icon_for(tree, node, false), primary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(fg)
+                    .child(tree.display_name(node).to_string()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.activate_row(Row::Visit(node), cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Visit(node))),
+            )
             .into_any_element()
     }
 
@@ -473,6 +600,7 @@ impl FolderTree {
         let handler = self.on_command.clone()?;
         let node = match self.menu_target? {
             Row::Favorite(ix) => (*self.resolved.get(ix)?)?,
+            Row::Visit(node) => node,
             Row::Node { node, .. } if node != 0 => node,
             _ => return None,
         };
@@ -491,6 +619,11 @@ impl FolderTree {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
                 }))
             }
+            Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item).separator().item(
+                PopupMenuItem::new("Aus der Liste entfernen").on_click(move |_, _, cx| {
+                    this.update(cx, |tree, cx| tree.forget_visit(node, cx)).ok();
+                }),
+            ),
             Some(Row::Node { node, .. }) if node != 0 => {
                 let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
                 folder_menu(menu, node, handler, !is_drive, new_item)

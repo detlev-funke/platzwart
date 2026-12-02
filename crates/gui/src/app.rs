@@ -568,6 +568,7 @@ impl Platzwart {
             return;
         }
         let ix = self.navigation_target(window, cx);
+        self.folders.update(cx, |f, cx| f.record_visit(node, cx));
         if origin != Origin::History && node != self.current {
             self.back.push(self.current);
             self.forward.clear();
