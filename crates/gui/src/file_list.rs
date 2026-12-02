@@ -36,7 +36,7 @@ enum Col {
 
 /// In this order; "Date created" is hidden at first (see `HIDDEN_AT_FIRST`).
 const FOLDER_COLUMNS: &[Col] = &[Col::Name, Col::Modified, Col::Type, Col::Size, Col::Share, Col::Files, Col::Created];
-const FLAT_COLUMNS: &[Col] = &[Col::Name, Col::Folder, Col::Modified, Col::Type, Col::Size, Col::Created];
+const FLAT_COLUMNS: &[Col] = &[Col::Name, Col::Folder, Col::Modified, Col::Type, Col::Size, Col::Files, Col::Created];
 /// Columns that can be switched on, but are off until then.
 const HIDDEN_AT_FIRST: &[Col] = &[Col::Created];
 
@@ -74,6 +74,9 @@ pub struct FileList {
     mode: ListMode,
     /// While searching: only hits and folders containing hits.
     filter: Option<Rc<HashSet<NodeId>>>,
+    /// While searching: how many matching files lie below each folder (the
+    /// "Files" column counts those then).
+    match_counts: Option<Rc<HashMap<NodeId, u64>>>,
     /// All entries in display order (also those in collapsed groups).
     entries: Vec<NodeId>,
     rows: Vec<Row>,
@@ -117,6 +120,7 @@ impl FileList {
             tree: None,
             mode: ListMode::Folder(0),
             filter: None,
+            match_counts: None,
             entries: Vec::new(),
             rows: Vec::new(),
             sort: SortOrder { col: Col::Name, descending: false },
@@ -188,6 +192,19 @@ impl FileList {
         self.rebuild();
     }
 
+    /// Matching files per folder while searching (`None`: all files count).
+    pub fn set_match_counts(&mut self, counts: Option<Rc<HashMap<NodeId, u64>>>) {
+        self.match_counts = counts;
+    }
+
+    /// The files below folder `id` that count: while searching the matches.
+    fn files_of(&self, tree: &FsTree, id: NodeId) -> u64 {
+        match &self.match_counts {
+            Some(counts) => counts.get(&id).copied().unwrap_or(0),
+            None => tree.node(id).files,
+        }
+    }
+
     pub fn is_grouped(&self) -> bool {
         self.grouped
     }
@@ -255,7 +272,7 @@ impl FileList {
             let entries = std::mem::take(&mut self.entries);
             self.entries = entries.into_iter().filter(|&n| self.passes_value_filters(&tree, n)).collect();
         }
-        sort_rows(&tree, &mut self.entries, self.sort);
+        sort_rows(&tree, &mut self.entries, self.sort, self.match_counts.as_deref());
 
         if self.grouped {
             let today = chrono::Local::now().date_naive();
@@ -596,7 +613,7 @@ impl FileList {
                 DateGroup::of(n.created, today).label().to_string()
             }
             Col::Files if !n.is_dir() => tr!("File").to_string(),
-            Col::Files => count_bucket(n.files),
+            Col::Files => count_bucket(self.files_of(tree, node)),
         }
     }
 
@@ -681,7 +698,7 @@ impl FileList {
             Col::Type => model::type_name(tree, node),
             Col::Modified => model::format_date(model::recency(tree, node)),
             Col::Created => model::format_date(n.created),
-            Col::Files if n.is_dir() => format::count(n.files),
+            Col::Files if n.is_dir() => format::count(self.files_of(tree, node)),
             Col::Files => String::new(),
         }
     }
@@ -789,7 +806,8 @@ fn move_column_in(order: &mut Vec<Col>, shown: &[Col], col_ix: usize, to_ix: usi
     order.insert(if to_ix > col_ix { at + 1 } else { at }, moved);
 }
 
-fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
+fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, match_counts: Option<&HashMap<NodeId, u64>>) {
+    let files = |id: NodeId| match_counts.map_or(tree.node(id).files, |c| c.get(&id).copied().unwrap_or(0));
     // Folders first, like Explorer, for every column.
     let files_last = |id: &NodeId| !tree.node(*id).is_dir();
     match sort.col {
@@ -799,7 +817,7 @@ fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
         Col::Type => rows.sort_by_cached_key(|id| (files_last(id), model::type_name(tree, *id))),
         Col::Modified => rows.sort_by_key(|id| (files_last(id), model::recency(tree, *id))),
         Col::Created => rows.sort_by_key(|id| (files_last(id), tree.node(*id).created)),
-        Col::Files => rows.sort_by_key(|id| (files_last(id), tree.node(*id).files)),
+        Col::Files => rows.sort_by_key(|id| (files_last(id), files(*id))),
     }
     if sort.descending {
         // Keep folders first when reversing.

@@ -1469,10 +1469,22 @@ impl Platzwart {
     fn apply_search_filter(&mut self, cx: &mut Context<Self>) {
         let (Some(tree), Some(active)) = (self.tree.clone(), &self.search) else { return };
         let visible = Rc::new(search::with_ancestors(&tree.borrow(), &active.hits));
+        // How many matching files each folder holds, for the "Files" column.
+        let counts = {
+            let tree = tree.borrow();
+            let mut counts: std::collections::HashMap<NodeId, u64> = std::collections::HashMap::new();
+            for &hit in active.hits.iter().filter(|&&h| tree.node(h).kind == platzwart_core::NodeKind::File) {
+                for ancestor in tree.ancestors_and_self(hit).skip(1) {
+                    *counts.entry(ancestor).or_default() += 1;
+                }
+            }
+            Rc::new(counts)
+        };
         self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), cx));
         for view in &self.views {
-            let visible = visible.clone();
+            let (visible, counts) = (visible.clone(), counts.clone());
             view.table.update(cx, |t, cx| {
+                t.delegate_mut().set_match_counts(Some(counts));
                 t.delegate_mut().set_filter(Some(visible));
                 cx.notify();
             });
@@ -1494,6 +1506,7 @@ impl Platzwart {
             view.table.update(cx, |t, cx| {
                 let list = t.delegate_mut();
                 list.set_filter(None);
+                list.set_match_counts(None);
                 // Other lists that showed matches flat go back to the folder.
                 if !is_active && matches!(list.mode(), ListMode::Flat(_)) {
                     list.set_mode(ListMode::Folder(current));
