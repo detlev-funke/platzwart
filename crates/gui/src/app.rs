@@ -87,15 +87,6 @@ impl PanelKind {
             PanelKind::Details => tr!("Details"),
         }
     }
-
-    /// The element id of its checkbox in the settings.
-    fn id(self) -> &'static str {
-        match self {
-            PanelKind::Folders => "panel-folders",
-            PanelKind::Treemap => "panel-treemap",
-            PanelKind::Details => "panel-details",
-        }
-    }
 }
 
 /// Where a navigation came from, so that view is not updated again.
@@ -1844,17 +1835,6 @@ impl Platzwart {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         let card = self.settings_open.then(|| {
             let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
-            let panels: Vec<_> = PanelKind::ALL
-                .into_iter()
-                .map(|kind| {
-                    Checkbox::new(kind.id())
-                        .label(kind.label())
-                        .checked(self.panel_open(kind, cx))
-                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                            this.set_panel_open(kind, *checked, window, cx)
-                        }))
-                })
-                .collect();
             let percent = (zoom::factor(cx) * 100.0).round();
             deferred(
                 v_flex()
@@ -1887,16 +1867,6 @@ impl Platzwart {
                             cx.notify();
                         }
                     }))
-                    .child(heading(tr!("Panels")))
-                    .children(panels)
-                    .child(
-                        Button::new("add-files-panel")
-                            .small()
-                            .icon(Icon::new(IconName::Plus))
-                            .label(tr!("Another Files panel"))
-                            .on_click(cx.listener(|this, _, window, cx| this.add_file_view(window, cx))),
-                    )
-                    .child(div().h(px(4.)))
                     .child(heading(tr!("Appearance")))
                     .child(h_flex().gap_1().children(appearance::Design::ALL.into_iter().enumerate().map(|(ix, design)| {
                         Button::new(("design", ix))
