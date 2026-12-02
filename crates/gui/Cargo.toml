@@ -14,6 +14,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 trash = "5"
 platzwart-archive.workspace = true
 platzwart-shell.workspace = true
+platzwart-remote = { path = "../remote" }
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 # The native window handle, for dialogs opened by Explorer menu entries.
@@ -36,5 +37,6 @@ embed-resource = "3"
 
 [dev-dependencies]
 regex = "1"
+platzwart-remote = { path = "../remote", features = ["test-server"] }
 # Headless windows for UI tests (no window ever appears on screen).
 gpui-kit = { workspace = true, features = ["test-support"] }

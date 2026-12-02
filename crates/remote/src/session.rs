@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::profile::{Profile, Protocol};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-server"))]
 pub(crate) fn runtime_for_tests() -> &'static tokio::runtime::Runtime {
     runtime()
 }

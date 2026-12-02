@@ -1,5 +1,5 @@
-//! Explorer-style folder tree: Quick access on top, then "This PC" with the
-//! drives and their folders, each with its size so far.
+//! Explorer-style folder tree: Quick access on top, the remote hosts (SSH),
+//! then "This PC" with the drives and their folders, each with its size so far.
 //!
 //! Mouse: click selects, ▸ or double-click expands, right-click opens the
 //! context menu, folders can be dragged onto other folders (copy/move) or
@@ -36,6 +36,10 @@ pub enum FolderEvent {
     /// A frequent or recent folder was clicked: open it, but it does not
     /// count as a visit (the lists keep their order).
     Shortcut(NodeId),
+    /// A remote host was clicked: connect (by profile name).
+    Host(String),
+    /// Set up the remote hosts (showing this one).
+    ManageHosts(Option<String>),
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
@@ -50,17 +54,20 @@ pub enum Section {
     Favorites,
     Frequent,
     Recent,
+    /// The remote hosts (SSH profiles).
+    Remote,
 }
 
 impl Section {
-    /// The visited-folder sections, which can be folded and hidden.
-    pub const VISITS: [Section; 2] = [Section::Frequent, Section::Recent];
+    /// The sections that can be folded and hidden.
+    pub const VISITS: [Section; 3] = [Section::Frequent, Section::Recent, Section::Remote];
 
     pub fn label(self) -> &'static str {
         match self {
             Section::Favorites => tr!("Quick access"),
             Section::Frequent => tr!("Frequent folders"),
             Section::Recent => tr!("Recent folders"),
+            Section::Remote => tr!("Remote hosts"),
         }
     }
 
@@ -69,6 +76,7 @@ impl Section {
             Section::Favorites => "schnellzugriff",
             Section::Frequent => "haeufig",
             Section::Recent => "zuletzt",
+            Section::Remote => "fern",
         }
     }
 }
@@ -117,6 +125,10 @@ enum Row {
     /// A frequently or recently visited folder.
     Visit(NodeId),
     Node { node: NodeId, depth: u16 },
+    /// A remote host (index into the hosts).
+    Host(usize),
+    /// "Add a host …", while there is none.
+    AddHost,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +136,7 @@ enum Selection {
     Favorite(usize),
     Visit(NodeId),
     Node(NodeId),
+    Host(usize),
 }
 
 pub struct FolderTree {
@@ -133,6 +146,8 @@ pub struct FolderTree {
     resolved: Vec<Option<NodeId>>,
     visits: Visits,
     sections: Sections,
+    /// The remote hosts as listed.
+    hosts: Vec<platzwart_remote::Profile>,
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
@@ -155,6 +170,7 @@ impl FolderTree {
             favorites,
             visits: Visits::load(),
             sections: Sections::load(),
+            hosts: Vec::new(),
             expanded: HashSet::new(),
             filter: None,
             rows: Vec::new(),
@@ -291,6 +307,19 @@ impl FolderTree {
                 }
             }
 
+            // The remote hosts, like a computer of their own.
+            self.hosts = crate::hosts::all();
+            if !self.sections.hidden.contains(&Section::Remote) {
+                self.rows.push(Row::Heading(Section::Remote));
+                if !self.sections.folded.contains(&Section::Remote) {
+                    if self.hosts.is_empty() {
+                        self.rows.push(Row::AddHost);
+                    } else {
+                        self.rows.extend((0..self.hosts.len()).map(Row::Host));
+                    }
+                }
+            }
+
             let mut stack = vec![(tree.root(), 0u16)];
             while let Some((node, depth)) = stack.pop() {
                 self.rows.push(Row::Node { node, depth });
@@ -316,6 +345,7 @@ impl FolderTree {
             Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
             Selection::Visit(node) => self.row_index(Row::Visit(node)),
             Selection::Node(node) => self.node_row(node),
+            Selection::Host(ix) => self.row_index(Row::Host(ix)),
         }
     }
 
@@ -329,6 +359,14 @@ impl FolderTree {
     fn activate_row(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(_) => {}
+            Row::Host(ix) => {
+                self.selected = Some(Selection::Host(ix));
+                if let Some(host) = self.hosts.get(ix) {
+                    cx.emit(FolderEvent::Host(host.name.clone()));
+                }
+                cx.notify();
+            }
+            Row::AddHost => cx.emit(FolderEvent::ManageHosts(None)),
             Row::Visit(node) => {
                 self.selected = Some(Selection::Visit(node));
                 cx.emit(FolderEvent::Shortcut(node));
@@ -428,6 +466,8 @@ impl FolderTree {
                 Row::Visit(node) => self.render_visit(&tree, ix, node, cx),
                 Row::Favorite(fav) => self.render_favorite(ix, fav, cx),
                 Row::Node { node, depth } => self.render_node(&tree, ix, node, depth, cx),
+                Row::Host(host) => self.render_host(ix, host, cx),
+                Row::AddHost => self.render_add_host(ix, cx),
             })
             .collect()
     }
@@ -477,6 +517,7 @@ impl FolderTree {
     fn render_heading(&self, ix: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
         let icon = match section {
             Section::Frequent => IconName::TrendingUp,
+            Section::Remote => IconName::Server,
             _ => IconName::Clock,
         };
         let folded = self.sections.folded.contains(&section);
@@ -497,6 +538,41 @@ impl FolderTree {
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Heading(section))),
             )
+            .into_any_element()
+    }
+
+    fn render_host(&self, ix: usize, host: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(profile) = self.hosts.get(host) else { return div().into_any_element() };
+        let selected = self.selected == Some(Selection::Host(host));
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        self.row_base(ix, selected, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .child(Icon::new(IconName::Server).small().text_color(muted))
+            .child(div().flex_shrink_0().text_color(fg).child(profile.name.clone()))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(muted).child(profile.address()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.activate_row(Row::Host(host), cx);
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Host(host))))
+            .into_any_element()
+    }
+
+    fn render_add_host(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        self.row_base(ix, false, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .text_xs()
+            .text_color(muted)
+            .cursor_pointer()
+            .child(Icon::new(IconName::Plus).xsmall())
+            .child(tr!("Add a host (SFTP, SCP) …"))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_row(Row::AddHost, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::AddHost)))
             .into_any_element()
     }
 
@@ -734,9 +810,30 @@ impl FolderTree {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
                 }))
             }
+            Some(Row::Host(ix)) => {
+                let Some(name) = self.hosts.get(ix).map(|h| h.name.clone()) else { return menu };
+                let (connect, edit, name2) = (this.clone(), this.clone(), name.clone());
+                menu.item(PopupMenuItem::new(tr!("Connect")).icon(Icon::new(IconName::Server)).on_click(move |_, _, cx| {
+                    connect.update(cx, |_, cx| cx.emit(FolderEvent::Host(name.clone()))).ok();
+                }))
+                .item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
+                    edit.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(Some(name2.clone())))).ok();
+                }))
+            }
+            Some(Row::AddHost) => menu.item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
+                this.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
+            })),
             Some(Row::Heading(section)) if section != Section::Favorites => {
                 let folded = self.sections.folded.contains(&section);
-                let (fold, hide) = (this.clone(), this.clone());
+                let (fold, hide, manage) = (this.clone(), this.clone(), this.clone());
+                let menu = if section == Section::Remote {
+                    menu.item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
+                        manage.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
+                    }))
+                    .separator()
+                } else {
+                    menu
+                };
                 menu.item(PopupMenuItem::new(if folded { tr!("Expand") } else { tr!("Collapse") }).on_click(move |_, _, cx| {
                     fold.update(cx, |tree, cx| tree.toggle_section(section, cx)).ok();
                 }))

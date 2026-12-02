@@ -6186,6 +6186,7 @@ dependencies = [
  "image",
  "platzwart-archive",
  "platzwart-core",
+ "platzwart-remote",
  "platzwart-shell",
  "raw-window-handle",
  "regex",

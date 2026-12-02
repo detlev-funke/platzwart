@@ -274,3 +274,9 @@ impl russh_sftp::server::Handler for Sftp {
 pub fn known_hosts(dir: &Path) -> PathBuf {
     dir.join("known_hosts")
 }
+
+/// The `known_hosts` line that makes the server known at `port`.
+pub fn known_hosts_line(port: u16) -> String {
+    let key: PrivateKey = decode_secret_key(HOST_KEY, None).unwrap();
+    format!("[127.0.0.1]:{port} {}\n", key.public_key().to_openssh().unwrap())
+}

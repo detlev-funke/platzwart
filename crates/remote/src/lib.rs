@@ -5,8 +5,8 @@
 
 pub mod profile;
 mod session;
-#[cfg(test)]
-mod test_server;
+#[cfg(any(test, feature = "test-server"))]
+pub mod test_server;
 
 pub use profile::{Profile, Protocol};
 pub use session::{Credentials, Entry, Error, Session, join, known_hosts_file, parent};

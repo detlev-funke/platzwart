@@ -35,6 +35,7 @@ use crate::console_panel::{self, ConsolePanel};
 use crate::i18n;
 use crate::tiles;
 use crate::preview_panel::PreviewPanel;
+use crate::remote_panel::RemotePanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
@@ -178,6 +179,8 @@ pub struct Platzwart {
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
+    /// The remote host panels open.
+    remote_panels: Vec<Entity<RemotePanel>>,
     /// Locked folders already asked about (this run).
     access_asked: std::collections::HashSet<PathBuf>,
     /// A folder to open on the next frame (where a window is at hand).
@@ -348,9 +351,11 @@ impl Platzwart {
                 DetailsEvent::ShowFiles { title, nodes } => this.show_files(title, nodes.clone(), window, cx),
             }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
-                match *event {
-                    FolderEvent::Selected(node) => this.open_folder(node, Origin::FolderTree, window, cx),
-                    FolderEvent::Shortcut(node) => this.open_folder(node, Origin::Shortcut, window, cx),
+                match event {
+                    FolderEvent::Selected(node) => this.open_folder(*node, Origin::FolderTree, window, cx),
+                    FolderEvent::Shortcut(node) => this.open_folder(*node, Origin::Shortcut, window, cx),
+                    FolderEvent::Host(name) => this.open_remote(name, window, cx),
+                    FolderEvent::ManageHosts(select) => this.manage_hosts(select.as_deref(), window, cx),
                 }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -465,6 +470,7 @@ impl Platzwart {
             exclusions: initial_exclusions,
             pending_select: None,
             start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
+            remote_panels: Vec::new(),
             access_asked: std::collections::HashSet::new(),
             open_soon: None,
             settings_open: false,
@@ -869,6 +875,75 @@ impl Platzwart {
         let tree = self.tree.as_ref()?.borrow();
         let parent = tree.node(node).parent;
         (parent != NO_NODE).then_some(parent)
+    }
+
+    /// Connects to the remote host `name` in a panel of its own next to the
+    /// Files panels (or brings up the one open).
+    fn open_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.remote_panels.iter().find(|r| r.read(cx).profile.name == name).cloned() {
+            let id = PanelId::from(open.entity_id());
+            self.dock.update(cx, |area, cx| area.select_panel(id, window, cx));
+            return;
+        }
+        let Some(profile) = crate::hosts::find(name) else { return };
+        let panel = cx.new(|cx| RemotePanel::new(profile, window, cx));
+        let app = cx.entity().downgrade();
+        let (folder_app, change_app) = (app.clone(), app.clone());
+        panel.update(cx, |p, _| {
+            p.set_local(
+                Rc::new(move |cx| folder_app.upgrade().and_then(|a| a.read(cx).current_folder_path())),
+                Rc::new(move |folder, cx| {
+                    change_app
+                        .update(cx, |this, cx| {
+                            let node = this.tree.as_ref().and_then(|t| t.borrow().find_path(&folder));
+                            if let Some(node) = node {
+                                this.rescan(&[node], cx);
+                            }
+                        })
+                        .ok();
+                }),
+            );
+        });
+        panel.update(cx, |p, cx| p.start(window, cx));
+        let panel_id = panel.entity_id();
+        panels::register(
+            panel_id,
+            PanelFrame {
+                title: tr!("Remote host"),
+                on_close: Rc::new(move |window, cx| {
+                    app.update(cx, |this, cx| {
+                        if let Some(panel) = this.remote_panel(panel_id, cx) {
+                            this.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+                        }
+                        panels::unregister(panel_id);
+                        this.tidy_docks(window, cx);
+                    })
+                    .ok();
+                }),
+            },
+        );
+        self.remote_panels.push(panel.clone());
+        self.dock.update(cx, |area, cx| area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx));
+        cx.notify();
+    }
+
+    fn remote_panel(&mut self, id: EntityId, cx: &App) -> Option<Entity<RemotePanel>> {
+        let ix = self.remote_panels.iter().position(|p| p.entity_id() == id)?;
+        let _ = cx;
+        Some(self.remote_panels.remove(ix))
+    }
+
+    /// The dialog for the remote hosts; the tree lists them anew after "Save".
+    fn manage_hosts(&mut self, select: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let folders = self.folders.clone();
+        crate::host_dialog::open(
+            select,
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                folders.update(cx, |f, cx| f.refresh(cx));
+            }),
+        );
     }
 
     /// The folder shown, as a path (`None` on "This PC").

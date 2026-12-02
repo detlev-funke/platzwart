@@ -1,0 +1,840 @@
+//! A remote host in a panel next to the Files panels: its folders over SFTP
+//! (or SCP), downloads into the local folder shown, uploads by dropping
+//! files on it, renaming, deleting, new folders, folder sizes (`du`), and a
+//! search that runs `find` on the host itself – nothing is copied for it.
+//!
+//! Connecting asks what it needs: whether to trust an unknown host (its
+//! key's fingerprint), a password, a key's passphrase.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use platzwart_core::format;
+use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_hosts_file, parent};
+
+use crate::model::DragEntries;
+
+/// The local folder downloads go to (the one the app shows).
+pub type FolderSource = Rc<dyn Fn(&App) -> Option<PathBuf>>;
+/// Told about a local folder that got files (to read it again).
+pub type OnLocalChange = Rc<dyn Fn(PathBuf, &mut App)>;
+
+const SEARCH_LIMIT: usize = 5000;
+
+enum State {
+    Connecting,
+    Failed(String),
+    Ready,
+}
+
+pub struct RemotePanel {
+    pub profile: Profile,
+    focus: FocusHandle,
+    state: State,
+    session: Option<Arc<Session>>,
+    path: String,
+    entries: Vec<Entry>,
+    /// Search hits shown instead of the folder.
+    hits: Option<Vec<Entry>>,
+    selected: HashSet<String>,
+    anchor: Option<usize>,
+    address: Entity<InputState>,
+    search: Entity<InputState>,
+    status: Option<String>,
+    /// A transfer or command running, with its progress text.
+    busy: Option<String>,
+    progress: Arc<AtomicU64>,
+    local_folder: Option<FolderSource>,
+    on_local_change: Option<OnLocalChange>,
+    menu_entry: Rc<std::cell::Cell<Option<usize>>>,
+    /// Where host keys are checked and recorded (`~/.ssh/known_hosts`).
+    known_hosts: PathBuf,
+    scroll: UniformListScrollHandle,
+    _task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl RemotePanel {
+    pub fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Folder on the host")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search on the host (* and ? allowed)")));
+        let subscriptions = vec![
+            cx.subscribe_in(&address, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let path = input.read(cx).value().trim().to_string();
+                    if !path.is_empty() {
+                        this.open_dir(path, cx);
+                    }
+                }
+            }),
+            cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let text = input.read(cx).value().trim().to_string();
+                    if text.is_empty() {
+                        this.hits = None;
+                        cx.notify();
+                    } else {
+                        this.run_search(text, cx);
+                    }
+                }
+            }),
+        ];
+        Self {
+            profile,
+            focus: cx.focus_handle(),
+            state: State::Connecting,
+            session: None,
+            path: String::new(),
+            entries: Vec::new(),
+            hits: None,
+            selected: HashSet::new(),
+            anchor: None,
+            address,
+            search,
+            status: None,
+            busy: None,
+            progress: Arc::new(AtomicU64::new(0)),
+            local_folder: None,
+            on_local_change: None,
+            menu_entry: Rc::new(std::cell::Cell::new(None)),
+            known_hosts: known_hosts_file(),
+            scroll: UniformListScrollHandle::new(),
+            _task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Connects (once the panel is set up).
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect(Credentials::default(), window, cx);
+    }
+
+    pub fn set_local(&mut self, folder: FolderSource, changed: OnLocalChange) {
+        self.local_folder = Some(folder);
+        self.on_local_change = Some(changed);
+    }
+
+    // --- connecting ------------------------------------------------------------
+
+    fn connect(&mut self, credentials: Credentials, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Connecting;
+        let profile = self.profile.clone();
+        // Tests never ask the user's SSH agent.
+        let credentials = Credentials { skip_agent: credentials.skip_agent || cfg!(test), ..credentials };
+        let tried = credentials.clone();
+        let known = self.known_hosts.clone();
+        let work = cx.background_executor().spawn(async move { Session::connect(&profile, &credentials, &known) });
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(session) => {
+                        this.session = Some(Arc::new(session));
+                        this.state = State::Ready;
+                        this.open_start(cx);
+                    }
+                    Err(Error::UnknownHost(fingerprint)) => this.ask_trust(fingerprint, tried, window, cx),
+                    Err(Error::AuthFailed) => this.ask_secret(None, tried, window, cx),
+                    Err(Error::NeedsPassphrase(file)) => this.ask_secret(Some(file), tried, window, cx),
+                    Err(err) => this.state = State::Failed(err.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn ask_trust(&mut self, fingerprint: String, credentials: Credentials, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Failed(tr!("The host's key was not confirmed.").into());
+        let weak = cx.entity().downgrade();
+        let address = self.profile.address();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (weak, credentials) = (weak.clone(), credentials.clone());
+            dialog
+                .title(tr!("Unknown host"))
+                .w(px(520.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(tr!("{address} is not known yet. Its key's fingerprint:", address = address))
+                        .child(div().font_family("Consolas").text_xs().child(fingerprint.clone()))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!(
+                            "If it matches the host's (ask its administrator), it is remembered in ~/.ssh/known_hosts – also for ssh."
+                        ))),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("trust-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("trust-ok").primary().label(tr!("Trust and connect")).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let credentials = Credentials { trust_new_host: true, ..credentials.clone() };
+                            weak.update(cx, |this, cx| this.connect_later(credentials, cx)).ok();
+                        })),
+                )
+        });
+    }
+
+    /// Password (`key: None`) or the passphrase of `key`.
+    fn ask_secret(&mut self, key: Option<PathBuf>, credentials: Credentials, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Failed(if credentials.password.is_some() { tr!("Wrong password.") } else { tr!("Not logged in.") }.into());
+        let weak = cx.entity().downgrade();
+        let (title, note) = match &key {
+            Some(file) => (tr!("Passphrase of {key}", key = file.display()), tr!("The key file is protected with a passphrase.").to_string()),
+            None => (
+                tr!("Password for {address}", address = self.profile.address()),
+                tr!("Neither an SSH agent nor a key file let you in. The password is not stored.").to_string(),
+            ),
+        };
+        crate::crypto::ask_password(
+            title,
+            note,
+            window,
+            cx,
+            Rc::new(move |secret, _, cx| {
+                let credentials = match &key {
+                    Some(_) => Credentials { passphrase: Some(secret), ..credentials.clone() },
+                    None => Credentials { password: Some(secret), ..credentials.clone() },
+                };
+                weak.update(cx, |this, cx| this.connect_later(credentials, cx)).ok();
+            }),
+        );
+    }
+
+    /// Connects again from outside a window callback.
+    fn connect_later(&mut self, credentials: Credentials, cx: &mut Context<Self>) {
+        self.state = State::Connecting;
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, cx| {
+                    weak.update(cx, |this, cx| this.connect(credentials, window, cx)).ok();
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    // --- browsing --------------------------------------------------------------
+
+    fn open_start(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        self.run(tr!("Opening …"), cx, move || session.start_dir(), |this, start, cx| this.open_dir(start, cx));
+    }
+
+    fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        let dir = path.clone();
+        self.run(tr!("Reading …"), cx, move || session.list(&dir), move |this, mut entries, cx| {
+            entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+            this.path = path.clone();
+            this.entries = entries;
+            this.hits = None;
+            this.selected.clear();
+            this.anchor = None;
+            this.status = Some(trn!(this.entries.len(), "{n} item", "{n} items"));
+            this.set_address(cx);
+            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        });
+    }
+
+    fn set_address(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let address = self.address.clone();
+        cx.defer(move |cx| {
+            if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, cx| address.update(cx, |i, cx| i.set_value(path, window, cx)));
+            }
+        });
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.path.is_empty() {
+            self.open_dir(self.path.clone(), cx);
+        }
+    }
+
+    fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        let dir = self.path.clone();
+        self.run(tr!("Searching on the host …"), cx, move || session.search(&dir, &text, SEARCH_LIMIT), |this, hits, cx| {
+            this.status = Some(trn!(hits.len(), "{n} found on the host", "{n} found on the host"));
+            this.selected.clear();
+            this.hits = Some(hits);
+            cx.notify();
+        });
+    }
+
+    /// Runs `work` (blocking, with the session) in the background, then `done`.
+    fn run<T: Send + 'static>(
+        &mut self,
+        doing: &str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.busy = Some(doing.to_string());
+        let job = cx.background_executor().spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(value) => done(this, value, cx),
+                    Err(err) => this.status = Some(err.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What the list shows: search hits or the folder.
+    fn shown(&self) -> &[Entry] {
+        self.hits.as_deref().unwrap_or(&self.entries)
+    }
+
+    fn selection(&self) -> Vec<Entry> {
+        self.shown().iter().filter(|e| self.selected.contains(&e.path)).cloned().collect()
+    }
+
+    fn click(&mut self, ix: usize, modifiers: Modifiers, count: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.shown().get(ix).cloned() else { return };
+        if count >= 2 {
+            if entry.is_dir {
+                self.open_dir(entry.path, cx);
+            } else {
+                self.open_file(entry, cx);
+            }
+            return;
+        }
+        if modifiers.shift && let Some(anchor) = self.anchor {
+            let (a, b) = (anchor.min(ix), anchor.max(ix));
+            let paths: Vec<String> = self.shown()[a..=b].iter().map(|e| e.path.clone()).collect();
+            if !modifiers.control {
+                self.selected.clear();
+            }
+            self.selected.extend(paths);
+        } else if modifiers.control {
+            if !self.selected.remove(&entry.path) {
+                self.selected.insert(entry.path);
+            }
+            self.anchor = Some(ix);
+        } else {
+            self.selected.clear();
+            self.selected.insert(entry.path);
+            self.anchor = Some(ix);
+        }
+        cx.notify();
+    }
+
+    // --- transfers and changes -------------------------------------------------
+
+    fn local_target(&self, cx: &App) -> Option<PathBuf> {
+        self.local_folder.as_ref().and_then(|f| f(cx))
+    }
+
+    /// Downloads the selection into the local folder shown.
+    fn download(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.local_target(cx) else {
+            self.status = Some(tr!("Open a local folder first – downloads go there.").into());
+            return cx.notify();
+        };
+        let (Some(session), entries) = (self.session.clone(), self.selection()) else { return };
+        if entries.is_empty() {
+            return;
+        }
+        let progress = self.progress.clone();
+        progress.store(0, Ordering::Relaxed);
+        let folder = target.clone();
+        self.run(tr!("Downloading …"), cx, move || download_all(&session, &entries, &folder, &progress), move |this, bytes, cx| {
+            this.status = Some(tr!("Downloaded: {size} to {folder}", size = format::bytes(bytes), folder = target.display()));
+            if let Some(changed) = this.on_local_change.clone() {
+                changed(target.clone(), cx);
+            }
+        });
+        self.watch_progress(cx);
+    }
+
+    /// Uploads local files and folders into the folder shown.
+    pub fn upload(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        if self.path.is_empty() || paths.is_empty() {
+            return;
+        }
+        let progress = self.progress.clone();
+        progress.store(0, Ordering::Relaxed);
+        let dir = self.path.clone();
+        self.run(tr!("Uploading …"), cx, move || upload_all(&session, &paths, &dir, &progress), |this, bytes, cx| {
+            this.status = Some(tr!("Uploaded: {size}", size = format::bytes(bytes)));
+            this.refresh(cx);
+        });
+        self.watch_progress(cx);
+    }
+
+    /// Shows the bytes transferred while a transfer runs.
+    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let going = this
+                    .update(cx, |this, cx| {
+                        let Some(busy) = this.busy.as_mut() else { return false };
+                        let base = busy.split(" · ").next().unwrap_or_default().to_string();
+                        *busy = format!("{base} · {}", format::bytes(this.progress.load(Ordering::Relaxed)));
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Downloads a file to a temporary folder and opens it there.
+    fn open_file(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        let dir = std::env::temp_dir().join("platzwart-remote").join(sanitize(&self.profile.name));
+        let local = dir.join(&entry.name);
+        self.run(tr!("Downloading …"), cx, move || {
+            std::fs::create_dir_all(&dir).map_err(|e| Error::Other(e.to_string()))?;
+            let _ = std::fs::remove_file(&local);
+            session.download(&entry.path, &local, &|_| {})?;
+            Ok(local)
+        }, |_, local, cx| cx.open_with_system(&local));
+    }
+
+    fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        ask_name(tr!("New folder").into(), String::new(), window, cx, Rc::new(move |name, cx| {
+            weak.update(cx, |this, cx| {
+                let Some(session) = this.session.clone() else { return };
+                let path = join(&this.path, &name);
+                this.run(tr!("Creating …"), cx, move || session.make_dir(&path), |this, (), cx| this.refresh(cx));
+            })
+            .ok();
+        }));
+    }
+
+    fn rename(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        ask_name(tr!("Rename").into(), entry.name.clone(), window, cx, Rc::new(move |name, cx| {
+            let entry = entry.clone();
+            weak.update(cx, |this, cx| {
+                let Some(session) = this.session.clone() else { return };
+                let target = join(&parent(&entry.path), &name);
+                this.run(tr!("Renaming …"), cx, move || session.rename(&entry.path, &target), |this, (), cx| this.refresh(cx));
+            })
+            .ok();
+        }));
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.selection();
+        if entries.is_empty() {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let what = match entries.as_slice() {
+            [one] => tr!("Delete “{name}” on the host? This cannot be undone.", name = one.name),
+            many => trn!(many.len(), "Delete {n} item on the host? This cannot be undone.", "Delete {n} items on the host? This cannot be undone."),
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (weak, entries) = (weak.clone(), entries.clone());
+            dialog
+                .title(tr!("Delete"))
+                .w(px(420.))
+                .child(div().text_sm().child(what.clone()))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("remote-delete-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("remote-delete-ok").danger().label(tr!("Delete")).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let entries = entries.clone();
+                            weak.update(cx, |this, cx| {
+                                let Some(session) = this.session.clone() else { return };
+                                this.run(
+                                    tr!("Deleting …"),
+                                    cx,
+                                    move || entries.iter().try_for_each(|e| session.remove(&e.path, e.is_dir)),
+                                    |this, (), cx| this.refresh(cx),
+                                );
+                            })
+                            .ok();
+                        })),
+                )
+        });
+    }
+
+    fn size_of(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
+        let path = entry.path.clone();
+        self.run(tr!("Measuring on the host …"), cx, move || session.size_of(&path), move |this, bytes, _| {
+            this.status = Some(format!("{}: {}", entry.name, format::bytes(bytes)));
+        });
+    }
+
+    // --- drawing ---------------------------------------------------------------
+
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let searching = self.hits.is_some();
+        range
+            .filter_map(|ix| self.shown().get(ix).cloned().map(|e| (ix, e)))
+            .map(|(ix, entry)| {
+                let selected = self.selected.contains(&entry.path);
+                let modified = chrono::DateTime::from_timestamp(entry.modified, 0)
+                    .map(|t| t.with_timezone(&chrono::Local).format(crate::i18n::date_format()).to_string())
+                    .unwrap_or_default();
+                let name = if searching { entry.path.clone() } else { entry.name.clone() };
+                let menu_entry = self.menu_entry.clone();
+                h_flex()
+                    .id(("remote-row", ix))
+                    .w_full()
+                    .h(crate::zoom::scaled(26., cx))
+                    .px_2()
+                    .gap_2()
+                    .text_sm()
+                    .when(selected, |this| this.bg(theme.list_active))
+                    .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
+                    .child(Icon::new(if entry.is_dir { IconName::Folder } else { IconName::File }).small().text_color(if entry.is_dir { theme.primary } else { theme.muted_foreground }))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                    .child(div().w(px(90.)).text_right().text_color(theme.muted_foreground).child(if entry.is_dir { String::new() } else { format::bytes(entry.size) }))
+                    .child(div().w(px(130.)).text_right().text_color(theme.muted_foreground).child(modified))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.click(ix, event.modifiers, event.click_count, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        menu_entry.set(Some(ix));
+                        let path = this.shown().get(ix).map(|e| e.path.clone()).unwrap_or_default();
+                        if !this.selected.contains(&path) {
+                            this.selected.clear();
+                            this.selected.insert(path);
+                            this.anchor = Some(ix);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = matches!(self.state, State::Ready) && self.busy.is_none();
+        let has_selection = !self.selected.is_empty();
+        let button = |id: &'static str, icon: IconName, tip: &'static str, enabled: bool| {
+            Button::new(id).ghost().small().icon(Icon::new(icon)).tooltip(tip).disabled(!enabled)
+        };
+        h_flex()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .child(button("remote-up", IconName::ArrowUp, tr!("Up"), ready && self.path != "/").on_click(cx.listener(|this, _, _, cx| {
+                let up = parent(&this.path);
+                this.open_dir(up, cx);
+            })))
+            .child(button("remote-refresh", IconName::RefreshCw, tr!("Read again"), ready).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
+            .child(div().flex_1().min_w(px(120.)).child(Input::new(&self.address).small()))
+            .child(div().w(px(220.)).child(Input::new(&self.search).small().cleanable(true)))
+            .child(
+                button("remote-download", IconName::ArrowDown, tr!("Download into the local folder shown"), ready && has_selection)
+                    .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
+            )
+            .child(
+                button("remote-new", IconName::Plus, tr!("New folder"), ready && self.hits.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+            )
+            .child(
+                button("remote-delete", IconName::Trash, tr!("Delete on the host"), ready && has_selection)
+                    .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+            )
+    }
+}
+
+impl Focusable for RemotePanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for RemotePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let body: AnyElement = match &self.state {
+            State::Connecting => div().p_4().text_sm().text_color(theme.muted_foreground).child(tr!("Connecting to {address} …", address = self.profile.address())).into_any_element(),
+            State::Failed(error) => v_flex()
+                .p_4()
+                .gap_2()
+                .text_sm()
+                .child(div().text_color(theme.danger).child(error.clone()))
+                .child(h_flex().child(Button::new("remote-retry").small().label(tr!("Connect again")).on_click(cx.listener(|this, _, window, cx| this.connect(Credentials::default(), window, cx)))))
+                .into_any_element(),
+            State::Ready => {
+                let count = self.shown().len();
+                let weak = cx.entity().downgrade();
+                let menu_entry = self.menu_entry.clone();
+                div()
+                    .id("remote-list")
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down({
+                        let menu_entry = menu_entry.clone();
+                        move |_, _, _| menu_entry.set(None)
+                    })
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.upload(paths.paths().to_vec(), cx)))
+                    .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
+                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        this.upload(paths, cx);
+                    }))
+                    .child(
+                        uniform_list("remote-entries", count, cx.processor(|this, range: Range<usize>, _, cx| this.render_rows(range, cx)))
+                            .track_scroll(&self.scroll)
+                            .size_full(),
+                    )
+                    .context_menu(move |menu, _, cx| {
+                        let Some(this) = weak.upgrade() else { return menu };
+                        let Some(entry) = menu_entry.get().and_then(|ix| this.read(cx).shown().get(ix).cloned()) else { return menu };
+                        let item = |label: &'static str, icon: IconName| PopupMenuItem::new(label).icon(Icon::new(icon));
+                        let (open, download, rename, size, copy, delete) = (this.clone(), this.clone(), this.clone(), this.clone(), entry.clone(), this.clone());
+                        let (e1, e2, e3) = (entry.clone(), entry.clone(), entry.clone());
+                        let menu = menu
+                            .item(item(tr!("Open"), IconName::FolderOpen).on_click(move |_, _, cx| {
+                                open.update(cx, |this, cx| if e1.is_dir { this.open_dir(e1.path.clone(), cx) } else { this.open_file(e1.clone(), cx) });
+                            }))
+                            .item(item(tr!("Download into the local folder shown"), IconName::ArrowDown).on_click(move |_, _, cx| {
+                                download.update(cx, |this, cx| this.download(cx));
+                            }))
+                            .item(item(tr!("Rename"), IconName::Pencil).on_click(move |_, window, cx| {
+                                rename.update(cx, |this, cx| this.rename(e2.clone(), window, cx));
+                            }))
+                            .item(item(tr!("Copy as path"), IconName::ClipboardCopy).on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.path.clone()));
+                            }));
+                        let menu = if entry.is_dir {
+                            menu.item(item(tr!("Size on the host"), IconName::HardDrive).on_click(move |_, _, cx| {
+                                size.update(cx, |this, cx| this.size_of(e3.clone(), cx));
+                            }))
+                        } else {
+                            menu
+                        };
+                        menu.separator().item(item(tr!("Delete on the host"), IconName::Trash).on_click(move |_, window, cx| {
+                            delete.update(cx, |this, cx| this.delete(window, cx));
+                        }))
+                    })
+                    .into_any_element()
+            }
+        };
+        let status = self.busy.clone().or_else(|| self.status.clone()).unwrap_or_default();
+        v_flex()
+            .id("remote-panel")
+            .track_focus(&self.focus)
+            .size_full()
+            .when(matches!(self.state, State::Ready), |this| this.child(self.render_toolbar(cx)))
+            .child(body)
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(Icon::new(IconName::Server).xsmall())
+                    .child(format!("{} · {}", self.profile.address(), self.profile.protocol.name()))
+                    .child(div().flex_1())
+                    .child(status),
+            )
+    }
+}
+
+impl EventEmitter<gpui_kit::component::dock::PanelEvent> for RemotePanel {}
+
+impl gpui_kit::component::dock::BasePanel for RemotePanel {
+    fn panel_name(&self) -> &'static str {
+        "remote"
+    }
+}
+
+impl gpui_kit::component::dock::Panel for RemotePanel {
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        Some(self.profile.name.clone().into())
+    }
+
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tab_name(cx).unwrap_or_default()
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+/// What runs with a name typed.
+type OnName = Rc<dyn Fn(String, &mut App)>;
+
+/// Asks for a name; `on_ok` gets it.
+fn ask_name(title: String, current: String, window: &mut Window, cx: &mut App, on_ok: OnName) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+    let confirm = {
+        let input = input.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            let name = input.read(cx).value().trim().to_string();
+            if name.is_empty() || name.contains('/') {
+                return;
+            }
+            window.close_dialog(cx);
+            on_ok(name, cx);
+        })
+    };
+    let enter = confirm.clone();
+    window
+        .subscribe(&input, cx, move |_, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                enter(window, cx);
+            }
+        })
+        .detach();
+    let dialog_input = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let ok = confirm.clone();
+        dialog.title(title.clone()).w(px(400.)).child(Input::new(&dialog_input)).footer(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .justify_end()
+                .child(Button::new("name-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                .child(Button::new("name-ok").primary().label(tr!("OK")).on_click(move |_, window, cx| ok(window, cx))),
+        )
+    });
+    window.focus(&input.focus_handle(cx), cx);
+}
+
+fn sanitize(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// Downloads entries (folders with all they hold) into `folder`; existing
+/// local files are not replaced. Returns the bytes.
+fn download_all(session: &Session, entries: &[Entry], folder: &Path, progress: &AtomicU64) -> Result<u64, Error> {
+    let mut total = 0;
+    for entry in entries {
+        let target = folder.join(&entry.name);
+        if entry.is_dir {
+            std::fs::create_dir_all(&target).map_err(|e| Error::Other(e.to_string()))?;
+            let inner = session.list(&entry.path)?;
+            total += download_all(session, &inner, &target, progress)?;
+        } else {
+            let before = progress.load(Ordering::Relaxed);
+            total += session.download(&entry.path, &target, &|n| progress.store(before + n, Ordering::Relaxed))?;
+        }
+    }
+    Ok(total)
+}
+
+/// Uploads local files and folders into the host's folder `dir`.
+fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &AtomicU64) -> Result<u64, Error> {
+    let mut total = 0;
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let target = join(dir, &name);
+        if path.is_dir() {
+            session.make_dir(&target)?;
+            let inner: Vec<PathBuf> = std::fs::read_dir(path).map_err(|e| Error::Other(e.to_string()))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            total += upload_all(session, &inner, &target, progress)?;
+        } else {
+            let before = progress.load(Ordering::Relaxed);
+            total += session.upload(path, &target, &|n| progress.store(before + n, Ordering::Relaxed))?;
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RemotePanel, State};
+    use gpui_kit::TestAppContext;
+    use platzwart_remote::{Profile, test_server};
+
+    /// The panel logs in to the SSH server in the test process with a key
+    /// (the server's key is known from a known_hosts of the test's own),
+    /// lists its start folder and uploads a dropped file into it.
+    #[gpui_kit::test]
+    fn browses_a_host(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile_dir();
+        let root = dir.join("server");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("liesmich.txt"), "Hallo").unwrap();
+        let port = test_server::start(root.clone());
+        let known = dir.join("known_hosts");
+        std::fs::write(&known, test_server::known_hosts_line(port)).unwrap();
+        let key = dir.join("key");
+        std::fs::write(&key, test_server::CLIENT_KEY).unwrap();
+        let mut profile = Profile::new("Testserver", "127.0.0.1", test_server::USER);
+        profile.port = port;
+        profile.key_file = Some(key);
+
+        let (panel, cx) = cx.add_window_view(move |window, cx| {
+            let mut panel = RemotePanel::new(profile, window, cx);
+            panel.known_hosts = known;
+            panel.start(window, cx);
+            panel
+        });
+        let ready = |cx: &mut gpui_kit::VisualTestContext| {
+            for _ in 0..100 {
+                cx.run_until_parked();
+                if panel.read_with(cx, |p, _| p.busy.is_none() && !p.path.is_empty()) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(ready(cx), "{}", panel.read_with(cx, |p, _| match &p.state {
+            State::Failed(e) => e.clone(),
+            _ => "still busy".into(),
+        }));
+        let names: Vec<String> = panel.read_with(cx, |p, _| p.entries.iter().map(|e| e.name.clone()).collect());
+        assert_eq!(names, ["docs", "liesmich.txt"]);
+
+        let upload = dir.join("hoch.txt");
+        std::fs::write(&upload, "rauf").unwrap();
+        panel.update(cx, |p, cx| p.upload(vec![upload], cx));
+        assert!(ready(cx));
+        assert_eq!(std::fs::read_to_string(root.join("hoch.txt")).unwrap(), "rauf");
+        assert!(panel.read_with(cx, |p, _| p.entries.iter().any(|e| e.name == "hoch.txt")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("platzwart-remote-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}

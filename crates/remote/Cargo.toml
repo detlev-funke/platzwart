@@ -12,3 +12,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[features]
+# The SSH server of the tests, for other crates' tests.
+test-server = []

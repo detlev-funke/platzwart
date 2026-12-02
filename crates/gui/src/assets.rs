@@ -69,6 +69,7 @@ gpui_kit::assets::icon_assets!(
         KeyRound,
         Lock,
         LockOpen,
+        Server,
         Settings,
         ShieldCheck,
         SquareTerminal,
