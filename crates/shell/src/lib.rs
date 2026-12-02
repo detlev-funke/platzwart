@@ -13,6 +13,9 @@
 //!   directions between Platzwart and Explorer.
 //! * **Copy / move** – [`file_operation`] runs a native shell copy or move,
 //!   either with Explorer's progress, conflict and error dialogs or silently.
+//! * **Explorer's context menu** – [`ShellMenu`] reads the entries Explorer
+//!   shows for files (also those of installed programs, like "Edit with
+//!   Notepad++") and runs one on request.
 //!
 //! # Threads and COM
 //!
@@ -237,6 +240,65 @@ pub fn files_from_clipboard() -> Option<ClipboardFiles> {
 /// Callable from any thread; does not need COM.
 pub fn clear_file_clipboard() -> io::Result<bool> {
     sys::clear_file_clipboard()
+}
+
+// ---------------------------------------------------------------------------
+// Explorer's context menu
+// ---------------------------------------------------------------------------
+
+/// An entry of Explorer's context menu, see [`ShellMenu`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// Runs with [`ShellMenu::invoke`] and its `id`.
+    Item {
+        /// What to pass to [`ShellMenu::invoke`].
+        id: u32,
+        /// The text shown, without `&` accelerators and shortcut hints.
+        label: String,
+        /// Whether the entry can be run right now.
+        enabled: bool,
+    },
+    /// A submenu ("Send to", a program's own menu).
+    Submenu {
+        /// The text shown.
+        label: String,
+        /// What it holds.
+        entries: Vec<MenuEntry>,
+    },
+    /// A line between groups of entries.
+    Separator,
+}
+
+/// Explorer's context menu for files or folders of one folder: what a right
+/// click in Explorer offers, including the entries of installed programs.
+/// Entries Platzwart offers itself (cut, copy, paste, delete, rename,
+/// properties) are left out.
+///
+/// Holds the shell's menu handler, so keep it on the thread that made it
+/// (the UI thread, where COM is initialized) until an entry was run or the
+/// menu closed. Building it loads the shell extensions of the file types;
+/// that can take a moment the first time.
+pub struct ShellMenu {
+    inner: sys::ShellMenu,
+}
+
+impl ShellMenu {
+    /// The menu for `paths`; only those in the folder of the first one count.
+    /// `window` is the owner window's handle (`HWND`) for dialogs the
+    /// entries show, or 0.
+    pub fn new(paths: &[PathBuf], window: isize) -> io::Result<Self> {
+        Ok(Self { inner: sys::ShellMenu::new(paths, window)? })
+    }
+
+    /// The entries, in Explorer's order.
+    pub fn entries(&self) -> &[MenuEntry] {
+        self.inner.entries()
+    }
+
+    /// Runs the entry with `id` (from [`MenuEntry::Item`]).
+    pub fn invoke(&self, id: u32, window: isize) -> io::Result<()> {
+        self.inner.invoke(id, window)
+    }
 }
 
 // ---------------------------------------------------------------------------

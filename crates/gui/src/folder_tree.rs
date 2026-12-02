@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{DirState, FsTree, NodeId, format};
 
+use crate::explorer_menu;
 use crate::favorites::{self, Favorite};
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
@@ -712,13 +713,19 @@ impl FolderTree {
         Some((node, handler))
     }
 
-    fn context_menu(&self, menu: PopupMenu, new_item: Option<PopupMenuItem>, this: WeakEntity<Self>) -> PopupMenu {
+    fn context_menu(
+        &self,
+        menu: PopupMenu,
+        new_item: Option<PopupMenuItem>,
+        explorer: Option<PopupMenuItem>,
+        this: WeakEntity<Self>,
+    ) -> PopupMenu {
         let Some(handler) = self.on_command.clone() else { return menu };
         match self.menu_target {
             Some(Row::Favorite(ix)) => {
                 let mut menu = menu;
                 if let Some(Some(node)) = self.resolved.get(ix) {
-                    menu = folder_menu(menu, *node, handler, false, new_item).separator();
+                    menu = folder_menu(menu, *node, handler, false, new_item, explorer).separator();
                 }
                 menu.item(PopupMenuItem::new(tr!("Unpin from Quick access")).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
@@ -734,14 +741,14 @@ impl FolderTree {
                     hide.update(cx, |tree, cx| tree.set_shown(section, false, cx)).ok();
                 }))
             }
-            Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item).separator().item(
+            Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item, explorer).separator().item(
                 PopupMenuItem::new(tr!("Remove from list")).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.forget_visit(node, cx)).ok();
                 }),
             ),
             Some(Row::Node { node, .. }) if node != 0 => {
                 let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
-                folder_menu(menu, node, handler, !is_drive, new_item)
+                folder_menu(menu, node, handler, !is_drive, new_item, explorer)
             }
             _ => menu,
         }
@@ -793,8 +800,10 @@ impl Render for FolderTree {
             .context_menu(move |menu, window, cx| match this.upgrade() {
                 Some(view) => {
                     let target = view.read(cx).menu_folder();
-                    let new_item = target.map(|(folder, handler)| model::new_submenu(handler, folder, window, cx));
-                    view.read(cx).context_menu(menu, new_item, this.clone())
+                    let new_item = target.as_ref().map(|(folder, handler)| model::new_submenu(handler.clone(), *folder, window, cx));
+                    let path = target.and_then(|(folder, _)| view.read(cx).tree.as_ref().map(|t| t.borrow().path(folder)));
+                    let explorer = path.and_then(|path| explorer_menu::submenu(vec![path], window, cx));
+                    view.read(cx).context_menu(menu, new_item, explorer, this.clone())
                 }
                 None => menu,
             })
@@ -809,6 +818,7 @@ pub fn folder_menu(
     handler: CommandHandler,
     can_pin: bool,
     new_item: Option<PopupMenuItem>,
+    explorer: Option<PopupMenuItem>,
 ) -> PopupMenu {
     let item = |label: &'static str, command: Command| {
         let handler = handler.clone();
@@ -835,6 +845,9 @@ pub fn folder_menu(
         .item(item(tr!("Delete"), Command::Trash));
     if let Some(new_item) = new_item {
         menu = menu.separator().item(new_item);
+    }
+    if let Some(explorer) = explorer {
+        menu = menu.separator().item(explorer);
     }
     if shell::HAS_PROPERTIES {
         menu = menu.separator().item(item(tr!("Properties"), Command::Properties));

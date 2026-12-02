@@ -3,7 +3,23 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{ClipboardFiles, FileOp, Icon, IconSize, OpOutcome, OpUi};
+use crate::{ClipboardFiles, FileOp, Icon, IconSize, MenuEntry, OpOutcome, OpUi};
+
+pub(crate) struct ShellMenu;
+
+impl ShellMenu {
+    pub(crate) fn new(_paths: &[PathBuf], _window: isize) -> io::Result<Self> {
+        Err(unsupported())
+    }
+
+    pub(crate) fn entries(&self) -> &[MenuEntry] {
+        &[]
+    }
+
+    pub(crate) fn invoke(&self, _id: u32, _window: isize) -> io::Result<()> {
+        Err(unsupported())
+    }
+}
 
 fn unsupported() -> io::Error {
     io::Error::new(

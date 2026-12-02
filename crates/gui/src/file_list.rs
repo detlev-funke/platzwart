@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
+use crate::explorer_menu;
 use crate::folder_tree::folder_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
@@ -1144,6 +1145,12 @@ impl TableDelegate for FileList {
             ListMode::Flat(_) => tree.borrow().node(node).parent,
         };
         let new_item = (new_folder != tree.borrow().root()).then(|| model::new_submenu(handler.clone(), new_folder, window, cx));
+        // Explorer's entries for what the menu applies to (the selection).
+        let explorer = {
+            let tree = tree.borrow();
+            let paths: Vec<std::path::PathBuf> = self.selection().into_iter().take(500).map(|n| tree.path(n)).collect();
+            explorer_menu::submenu(paths, window, cx)
+        };
         let tree = tree.borrow();
         let item = |label: &'static str, command: Command| {
             let handler = handler.clone();
@@ -1158,7 +1165,7 @@ impl TableDelegate for FileList {
             };
         }
         if tree.node(node).is_dir() {
-            return folder_menu(menu, node, handler, true, new_item);
+            return folder_menu(menu, node, handler, true, new_item, explorer);
         }
         let mut menu = menu.item(item(tr!("Open"), Command::Open));
         if shell::HAS_OPEN_WITH {
@@ -1190,6 +1197,9 @@ impl TableDelegate for FileList {
             .item(item(tr!("Delete"), Command::Trash));
         if let Some(new_item) = new_item {
             menu = menu.separator().item(new_item);
+        }
+        if let Some(explorer) = explorer {
+            menu = menu.separator().item(explorer);
         }
         if shell::HAS_PROPERTIES {
             menu = menu.separator().item(item(tr!("Properties"), Command::Properties));

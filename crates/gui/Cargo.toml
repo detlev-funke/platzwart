@@ -15,6 +15,8 @@ platzwart-archive.workspace = true
 platzwart-shell.workspace = true
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+# The native window handle, for dialogs opened by Explorer menu entries.
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -2,10 +2,12 @@
 
 mod clipboard;
 mod com;
+mod context_menu;
 mod fileop;
 mod icon;
 mod path;
 
+pub(crate) use context_menu::ShellMenu;
 pub(crate) use clipboard::{clear_file_clipboard, copy_files_to_clipboard, files_from_clipboard};
 pub(crate) use fileop::file_operation;
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};

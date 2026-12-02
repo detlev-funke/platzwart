@@ -339,3 +339,40 @@ fn clipboard_roundtrip() {
     assert!(files_from_clipboard().is_none());
     assert!(!clear_file_clipboard().unwrap());
 }
+
+/// Explorer's menu for a text file has entries (at least "Open with" or
+/// "Open"), none of the ones Platzwart offers itself, and nothing runs
+/// while reading it.
+#[test]
+fn explorer_context_menu() {
+    use platzwart_shell::{MenuEntry, ShellMenu};
+
+    fn labels(entries: &[MenuEntry], depth: usize, out: &mut Vec<String>) {
+        for entry in entries {
+            match entry {
+                MenuEntry::Item { label, enabled, id } => out.push(format!("{}{label} [{id}{}]", "  ".repeat(depth), if *enabled { "" } else { ", off" })),
+                MenuEntry::Submenu { label, entries } => {
+                    out.push(format!("{}{label} ▸", "  ".repeat(depth)));
+                    labels(entries, depth + 1, out);
+                }
+                MenuEntry::Separator => out.push(format!("{}—", "  ".repeat(depth))),
+            }
+        }
+    }
+
+    let dir = TempDir::new("menu");
+    let file = dir.write("notiz.txt", "hallo");
+    let started = std::time::Instant::now();
+    let menu = ShellMenu::new(std::slice::from_ref(&file), 0).unwrap();
+    let took = started.elapsed();
+    let mut all = Vec::new();
+    labels(menu.entries(), 0, &mut all);
+    println!("{} entries in {took:?}:\n{}", all.len(), all.join("\n"));
+    assert!(!menu.entries().is_empty());
+    assert!(!matches!(menu.entries().first(), Some(MenuEntry::Separator)));
+    // Reading it twice works the same (the shell extensions are loaded now).
+    let started = std::time::Instant::now();
+    let again = ShellMenu::new(&[file], 0).unwrap();
+    println!("again in {:?}", started.elapsed());
+    assert_eq!(again.entries().len(), menu.entries().len());
+}

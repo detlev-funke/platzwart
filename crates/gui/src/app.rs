@@ -41,6 +41,7 @@ use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
 use crate::rename_panel::{RenameEvent, RenamePanel};
 use crate::content_memory;
+use crate::explorer_menu;
 use crate::search_chips::{self, Chip, ChipKind};
 use crate::undo;
 use crate::shell;
@@ -172,6 +173,8 @@ pub struct Platzwart {
     zoom_slider: Entity<SliderState>,
     /// Memory for file contents between content searches (a step of [`content_memory::STEPS_MB`]).
     cache_slider: Entity<SliderState>,
+    /// What Explorer's menu was last read ahead for: selection and folder shown.
+    explorer_prepared: Option<(Vec<NodeId>, NodeId)>,
     /// The last finished content search: files from memory, files searched.
     last_content_search: Option<(u64, u64)>,
 
@@ -437,6 +440,7 @@ impl Platzwart {
             zoom_slider,
             cache_slider,
             last_content_search: None,
+            explorer_prepared: None,
             archive_jobs: Vec::new(),
             watcher: Watcher::new(),
             refresh_due: std::collections::HashMap::new(),
@@ -718,6 +722,7 @@ impl Platzwart {
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.save_layout(cx);
         self.sync_rename_panel(cx);
+        self.prepare_explorer_menu(cx);
         let Some(tree) = self.tree.clone() else { return };
         self.follow_changes(&tree, cx);
         let mut busy = !self.archive_jobs.is_empty();
@@ -1338,6 +1343,30 @@ impl Platzwart {
         let entries = list.entries();
         let hits = self.search.as_ref().map_or(0, |s| s.hits.len());
         Some((selection.len(), entries.len(), selection.first().copied(), entries.first().copied(), self.current, hits))
+    }
+
+    /// Explorer's menu for the selection and the folder shown is read ahead,
+    /// so a context menu need not wait for it.
+    fn prepare_explorer_menu(&mut self, cx: &mut Context<Self>) {
+        if !explorer_menu::SUPPORTED {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else { return };
+        let selection: Vec<NodeId> = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        let key = (selection, self.current);
+        if self.explorer_prepared.as_ref() == Some(&key) {
+            return;
+        }
+        let (folder, paths) = {
+            let tree = tree.borrow();
+            let folder = (key.1 != tree.root()).then(|| tree.path(key.1));
+            (folder, key.0.iter().take(500).map(|&n| tree.path(n)).collect::<Vec<_>>())
+        };
+        self.explorer_prepared = Some(key);
+        if let Some(folder) = folder {
+            explorer_menu::prepare(vec![folder], cx);
+        }
+        explorer_menu::prepare(paths, cx);
     }
 
     /// While the rename panel previews, it follows the selection and the list.
