@@ -1185,7 +1185,8 @@ impl FileList {
         // Archives (and ZIP containers like docx) can be unpacked.
         let extract_to = (!is_dir && platzwart_archive::ExtractKind::of(&path).is_some())
             .then(|| platzwart_archive::ExtractKind::stem(&path));
-        let target = entry_menu::Target { node, is_dir, is_drive, can_pin: is_dir, extract_to };
+        let decrypt = !is_dir && platzwart_archive::gpg::is_encrypted(&path) && crate::crypto::gpg().is_some();
+        let target = entry_menu::Target { node, is_dir, is_drive, can_pin: is_dir, extract_to, decrypt };
         entry_menu::build(menu, target, handler, new_item, explorer)
     }
 

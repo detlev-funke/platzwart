@@ -46,6 +46,8 @@ pub enum Command {
     OpenConsole,
     /// A terminal window of the system there.
     OpenTerminal,
+    /// Decrypt an OpenPGP file (`.gpg`, `.pgp`) next to it.
+    Decrypt,
 }
 
 /// Runs a [`Command`]; set by the app on the views that offer menus.

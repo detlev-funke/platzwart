@@ -25,6 +25,7 @@ mod entry_menu;
 mod preview_panel;
 mod explorer_menu;
 mod console_panel;
+mod crypto;
 mod content_memory;
 mod file_list;
 mod files_panel;

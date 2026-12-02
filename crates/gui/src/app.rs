@@ -1102,6 +1102,7 @@ impl Platzwart {
             Command::Up => self.go_up(window, cx),
             Command::OpenWith => shell::open_with(&path),
             Command::Reveal => shell::reveal(&path, cx),
+            Command::Decrypt => self.decrypt(path.clone(), window, cx),
             Command::OpenConsole | Command::OpenTerminal => {
                 // A file: the folder it is in.
                 let dir = if tree.borrow().node(node).is_dir() { path.clone() } else { path.parent().map(PathBuf::from).unwrap_or_default() };
@@ -1902,8 +1903,8 @@ impl Platzwart {
                         .child(Button::new("archive-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("archive-ok").primary().label(tr!("Compress")).on_click(move |_, window, cx| {
                             match form_ok.read(cx).spec(cx) {
-                                Ok((spec, exclusions)) => {
-                                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, cx)).ok();
+                                Ok((spec, exclusions, encryption)) => {
+                                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, encryption, cx)).ok();
                                     window.close_dialog(cx);
                                 }
                                 Err(err) => form_ok.update(cx, |f, cx| f.set_error(err, cx)),
@@ -1913,21 +1914,27 @@ impl Platzwart {
         });
     }
 
-    fn start_archive(&mut self, spec: ArchiveSpec, exclusions: Exclusions, cx: &mut Context<Self>) {
+    fn start_archive(
+        &mut self,
+        spec: ArchiveSpec,
+        exclusions: Exclusions,
+        encryption: Option<platzwart_archive::gpg::Encryption>,
+        cx: &mut Context<Self>,
+    ) {
         let progress = Arc::new(ArchiveProgress::new());
         let output = spec.output.clone();
         let work = cx.background_executor().spawn({
             let progress = progress.clone();
             async move {
-                let filter = archive_dialog::exclusion_filter(exclusions);
-                platzwart_archive::create(&spec, Some(&*filter), &progress)
+                let encryption = encryption.zip(crate::crypto::gpg());
+                archive_dialog::pack(&spec, exclusions, encryption, &progress)
             }
         });
         let task = cx.spawn({
             let output = output.clone();
             async move |this, cx| {
-                let result = work.await;
-                this.update(cx, |this, cx| this.finish_archive(&output, result, cx)).ok();
+                let (result, sealed) = work.await;
+                this.update(cx, |this, cx| this.finish_archive(&output, result, sealed, cx)).ok();
             }
         });
         self.archive_jobs.push(ArchiveJob { output, extracting: None, progress, _task: task });
@@ -2015,10 +2022,16 @@ impl Platzwart {
         &mut self,
         output: &std::path::Path,
         result: Result<platzwart_archive::Summary, platzwart_archive::ArchiveError>,
+        sealed: Option<Result<PathBuf, String>>,
         cx: &mut Context<Self>,
     ) {
         self.archive_jobs.retain(|job| job.output != output);
-        let name = output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = match &sealed {
+            Some(Ok(sealed)) => sealed.file_name(),
+            _ => output.file_name(),
+        }
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
         self.message = Some(match result {
             Ok(summary) => {
                 let mut text = trn!(
@@ -2033,6 +2046,17 @@ impl Platzwart {
                     text.push_str(" · ");
                     text.push_str(&trn!(summary.skipped.len(), "{n} skipped", "{n} skipped"));
                 }
+                match &sealed {
+                    Some(Ok(_)) => {
+                        text.push_str(" · ");
+                        text.push_str(tr!("encrypted"));
+                    }
+                    Some(Err(err)) => {
+                        text.push_str(" · ");
+                        text.push_str(&tr!("not encrypted: {error}", error = err));
+                    }
+                    None => {}
+                }
                 text
             }
             Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
@@ -2045,6 +2069,54 @@ impl Platzwart {
             self.rescan(&[folder], cx);
         }
         cx.notify();
+    }
+
+    /// Asks for the password (of the file, or of the secret key it is for)
+    /// and decrypts the file next to it.
+    fn decrypt(&mut self, sealed: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gpg) = crate::crypto::gpg() else { return };
+        let name = sealed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let weak = cx.entity().downgrade();
+        crate::crypto::ask_password(
+            tr!("Decrypt {name}", name = name),
+            tr!("The password the file was encrypted with – or the one of your key it is for.").to_string(),
+            window,
+            cx,
+            Rc::new(move |password, _, cx| {
+                let sealed = sealed.clone();
+                weak.update(cx, |this, cx| {
+                    let plain = crate::crypto::decrypted_path(&sealed);
+                    let work = cx.background_executor().spawn({
+                        let (sealed, plain) = (sealed.clone(), plain.clone());
+                        async move { gpg.decrypt(&sealed, &plain, &password) }
+                    });
+                    this.message = Some(tr!("Decrypting …").into());
+                    cx.spawn(async move |this, cx| {
+                        let result = work.await;
+                        this.update(cx, |this, cx| {
+                            let shown = plain.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            this.message = Some(match result {
+                                Ok(()) => tr!("Decrypted: {name}", name = shown),
+                                Err(err) => {
+                                    let _ = std::fs::remove_file(&plain);
+                                    tr!("Not decrypted: {error}", error = err)
+                                }
+                            }
+                            .into());
+                            let folder = this.tree.as_ref().and_then(|t| plain.parent().and_then(|p| t.borrow().find_path(p)));
+                            if let Some(folder) = folder {
+                                this.rescan(&[folder], cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .detach();
+                    cx.notify();
+                })
+                .ok();
+            }),
+        );
     }
 
     fn cancel_archives(&mut self, cx: &mut Context<Self>) {

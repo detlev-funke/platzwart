@@ -843,7 +843,7 @@ pub fn folder_menu(
     new_item: Option<PopupMenuItem>,
     explorer: Vec<PopupMenuItem>,
 ) -> PopupMenu {
-    let target = entry_menu::Target { node, is_dir: true, is_drive: false, can_pin, extract_to: None };
+    let target = entry_menu::Target { node, is_dir: true, is_drive: false, can_pin, extract_to: None, decrypt: false };
     entry_menu::build(menu, target, handler, new_item, explorer)
 }
 

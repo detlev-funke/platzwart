@@ -18,6 +18,7 @@
 //! archive abort the whole operation.
 
 mod document;
+pub mod gpg;
 mod extract;
 mod format;
 mod paths;

@@ -1,12 +1,22 @@
 //! "Compress to archive…": the form shown in a dialog, and the running jobs.
 //! What goes in is filtered before, in the main window: the exclusions
 //! active there (with the file size range) apply to the archive too.
+//!
+//! The archive can be encrypted with GnuPG: with a password, or for keys
+//! (whoever holds one of their secret keys opens it). It is then saved as
+//! `….gpg`; the unencrypted archive is removed once that worked.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Disableable as _, Icon};
+use platzwart_archive::gpg::{Encryption, Key};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -52,8 +62,23 @@ impl Strength {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    None,
+    Password,
+    Keys,
+}
+
 /// The form's state; rendered inside the dialog.
 pub struct ArchiveForm {
+    lock: Lock,
+    password: Entity<InputState>,
+    repeat: Entity<InputState>,
+    /// The keys of the key ring that can encrypt.
+    keys: Vec<Key>,
+    /// Fingerprints of the keys chosen.
+    chosen: HashSet<String>,
+    _keys: Option<Task<()>>,
     entries: Vec<PathBuf>,
     total_size: u64,
     output: Entity<InputState>,
@@ -93,7 +118,16 @@ impl ArchiveForm {
         let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
+        let masked = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(true))
+        };
         let mut form = Self {
+            lock: Lock::None,
+            password: masked(tr!("Password"), window, cx),
+            repeat: masked(tr!("Repeat the password"), window, cx),
+            keys: Vec::new(),
+            chosen: HashSet::new(),
+            _keys: None,
             output: input(output.display().to_string(), tr!("Destination file"), window, cx),
             base: input(base.display().to_string(), tr!("Base folder"), window, cx),
             exclusions: exclusions.clone(),
@@ -107,7 +141,55 @@ impl ArchiveForm {
             totals: (0, 0),
         };
         form.recount();
+        form.reload_keys(cx);
         form
+    }
+
+    /// Reads the keys that can encrypt (after the key manager changed them too).
+    pub fn reload_keys(&mut self, cx: &mut Context<Self>) {
+        // Tests never read the real key ring.
+        let Some(gpg) = crate::crypto::gpg().filter(|_| !cfg!(test)) else { return };
+        let read = cx.background_executor().spawn(async move { gpg.keys() });
+        self._keys = Some(cx.spawn(async move |this, cx| {
+            let keys = read.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.keys = keys.into_iter().filter(|k| k.can_encrypt).collect();
+                let present: HashSet<String> = this.keys.iter().map(|k| k.fingerprint.clone()).collect();
+                this.chosen.retain(|f| present.contains(f));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn manage_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.entity().downgrade();
+        crate::crypto::open_key_manager(
+            window,
+            cx,
+            Rc::new(move |cx| {
+                form.update(cx, |form, cx| form.reload_keys(cx)).ok();
+            }),
+        );
+    }
+
+    /// How the archive is to be encrypted, or why that cannot be.
+    fn encryption(&self, cx: &App) -> Result<Option<Encryption>, String> {
+        match self.lock {
+            Lock::None => Ok(None),
+            Lock::Password => {
+                let (password, repeat) = (self.password.read(cx).value().to_string(), self.repeat.read(cx).value().to_string());
+                if password.chars().count() < 8 {
+                    Err(tr!("The password needs at least 8 characters.").into())
+                } else if password != repeat {
+                    Err(tr!("The passwords differ.").into())
+                } else {
+                    Ok(Some(Encryption::Password(password)))
+                }
+            }
+            Lock::Keys if self.chosen.is_empty() => Err(tr!("Choose at least one key.").into()),
+            Lock::Keys => Ok(Some(Encryption::Keys(self.chosen.iter().cloned().collect()))),
+        }
     }
 
     fn set_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,14 +206,18 @@ impl ArchiveForm {
         cx.notify();
     }
 
-    /// The archive spec and exclusions, or why they are not valid.
-    pub fn spec(&self, cx: &App) -> Result<(ArchiveSpec, Exclusions), String> {
+    /// The archive spec, exclusions and encryption, or why they are not valid.
+    pub fn spec(&self, cx: &App) -> Result<(ArchiveSpec, Exclusions, Option<Encryption>), String> {
         let output = PathBuf::from(self.output.read(cx).value().trim());
         let base = PathBuf::from(self.base.read(cx).value().trim());
         if output.as_os_str().is_empty() || output.parent().is_none_or(|p| !p.is_dir()) {
             return Err(tr!("The destination folder does not exist.").into());
         }
         if output.exists() {
+            return Err(tr!("The destination file already exists.").into());
+        }
+        let encryption = self.encryption(cx)?;
+        if encryption.is_some() && sealed_path(&output).exists() {
             return Err(tr!("The destination file already exists.").into());
         }
         if !base.is_dir() || !self.entries.iter().all(|e| e.starts_with(&base)) {
@@ -145,7 +231,7 @@ impl ArchiveForm {
             base,
             entries: self.entries.clone(),
         };
-        Ok((spec, exclusions))
+        Ok((spec, exclusions, encryption))
     }
 
     /// Counts what the archive will hold: the selection without what the
@@ -215,6 +301,7 @@ impl Render for ArchiveForm {
             )))
             .child(v_flex().gap_1().child(label(tr!("Destination file"))).child(Input::new(&self.output).small()))
             .child(v_flex().gap_1().child(label(tr!("Paths in the archive relative to"))).child(Input::new(&self.base).small()))
+            .child(self.render_encryption(cx))
             .when(!self.exclusions.is_empty(), |this| {
                 this.child(div().text_xs().text_color(theme.muted_foreground).child(tr!(
                     "The exclusions active in the main window apply (also the file size)."
@@ -222,6 +309,137 @@ impl Render for ArchiveForm {
             })
             .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
     }
+}
+
+impl ArchiveForm {
+    fn render_encryption(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let available = crate::crypto::gpg().is_some();
+        let choice = |id: &'static str, label: &'static str, lock: Lock, cx: &mut Context<Self>| {
+            Button::new(id)
+                .small()
+                .label(label)
+                .selected(self.lock == lock)
+                .disabled(lock != Lock::None && !available)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.lock = lock;
+                    if lock == Lock::Password {
+                        window.focus(&this.password.focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                }))
+        };
+        let output = PathBuf::from(self.output.read(cx).value().trim());
+        let sealed = sealed_path(&output).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let keys: Vec<AnyElement> = self
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(ix, key)| {
+                let fingerprint = key.fingerprint.clone();
+                let label = format!("{} · {}{}", key.name(), key.short_id(), if key.secret { format!(" · {}", tr!("yours")) } else { String::new() });
+                Checkbox::new(("archive-key", ix))
+                    .label(label)
+                    .checked(self.chosen.contains(&key.fingerprint))
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        if *checked {
+                            this.chosen.insert(fingerprint.clone());
+                        } else {
+                            this.chosen.remove(&fingerprint);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let no_keys = keys.is_empty();
+        v_flex()
+            .gap_1()
+            .child(div().text_xs().text_color(muted).child(tr!("Encryption")))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(choice("lock-none", tr!("None"), Lock::None, cx))
+                    .child(choice("lock-password", tr!("Password"), Lock::Password, cx))
+                    .child(choice("lock-keys", tr!("GnuPG keys"), Lock::Keys, cx)),
+            )
+            .when(!available, |this| {
+                this.child(div().text_xs().text_color(muted).child(tr!(
+                    "GnuPG is not installed. Install Gpg4win (gpg4win.org) – or GnuPG from Homebrew on a Mac – to encrypt with keys."
+                )))
+            })
+            .when(self.lock == Lock::Password, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.password).small()))
+                        .child(div().flex_1().child(Input::new(&self.repeat).small())),
+                )
+            })
+            .when(self.lock == Lock::Keys, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .when(no_keys, |this| {
+                            this.child(div().text_xs().text_color(muted).child(tr!(
+                                "No keys yet: create one, or import the key of whoever the archive is for."
+                            )))
+                        })
+                        .children(keys)
+                        .child(
+                            h_flex().child(
+                                Button::new("archive-manage-keys")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::KeyRound))
+                                    .label(tr!("Manage keys …"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.manage_keys(window, cx))),
+                            ),
+                        ),
+                )
+            })
+            .when(self.lock != Lock::None, |this| {
+                this.child(div().text_xs().text_color(muted).child(tr!(
+                    "Saved as {name}: opens with GnuPG (Gpg4win, Kleopatra) – or here with “Decrypt” in the context menu.",
+                    name = sealed
+                )))
+            })
+    }
+}
+
+/// Packs the archive (blocking); with `encryption`, seals it into `….gpg`
+/// and removes the plain archive once that worked. The second part tells
+/// how sealing went (`None`: not asked for).
+pub fn pack(
+    spec: &ArchiveSpec,
+    exclusions: Exclusions,
+    encryption: Option<(Encryption, &platzwart_archive::gpg::Gpg)>,
+    progress: &Progress,
+) -> (Result<platzwart_archive::Summary, platzwart_archive::ArchiveError>, Option<Result<PathBuf, String>>) {
+    let filter = exclusion_filter(exclusions);
+    let created = platzwart_archive::create(spec, Some(&*filter), progress);
+    let sealed = match (&created, encryption) {
+        (Ok(_), Some((encryption, gpg))) => {
+            let sealed = sealed_path(&spec.output);
+            Some(match gpg.encrypt(&spec.output, &sealed, &encryption) {
+                Ok(()) => std::fs::remove_file(&spec.output).map(|()| sealed).map_err(|e| e.to_string()),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&sealed);
+                    Err(err.to_string())
+                }
+            })
+        }
+        _ => None,
+    };
+    (created, sealed)
+}
+
+/// The encrypted archive's name: `….gpg` next to it.
+pub fn sealed_path(archive: &Path) -> PathBuf {
+    let mut name = archive.as_os_str().to_os_string();
+    name.push(".gpg");
+    PathBuf::from(name)
 }
 
 /// A running archive job (packing or unpacking), shown in the status bar.
@@ -269,4 +487,84 @@ pub fn exclusion_filter(exclusions: Exclusions) -> Box<platzwart_archive::Filter
         let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
         !matcher.excludes(&name, metadata.is_dir(), metadata.len())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArchiveForm, Lock, pack, sealed_path};
+    use gpui_kit::TestAppContext;
+    use platzwart_archive::gpg::{Encryption, Gpg};
+    use platzwart_archive::{ArchiveSpec, Format, Progress};
+    use platzwart_core::FsTree;
+    use platzwart_core::search::Exclusions;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Passwords must match and be long enough; keys must be chosen.
+    #[gpui_kit::test]
+    fn encryption_is_checked(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-archive-form-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "Hallo").unwrap();
+        let tree = Rc::new(RefCell::new(FsTree::new([(dir.as_path(), "Test")])));
+        let (form, cx) = cx.add_window_view(|window, cx| {
+            ArchiveForm::new(vec![dir.join("a.txt")], 5, &Exclusions::default(), tree.clone(), Vec::new(), window, cx)
+        });
+        let check = |cx: &mut gpui_kit::VisualTestContext| form.read_with(cx, |f, cx| f.spec(cx).map(|(_, _, e)| e));
+        assert_eq!(check(cx), Ok(None));
+        form.update_in(cx, |f, window, cx| {
+            f.lock = Lock::Password;
+            f.password.update(cx, |i, cx| i.set_value("geheim123", window, cx));
+            f.repeat.update(cx, |i, cx| i.set_value("geheim124", window, cx));
+        });
+        assert!(check(cx).is_err());
+        form.update_in(cx, |f, window, cx| f.repeat.update(cx, |i, cx| i.set_value("geheim123", window, cx)));
+        assert_eq!(check(cx), Ok(Some(Encryption::Password("geheim123".into()))));
+        form.update(cx, |f, _| f.lock = Lock::Keys);
+        assert!(check(cx).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Packed and sealed with the installed gpg (a key ring of its own): only
+    /// the `.gpg` stays, and it opens to the archive again.
+    #[test]
+    fn packs_and_seals() {
+        let Some(found) = Gpg::find() else {
+            eprintln!("no gpg installed – skipped");
+            return;
+        };
+        let dir = tempfile_dir();
+        let home = dir.join("gnupg");
+        std::fs::create_dir_all(&home).unwrap();
+        let gpg = Gpg::with_home(found.program().to_path_buf(), home.clone());
+        let source = dir.join("Projekt");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("notiz.txt"), "streng geheim").unwrap();
+        let spec = ArchiveSpec {
+            output: dir.join("Projekt.zip"),
+            format: Format::Zip,
+            level: Format::Zip.default_level(),
+            base: dir.clone(),
+            entries: vec![source.clone()],
+        };
+        let (created, sealed) =
+            pack(&spec, Exclusions::default(), Some((Encryption::Password("Kennwort!".into()), &gpg)), &Progress::new());
+        assert!(created.is_ok());
+        assert_eq!(sealed, Some(Ok(sealed_path(&spec.output))));
+        assert!(!spec.output.exists(), "the plain archive is gone");
+        gpg.decrypt(&sealed_path(&spec.output), &spec.output, "Kennwort!").unwrap();
+        let extracted = dir.join("ausgepackt");
+        platzwart_archive::extract(&spec.output, &extracted, &Progress::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(extracted.join("Projekt/notiz.txt")).unwrap(), "streng geheim");
+
+        gpg.stop_agent();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("platzwart-pack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 }

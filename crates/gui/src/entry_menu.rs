@@ -26,6 +26,8 @@ pub struct Target {
     /// For an archive (or a ZIP container like docx): the folder name to
     /// extract into.
     pub extract_to: Option<String>,
+    /// An encrypted file GnuPG can open.
+    pub decrypt: bool,
 }
 
 /// The menu for `target`. `explorer`: Explorer's entries for it (see
@@ -87,6 +89,9 @@ pub fn build(
                 .on_click(move |_, window, cx| handler(Command::Extract { into_folder: true }, node, window, cx))
         };
         menu = menu.item(item(tr!("Extract here"), IconName::PackageOpen, Command::Extract { into_folder: false })).item(to_folder);
+    }
+    if target.decrypt {
+        menu = menu.item(item(tr!("Decrypt …"), IconName::LockOpen, Command::Decrypt));
     }
     if target.is_dir {
         menu = menu.item(item(tr!("Rescan"), IconName::RefreshCw, Command::Rescan));
