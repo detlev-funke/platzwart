@@ -1,0 +1,14 @@
+[package]
+name = "platzwart-remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# SSH in pure Rust (ring for the cryptography: builds with the C compiler alone).
+russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh-sftp = "4"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "fs", "macros"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

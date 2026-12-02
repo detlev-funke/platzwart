@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/archive", "crates/core", "crates/gui", "crates/shell"]
+members = ["crates/archive", "crates/core", "crates/gui", "crates/remote", "crates/shell"]
 exclude = ["tools/make-icon"]
 
 [workspace.package]
