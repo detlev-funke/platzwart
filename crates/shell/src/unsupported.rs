@@ -3,7 +3,29 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{ClipboardFiles, FileOp, Icon, IconSize, MenuEntry, OpOutcome, OpUi};
+use crate::{ClipboardFiles, FileOp, Icon, IconSize, MenuEntry, OpOutcome, OpUi, PreviewStatus};
+
+pub(crate) struct PreviewPane;
+
+impl PreviewPane {
+    pub(crate) fn new(_parent: isize, _background: u32) -> Self {
+        Self
+    }
+
+    pub(crate) fn has_handler(_path: &Path) -> bool {
+        false
+    }
+
+    pub(crate) fn show(&self, _path: &Path) {}
+
+    pub(crate) fn clear(&self) {}
+
+    pub(crate) fn place(&self, _rect: (i32, i32, i32, i32), _visible: bool) {}
+
+    pub(crate) fn status(&self) -> PreviewStatus {
+        PreviewStatus::Failed
+    }
+}
 
 pub(crate) struct ShellMenu;
 

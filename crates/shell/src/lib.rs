@@ -13,6 +13,8 @@
 //!   directions between Platzwart and Explorer.
 //! * **Copy / move** – [`file_operation`] runs a native shell copy or move,
 //!   either with Explorer's progress, conflict and error dialogs or silently.
+//! * **Explorer's preview pane** – [`PreviewPane`] shows a file with the
+//!   preview handler installed for its type (PDF, Office, …) in a child window.
 //! * **Explorer's context menu** – [`ShellMenu`] reads the entries Explorer
 //!   shows for files (also those of installed programs, like "Edit with
 //!   Notepad++") and runs one on request.
@@ -240,6 +242,69 @@ pub fn files_from_clipboard() -> Option<ClipboardFiles> {
 /// Callable from any thread; does not need COM.
 pub fn clear_file_clipboard() -> io::Result<bool> {
     sys::clear_file_clipboard()
+}
+
+// ---------------------------------------------------------------------------
+// Explorer's preview pane
+// ---------------------------------------------------------------------------
+
+/// How far a [`PreviewPane`] is with the file it was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewStatus {
+    /// Nothing to show.
+    Idle,
+    /// The handler is being started.
+    Loading,
+    /// The handler draws the file.
+    Showing,
+    /// The handler failed (or there is none).
+    Failed,
+}
+
+/// Explorer's preview pane in a child window of the application's window:
+/// the preview handler registered for a file's type (PDF, Word, Excel,
+/// PowerPoint, Outlook messages, …) draws the file there.
+///
+/// It runs on a thread of its own (a COM apartment with a message loop), so
+/// slow handlers never block the caller. The child window covers whatever
+/// the application draws below it: hide it (see [`Self::place`]) while menus
+/// or dialogs are open over it.
+pub struct PreviewPane {
+    inner: sys::PreviewPane,
+}
+
+impl PreviewPane {
+    /// A pane in `parent` (an `HWND`), hidden until placed; `background` is
+    /// the color (`0x00BBGGRR`) shown before a handler draws.
+    pub fn new(parent: isize, background: u32) -> Self {
+        Self { inner: sys::PreviewPane::new(parent, background) }
+    }
+
+    /// Whether a preview handler is installed for the file's type.
+    pub fn has_handler(path: &Path) -> bool {
+        sys::PreviewPane::has_handler(path)
+    }
+
+    /// Shows `path` (replacing what was shown).
+    pub fn show(&self, path: &Path) {
+        self.inner.show(path)
+    }
+
+    /// Shows nothing (the handler is unloaded, the window hidden).
+    pub fn clear(&self) {
+        self.inner.clear()
+    }
+
+    /// Puts the pane at `rect` (left, top, width, height in physical pixels
+    /// of the parent's client area), shown or hidden.
+    pub fn place(&self, rect: (i32, i32, i32, i32), visible: bool) {
+        self.inner.place(rect, visible)
+    }
+
+    /// How far it is with the file last given.
+    pub fn status(&self) -> PreviewStatus {
+        self.inner.status()
+    }
 }
 
 // ---------------------------------------------------------------------------

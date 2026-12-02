@@ -3069,6 +3069,9 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
 
 impl Render for Platzwart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The settings card lies over the right dock: the native preview hides.
+        let covered = self.settings_open;
+        self.preview.update(cx, |p, _| p.set_covered(covered));
         // The folder from the command line, now that it is scanned.
         if let Some(node) = self.open_soon.take() {
             cx.defer_in(window, move |this, window, cx| {

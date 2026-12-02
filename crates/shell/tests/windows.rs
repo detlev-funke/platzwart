@@ -381,3 +381,129 @@ fn explorer_context_menu() {
     println!("again in {:?}", started.elapsed());
     assert_eq!(again.entries().len(), menu.entries().len());
 }
+
+/// Which types Explorer can preview here (depends on installed programs);
+/// plain text always has Windows' own previewer.
+#[test]
+fn preview_handlers() {
+    use platzwart_shell::PreviewPane;
+    let found: Vec<String> = ["txt", "pdf", "docx", "xlsx", "pptx", "msg", "html", "xyz-unknown"]
+        .iter()
+        .map(|ext| format!("{ext}: {}", PreviewPane::has_handler(Path::new(&format!("a.{ext}")))))
+        .collect();
+    println!("{}", found.join(", "));
+    assert!(!PreviewPane::has_handler(Path::new("a.xyz-unknown")));
+}
+
+/// The preview pane starts Windows' text previewer for a `.txt` file inside
+/// a parent window that is never shown (nothing appears on screen). The
+/// test thread handles window messages meanwhile, like an app's UI thread.
+#[test]
+fn preview_pane_shows_text_invisibly() {
+    use platzwart_shell::{PreviewPane, PreviewStatus};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WS_OVERLAPPED,
+    };
+
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: a plain top-level window without WS_VISIBLE, never shown.
+    let parent = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            400,
+            300,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!parent.is_null());
+    let dir = TempDir::new("preview");
+    let file = dir.write("notiz.txt", "Hallo aus der Vorschau");
+
+    let pane = PreviewPane::new(parent as isize, 0x00FF_FFFF);
+    pane.place((0, 0, 400, 300), false);
+    pane.show(&file);
+    let started = std::time::Instant::now();
+    while pane.status() == PreviewStatus::Loading && started.elapsed() < std::time::Duration::from_secs(15) {
+        // SAFETY: a message loop step for this thread's (hidden) window.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    println!("status after {:?}: {:?}", started.elapsed(), pane.status());
+    assert_eq!(pane.status(), PreviewStatus::Showing);
+    pane.clear();
+    drop(pane);
+    // SAFETY: created above on this thread.
+    unsafe { DestroyWindow(parent) };
+}
+
+/// Like `preview_pane_shows_text_invisibly`, for a PDF. Depends on an
+/// installed PDF previewer (Edge's, Acrobat's), so only run on request:
+/// `cargo test -p platzwart-shell --test windows -- --ignored`.
+#[test]
+#[ignore]
+fn preview_pane_shows_pdf_invisibly() {
+    use platzwart_shell::{PreviewPane, PreviewStatus};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WS_OVERLAPPED,
+    };
+
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: a plain top-level window without WS_VISIBLE, never shown.
+    let parent = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            400,
+            300,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!parent.is_null());
+    let dir = TempDir::new("preview-pdf");
+    let pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+    let file = dir.write("seite.pdf", pdf);
+
+    let pane = PreviewPane::new(parent as isize, 0x00FF_FFFF);
+    pane.place((0, 0, 400, 300), false);
+    pane.show(&file);
+    let started = std::time::Instant::now();
+    while pane.status() == PreviewStatus::Loading && started.elapsed() < std::time::Duration::from_secs(30) {
+        // SAFETY: a message loop step for this thread's (hidden) window.
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    println!("status after {:?}: {:?}", started.elapsed(), pane.status());
+    assert_eq!(pane.status(), PreviewStatus::Showing);
+    pane.clear();
+    drop(pane);
+    // SAFETY: created above on this thread.
+    unsafe { DestroyWindow(parent) };
+}

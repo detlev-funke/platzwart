@@ -137,7 +137,7 @@ fn to_items(entries: &[MenuEntry], paths: &Rc<Vec<PathBuf>>, owner: isize, windo
 
 /// The native handle of `window` (an `HWND` on Windows), for dialogs the
 /// entries open; 0 if there is none.
-fn window_handle(window: &Window) -> isize {
+pub fn window_handle(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     // The trait's method, not gpui's own `window_handle`.
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {

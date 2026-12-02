@@ -10,14 +10,21 @@ use gpui_kit::{App, EntityId, Window};
 
 /// `dock_panel!(Type, "id", title)`: the id is stable; the title, usually a
 /// `tr!` call, is shown (and evaluated each time, so it follows the language).
+/// A block after the title adds methods of the dock's panel trait
+/// (`set_active`, `on_removed`, …).
 macro_rules! dock_panel {
     ($ty:ty, $name:literal, $title:expr) => {
+        dock_panel!($ty, $name, $title, {});
+    };
+    ($ty:ty, $name:literal, $title:expr, { $($extra:tt)* }) => {
         impl gpui_kit::EventEmitter<gpui_kit::component::dock::PanelEvent> for $ty {}
 
         impl gpui_kit::component::dock::BasePanel for $ty {
             fn panel_name(&self) -> &'static str {
                 $name
             }
+
+            $($extra)*
         }
 
         impl gpui_kit::component::dock::Panel for $ty {
