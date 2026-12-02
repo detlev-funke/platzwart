@@ -190,9 +190,10 @@ impl FolderTree {
     /// Show only these folders (search hits and their ancestors), or all.
     pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>, cx: &mut Context<Self>) {
         if let (Some(filter), Some(tree)) = (&filter, &self.tree) {
-            // Open the way to every hit, like a search result tree.
+            // Open the way down to the folder all hits have in common, no
+            // deeper: below it, the folders with hits show folded.
             let tree = tree.borrow();
-            self.expanded.extend(filter.iter().copied().filter(|&n| tree.node(n).is_dir()));
+            self.expanded.extend(common_root_path(&tree, filter));
         }
         self.filter = filter;
         self.refresh(cx);
@@ -756,6 +757,24 @@ impl FolderTree {
     }
 }
 
+/// The folders from the root down to the deepest one that holds everything
+/// in `visible` (hits and their ancestors): as long as a folder holds just
+/// one visible entry and that is a folder, the common root is further down.
+fn common_root_path(tree: &FsTree, visible: &HashSet<NodeId>) -> Vec<NodeId> {
+    let mut path = vec![tree.root()];
+    let mut node = tree.root();
+    loop {
+        let mut inside = tree.live_children(node).filter(|c| visible.contains(c));
+        match (inside.next(), inside.next()) {
+            (Some(only), None) if tree.node(only).is_dir() => {
+                path.push(only);
+                node = only;
+            }
+            _ => return path,
+        }
+    }
+}
+
 /// Subfolders of `id`, by name like Explorer, restricted to `filter` if set.
 fn subfolders(
     tree: &FsTree,
@@ -856,4 +875,39 @@ pub fn folder_menu(
         menu = menu.separator().item(item(tr!("Properties"), Command::Properties));
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::common_root_path;
+    use platzwart_core::search::with_ancestors;
+    use std::fs;
+
+    /// A search opens the tree only down to the folder the hits share.
+    #[test]
+    fn search_opens_down_to_the_common_root() {
+        let root = std::env::temp_dir().join(format!("platzwart-common-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/b/c/deep")).unwrap();
+        fs::create_dir_all(root.join("a/b/d")).unwrap();
+        fs::write(root.join("a/b/c/deep/x.txt"), "x").unwrap();
+        fs::write(root.join("a/b/d/y.txt"), "y").unwrap();
+        fs::write(root.join("a/z.txt"), "z").unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let find = |path: &str| tree.find_path(&root.join(path)).unwrap();
+        let name = |ids: &[platzwart_core::NodeId]| ids.iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>();
+
+        let two = with_ancestors(&tree, &[find("a/b/c/deep/x.txt"), find("a/b/d/y.txt")]);
+        let path = common_root_path(&tree, &two);
+        assert_eq!(name(&path[2..]), ["a", "b"], "c and d stay folded");
+
+        // A hit directly in a folder stops there.
+        let near = with_ancestors(&tree, &[find("a/z.txt"), find("a/b/d/y.txt")]);
+        assert_eq!(name(&common_root_path(&tree, &near)[2..]), ["a"]);
+
+        // A single hit: down to its folder.
+        let one = with_ancestors(&tree, &[find("a/b/c/deep/x.txt")]);
+        assert_eq!(name(&common_root_path(&tree, &one)[2..]), ["a", "b", "c", "deep"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
