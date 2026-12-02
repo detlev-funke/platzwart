@@ -144,5 +144,17 @@
   "The selected file: text and code, images, documents": "Het geselecteerde bestand: tekst en code, afbeeldingen, documenten",
   "Show source": "Bron tonen",
   "Show formatted": "Opgemaakt tonen",
-  "Slide {number}": "Dia {number}"
+  "Slide {number}": "Dia {number}",
+  "A console in the folder shown – choose the shell:": "Een console in de getoonde map – kies de shell:",
+  "A shell in the folder shown: PowerShell, Command Prompt and more": "Een shell in de getoonde map: PowerShell, Opdrachtprompt en meer",
+  "Command Prompt": "Opdrachtprompt",
+  "Console": "Console",
+  "New console – the shell is remembered": "Nieuwe console – de shell wordt onthouden",
+  "No shell found.": "Geen shell gevonden.",
+  "No terminal could be opened: {error}": "Er kon geen terminal worden geopend: {error}",
+  "Open in console": "Openen in console",
+  "Open in terminal window": "Openen in terminalvenster",
+  "Open the folder in a terminal window": "De map openen in een terminalvenster",
+  "ended": "beëindigd",
+  "{shell} could not be started: {error}": "{shell} kon niet worden gestart: {error}"
 }

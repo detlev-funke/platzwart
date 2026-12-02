@@ -31,6 +31,7 @@ use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
+use crate::console_panel::{self, ConsolePanel};
 use crate::preview_panel::PreviewPanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
@@ -84,10 +85,12 @@ enum PanelKind {
     Treemap,
     Details,
     Preview,
+    Console,
 }
 
 impl PanelKind {
-    const ALL: [PanelKind; 4] = [PanelKind::Folders, PanelKind::Treemap, PanelKind::Details, PanelKind::Preview];
+    const ALL: [PanelKind; 5] =
+        [PanelKind::Folders, PanelKind::Treemap, PanelKind::Details, PanelKind::Preview, PanelKind::Console];
 
     /// The name shown on its tab and in the menus.
     fn label(self) -> &'static str {
@@ -96,6 +99,7 @@ impl PanelKind {
             PanelKind::Treemap => tr!("Treemap"),
             PanelKind::Details => tr!("Details"),
             PanelKind::Preview => tr!("Preview"),
+            PanelKind::Console => tr!("Console"),
         }
     }
 }
@@ -186,6 +190,7 @@ pub struct Platzwart {
     treemap: Entity<TreemapView>,
     details: Entity<DetailsPanel>,
     preview: Entity<PreviewPanel>,
+    console: Entity<ConsolePanel>,
     views: Vec<FileView>,
     /// The file view navigation, status bar, treemap and details follow.
     active: usize,
@@ -250,6 +255,11 @@ impl Platzwart {
         let treemap = cx.new(TreemapView::new);
         let details = cx.new(DetailsPanel::new);
         let preview = cx.new(PreviewPanel::new);
+        let console = cx.new(ConsolePanel::new);
+        let app = cx.entity().downgrade();
+        console.update(cx, |console, _| {
+            console.set_folder_source(Rc::new(move |cx| app.upgrade().and_then(|app| app.read(cx).current_folder_path())));
+        });
 
         // Context menus, shortcuts and drops in the panels call back into the app.
         let weak = cx.entity().downgrade();
@@ -288,6 +298,7 @@ impl Platzwart {
         panels::register(treemap.entity_id(), frame(PanelKind::Treemap));
         panels::register(details.entity_id(), frame(PanelKind::Details));
         panels::register(preview.entity_id(), frame(PanelKind::Preview));
+        panels::register(console.entity_id(), frame(PanelKind::Console));
         let rename = cx.new(|cx| RenamePanel::new(window, cx));
         panels::register(
             rename.entity_id(),
@@ -429,6 +440,7 @@ impl Platzwart {
             treemap,
             details,
             preview,
+            console,
             views: Vec::new(),
             active: 0,
             current: 0,
@@ -846,6 +858,12 @@ impl Platzwart {
         (parent != NO_NODE).then_some(parent)
     }
 
+    /// The folder shown, as a path (`None` on "This PC").
+    fn current_folder_path(&self) -> Option<PathBuf> {
+        let tree = self.tree.as_ref()?.borrow();
+        (self.current != tree.root()).then(|| tree.path(self.current))
+    }
+
     fn open_folder(&mut self, node: NodeId, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         if !tree.borrow().node(node).is_dir() {
@@ -1066,6 +1084,16 @@ impl Platzwart {
             Command::Up => self.go_up(window, cx),
             Command::OpenWith => shell::open_with(&path),
             Command::Reveal => shell::reveal(&path, cx),
+            Command::OpenConsole | Command::OpenTerminal => {
+                // A file: the folder it is in.
+                let dir = if tree.borrow().node(node).is_dir() { path.clone() } else { path.parent().map(PathBuf::from).unwrap_or_default() };
+                if command == Command::OpenConsole {
+                    self.set_panel_open(PanelKind::Console, true, window, cx);
+                    self.console.update(cx, |c, cx| c.open_at(dir, window, cx));
+                } else if let Err(err) = console_panel::open_external(&dir) {
+                    self.message = Some(tr!("No terminal could be opened: {error}", error = err).into());
+                }
+            }
             Command::CopyPath => {
                 let text: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
@@ -2399,6 +2427,7 @@ impl Platzwart {
             treemap: self.panel_open(PanelKind::Treemap, cx),
             details: self.panel_open(PanelKind::Details, cx),
             preview: self.panel_open(PanelKind::Preview, cx),
+            console: self.panel_open(PanelKind::Console, cx),
             right_split,
         }
     }
@@ -2421,6 +2450,7 @@ impl Platzwart {
             (PanelKind::Treemap, layout.treemap),
             (PanelKind::Details, layout.details),
             (PanelKind::Preview, layout.preview),
+            (PanelKind::Console, layout.console),
         ] {
             if open != self.panel_open(kind, cx) {
                 self.set_panel_open(kind, open, window, cx);
@@ -2455,6 +2485,7 @@ impl Platzwart {
             PanelKind::Treemap => PanelId::from(self.treemap.entity_id()),
             PanelKind::Details => PanelId::from(self.details.entity_id()),
             PanelKind::Preview => PanelId::from(self.preview.entity_id()),
+            PanelKind::Console => PanelId::from(self.console.entity_id()),
         }
     }
 
@@ -2466,22 +2497,29 @@ impl Platzwart {
         if self.panel_open(kind, cx) == open {
             return;
         }
-        let (folders, treemap, details, preview) =
-            (self.folders.clone(), self.treemap.clone(), self.details.clone(), self.preview.clone());
+        let (folders, treemap, details, preview, console) =
+            (self.folders.clone(), self.treemap.clone(), self.details.clone(), self.preview.clone(), self.console.clone());
         self.dock.update(cx, |area, cx| match (kind, open) {
             (PanelKind::Folders, false) => area.remove_panel(folders, window, cx),
             (PanelKind::Treemap, false) => area.remove_panel(treemap, window, cx),
             (PanelKind::Details, false) => area.remove_panel(details, window, cx),
             (PanelKind::Preview, false) => area.remove_panel(preview, window, cx),
+            (PanelKind::Console, false) => area.remove_panel(console, window, cx),
             (PanelKind::Folders, true) => area.add_panel_view(panel_handle(folders), DockPlacement::Left, None, window, cx),
             (PanelKind::Treemap, true) => area.add_panel_view(panel_handle(treemap), DockPlacement::Right, None, window, cx),
             (PanelKind::Details, true) => area.add_panel_view(panel_handle(details), DockPlacement::Right, None, window, cx),
             (PanelKind::Preview, true) => area.add_panel_view(panel_handle(preview), DockPlacement::Right, None, window, cx),
+            (PanelKind::Console, true) => area.add_panel_view(panel_handle(console), DockPlacement::Bottom, None, window, cx),
         });
         self.tidy_docks(window, cx);
         // A preview opened shows the selection right away.
         if kind == PanelKind::Preview && open {
             self.update_details(cx);
+        }
+        // A console opened without one running starts one in the folder shown.
+        if kind == PanelKind::Console && open && !self.console.read(cx).has_sessions() {
+            let dir = self.current_folder_path().unwrap_or_default();
+            self.console.update(cx, |c, cx| c.open_at(dir, window, cx));
         }
         cx.notify();
     }
@@ -2980,6 +3018,14 @@ impl Platzwart {
             .tooltip(tr!("All files below the folder in one list (while searching: all matches below it)"))
             .selected(self.flat)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_flat(cx)));
+        let console_open = self.panel_open(PanelKind::Console, cx);
+        let console = Button::new("console")
+            .ghost()
+            .icon(Icon::new(IconName::SquareTerminal))
+            .label(PanelKind::Console.label())
+            .tooltip(tr!("A shell in the folder shown: PowerShell, Command Prompt and more"))
+            .selected(console_open)
+            .on_click(cx.listener(move |this, _, window, cx| this.set_panel_open(PanelKind::Console, !console_open, window, cx)));
         let preview_open = self.panel_open(PanelKind::Preview, cx);
         let preview = Button::new("preview")
             .ghost()
@@ -3020,6 +3066,7 @@ impl Platzwart {
             .child(treemap)
             .child(details)
             .child(preview)
+            .child(console)
             .child(self.render_settings(window, cx))
             .into_any_element()
     }
@@ -3188,6 +3235,10 @@ impl Render for Platzwart {
         v_flex()
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // The console gets every key (F5, Ctrl+Z, Alt+arrows mean something there).
+                if this.console.read(cx).is_focused(window, cx) {
+                    return;
+                }
                 let k = &event.keystroke;
                 let ctrl = k.modifiers.control || k.modifiers.platform;
                 // F5 reads the folder shown again (on "This PC": everything).

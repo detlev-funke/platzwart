@@ -42,6 +42,10 @@ pub enum Command {
     Extract { into_folder: bool },
     /// Create a folder or file in the given folder (in the folder a file sits in).
     New(NewKind),
+    /// A shell in the console panel, in the folder (or the folder a file sits in).
+    OpenConsole,
+    /// A terminal window of the system there.
+    OpenTerminal,
 }
 
 /// Runs a [`Command`]; set by the app on the views that offer menus.

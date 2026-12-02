@@ -18,6 +18,9 @@ image = { version = "0.25", default-features = false }
 smallvec = "1"
 # The native window handle, for dialogs opened by Explorer menu entries.
 raw-window-handle = "0.6"
+# The console panel: terminal state and escape sequences, the shell in a pseudo console (ConPTY).
+alacritty_terminal = "0.26"
+async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

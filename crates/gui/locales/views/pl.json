@@ -154,5 +154,17 @@
   "The selected file: text and code, images, documents": "Wybrany plik: tekst i kod, obrazy, dokumenty",
   "Show source": "Pokaż źródło",
   "Show formatted": "Pokaż sformatowane",
-  "Slide {number}": "Slajd {number}"
+  "Slide {number}": "Slajd {number}",
+  "A console in the folder shown – choose the shell:": "Konsola w pokazanym folderze – wybierz powłokę:",
+  "A shell in the folder shown: PowerShell, Command Prompt and more": "Powłoka w pokazanym folderze: PowerShell, Wiersz polecenia i inne",
+  "Command Prompt": "Wiersz polecenia",
+  "Console": "Konsola",
+  "New console – the shell is remembered": "Nowa konsola – powłoka zostanie zapamiętana",
+  "No shell found.": "Nie znaleziono powłoki.",
+  "No terminal could be opened: {error}": "Nie udało się otworzyć terminala: {error}",
+  "Open in console": "Otwórz w konsoli",
+  "Open in terminal window": "Otwórz w oknie terminala",
+  "Open the folder in a terminal window": "Otwórz folder w oknie terminala",
+  "ended": "zakończona",
+  "{shell} could not be started: {error}": "Nie udało się uruchomić {shell}: {error}"
 }

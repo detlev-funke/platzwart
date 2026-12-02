@@ -65,6 +65,7 @@ gpui_kit::assets::icon_assets!(
         Scissors,
         Search,
         Settings,
+        SquareTerminal,
         Star,
         TextCursorInput,
         Undo2,

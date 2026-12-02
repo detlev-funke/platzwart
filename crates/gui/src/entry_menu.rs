@@ -64,6 +64,9 @@ pub fn build(
     if target.is_dir && target.can_pin {
         menu = menu.item(item(tr!("Pin to Quick access"), IconName::Pin, Command::Pin));
     }
+    menu = menu
+        .item(item(tr!("Open in console"), IconName::SquareTerminal, Command::OpenConsole))
+        .item(item(tr!("Open in terminal window"), IconName::AppWindow, Command::OpenTerminal));
     // Explorer's entries right below: what installed programs offer.
     if !explorer.is_empty() {
         menu = menu.separator();

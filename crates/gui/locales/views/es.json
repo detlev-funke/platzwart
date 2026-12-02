@@ -144,5 +144,17 @@
   "The selected file: text and code, images, documents": "El archivo seleccionado: texto y código, imágenes, documentos",
   "Show source": "Mostrar código fuente",
   "Show formatted": "Mostrar con formato",
-  "Slide {number}": "Diapositiva {number}"
+  "Slide {number}": "Diapositiva {number}",
+  "A console in the folder shown – choose the shell:": "Una consola en la carpeta mostrada – elige el shell:",
+  "A shell in the folder shown: PowerShell, Command Prompt and more": "Un shell en la carpeta mostrada: PowerShell, Símbolo del sistema y más",
+  "Command Prompt": "Símbolo del sistema",
+  "Console": "Consola",
+  "New console – the shell is remembered": "Consola nueva – el shell se recuerda",
+  "No shell found.": "No se encontró ningún shell.",
+  "No terminal could be opened: {error}": "No se pudo abrir ningún terminal: {error}",
+  "Open in console": "Abrir en la consola",
+  "Open in terminal window": "Abrir en una ventana de terminal",
+  "Open the folder in a terminal window": "Abrir la carpeta en una ventana de terminal",
+  "ended": "terminado",
+  "{shell} could not be started: {error}": "No se pudo iniciar {shell}: {error}"
 }
