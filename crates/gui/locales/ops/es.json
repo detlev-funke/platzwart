@@ -116,8 +116,8 @@
   "Backups": "Copias de seguridad",
   "Office lock files": "Archivos de bloqueo de Office",
   "Often left out": "Excluidos a menudo",
-  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” under “Search groups”. To use it, switch it on there or in the expanded search, or type @ in the search field and pick it from the list.": "Un grupo propio reúne chips bajo un nombre. Créalo aquí, o activa chips en el campo de búsqueda y elige «Guardar como grupo …» en «Grupos de búsqueda». Para usarlo, actívalo allí o en la búsqueda ampliada, o escribe @ en el campo de búsqueda y elígelo de la lista.",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Mientras escribes, una lista bajo el campo sugiere grupos y extensiones, cada uno con su contenido; ↓ en un campo vacío los muestra todos.",
-  "A click switches a group on or off for the search. In the field: @name, *.pdf or folder/ – ↓ lists suggestions.": "Un clic activa o desactiva un grupo para la búsqueda. En el campo: @nombre, *.pdf o carpeta/ – ↓ muestra sugerencias.",
-  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "carpeta/ · *.ext · nombre* · @grupo – ↓ muestra sugerencias"
+  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "carpeta/ · *.ext · nombre* · @grupo – ↓ muestra sugerencias",
+  "Type a code into the search field or the exclusions – or click a group to add it to the search.": "Escribe un código en el campo de búsqueda o en las exclusiones, o haz clic en un grupo para añadirlo a la búsqueda.",
+  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un grupo propio reúne chips bajo un nombre; su código es el nombre sin espacios («Mi C++» es @MiC++). Créalo aquí, o activa chips en el campo de búsqueda y elige «Guardar como grupo …» tras el botón de información. Para usarlo, escribe su código en el campo de búsqueda o en las exclusiones."
 }

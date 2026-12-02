@@ -134,8 +134,8 @@
   "Backups": "Kopie zapasowe",
   "Office lock files": "Pliki blokady Office",
   "Often left out": "Często wykluczane",
-  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” under “Search groups”. To use it, switch it on there or in the expanded search, or type @ in the search field and pick it from the list.": "Własna grupa łączy chipy pod jedną nazwą. Utwórz ją tutaj albo włącz chipy w polu wyszukiwania i wybierz „Zapisz jako grupę …” w „Grupach wyszukiwania”. Aby jej użyć, włącz ją tam lub w rozszerzonym wyszukiwaniu albo wpisz @ w polu wyszukiwania i wybierz ją z listy.",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Podczas pisania lista pod polem podpowiada grupy i rozszerzenia, każde z zawartością; ↓ w pustym polu pokazuje wszystkie.",
-  "A click switches a group on or off for the search. In the field: @name, *.pdf or folder/ – ↓ lists suggestions.": "Kliknięcie włącza lub wyłącza grupę dla wyszukiwania. W polu: @nazwa, *.pdf lub folder/ – ↓ pokazuje podpowiedzi.",
-  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "folder/ · *.ext · nazwa* · @grupa – ↓ pokazuje podpowiedzi"
+  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "folder/ · *.ext · nazwa* · @grupa – ↓ pokazuje podpowiedzi",
+  "Type a code into the search field or the exclusions – or click a group to add it to the search.": "Wpisz kod w polu wyszukiwania lub w wykluczeniach – albo kliknij grupę, aby dodać ją do wyszukiwania.",
+  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Własna grupa łączy chipy pod jedną nazwą; jej kod to nazwa bez spacji („Mój C++” to @MójC++). Utwórz ją tutaj albo włącz chipy w polu wyszukiwania i wybierz „Zapisz jako grupę …” za przyciskiem informacji. Aby jej użyć, wpisz jej kod w polu wyszukiwania lub w wykluczeniach."
 }

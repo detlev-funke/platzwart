@@ -6,8 +6,9 @@
 //! - `*.pdf` or `.pdf` – an extension (`*` and `?` allowed: `*.c*`),
 //! - `Projekte/` (or `Projekte\`) – everything somewhere inside folders of
 //!   that name,
-//! - `@code` – a group of types (also from the "File types" menu), or a
-//!   group of one's own, saved from chips ("Save as group …").
+//! - `@code` – a group of types by its short code (`@doc`, `@img`, …), or
+//!   a group of one's own by its name (spaces left out), saved from chips
+//!   ("Save as group …"). The info button lists them all.
 //!
 //! Extensions and groups widen each other (any of them), folders too; the
 //! two kinds narrow each other. A chip clicked is switched off (and on
@@ -16,7 +17,7 @@
 use std::sync::{LazyLock, Mutex};
 
 use platzwart_core::browse;
-use platzwart_core::search::{TYPE_GROUPS, type_group};
+use platzwart_core::search::{type_group, type_group_code};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipKind {
@@ -38,14 +39,10 @@ impl ChipKind {
     pub fn parse(word: &str) -> Option<Self> {
         let word = word.trim();
         if let Some(group) = word.strip_prefix('@') {
-            let group = group.to_lowercase();
-            let built_in = TYPE_GROUPS
-                .iter()
-                .map(|(key, _)| *key)
-                .find(|key| *key == group || group_label(key).to_lowercase() == group)
-                .map(ChipKind::Group);
-            return built_in
-                .or_else(|| own_groups().into_iter().find(|g| g.name.to_lowercase() == group).map(|g| ChipKind::Own(g.name)));
+            // Its own groups first: a name the user gave wins.
+            let code = own_code(group).to_lowercase();
+            let own = own_groups().into_iter().find(|g| own_code(&g.name).to_lowercase() == code).map(|g| ChipKind::Own(g.name));
+            return own.or_else(|| type_group_code(group).map(ChipKind::Group));
         }
         if let Some(folder) = word.strip_suffix(['/', '\\']) {
             return (!folder.is_empty() && !folder.contains(['/', '\\'])).then(|| ChipKind::Folder(folder.to_string()));
@@ -58,13 +55,22 @@ impl ChipKind {
         valid.then(|| ChipKind::Extension(extension.to_lowercase()))
     }
 
-    /// As shown on the chip.
+    /// As shown on the chip: groups by their code.
     pub fn label(&self) -> String {
         match self {
             ChipKind::Extension(ext) => format!("*.{ext}"),
             ChipKind::Folder(name) => format!("{name}/"),
+            ChipKind::Group(key) => format!("@{key}"),
+            ChipKind::Own(name) => format!("@{}", own_code(name)),
+        }
+    }
+
+    /// A group's name in words (the others: their label).
+    pub fn name(&self) -> String {
+        match self {
             ChipKind::Group(key) => group_label(key).to_string(),
             ChipKind::Own(name) => name.clone(),
+            other => other.label(),
         }
     }
 
@@ -82,6 +88,13 @@ impl ChipKind {
         match self {
             ChipKind::Extension(ext) => tr!("Files ending in .{ext}", ext = ext),
             ChipKind::Folder(name) => tr!("Everything inside folders named “{name}”", name = name),
+            ChipKind::Group(_) | ChipKind::Own(_) => format!("{}: {}", self.name(), self.holds()),
+        }
+    }
+
+    /// What a group holds (`*.rs, *.c, …`); others: nothing.
+    pub fn holds(&self) -> String {
+        match self {
             ChipKind::Group(key) => {
                 let extensions: Vec<String> = type_group(key).unwrap_or_default().iter().map(|e| format!("*.{e}")).collect();
                 extensions.join(", ")
@@ -90,21 +103,28 @@ impl ChipKind {
                 let members = own_group(name).map(|g| g.members).unwrap_or_default();
                 members.iter().map(ChipKind::label).collect::<Vec<_>>().join(", ")
             }
+            _ => String::new(),
         }
     }
+}
+
+/// A group of one's own as typed: its name without spaces (`Mein C++` is
+/// `@MeinC++`).
+pub fn own_code(name: &str) -> String {
+    name.split_whitespace().collect()
 }
 
 /// The name of a built-in type group, in the UI language.
 pub fn group_label(key: &str) -> &'static str {
     match key {
         "code" => tr!("Source code"),
-        "documents" => tr!("Documents"),
-        "spreadsheets" => tr!("Spreadsheets"),
-        "images" => tr!("Images"),
-        "videos" => tr!("Videos"),
-        "music" => tr!("Music"),
-        "archives" => tr!("Archives"),
-        "programs" => tr!("Programs"),
+        "doc" => tr!("Documents"),
+        "sheet" => tr!("Spreadsheets"),
+        "img" => tr!("Images"),
+        "video" => tr!("Videos"),
+        "audio" => tr!("Music"),
+        "zip" => tr!("Archives"),
+        "exe" => tr!("Programs"),
         _ => "",
     }
 }
@@ -291,6 +311,9 @@ mod tests {
         assert_eq!(ChipKind::parse("Projekte/"), Some(ChipKind::Folder("Projekte".into())));
         assert_eq!(ChipKind::parse("src\\"), Some(ChipKind::Folder("src".into())));
         assert_eq!(ChipKind::parse("@code"), Some(ChipKind::Group("code")));
+        // Short codes, any case; the earlier long ones still count.
+        assert_eq!(ChipKind::parse("@IMG"), Some(ChipKind::Group("img")));
+        assert_eq!(ChipKind::parse("@documents"), Some(ChipKind::Group("doc")));
         for text in ["rechnung", "foto.jpg", "IMG_2023", "@nothing", "a/b/", ".", "*."] {
             assert_eq!(ChipKind::parse(text), None, "{text}");
         }
@@ -315,7 +338,7 @@ mod tests {
         let chips = [
             Chip { kind: ChipKind::Extension("pdf".into()), on: true },
             Chip { kind: ChipKind::Folder("tmp".into()), on: false },
-            Chip { kind: ChipKind::Group("music"), on: true },
+            Chip { kind: ChipKind::Group("audio"), on: true },
         ];
         let (extensions, folders) = filters(&chips);
         assert!(extensions.contains(&"pdf".to_string()) && extensions.contains(&"mp3".to_string()));
@@ -328,11 +351,12 @@ mod tests {
             ChipKind::Extension("h".into()),
             ChipKind::Extension("cpp".into()),
             ChipKind::Folder("src".into()),
-            ChipKind::Group("music"),
+            ChipKind::Group("audio"),
         ];
         let group = save_group("  Mein C++ ", &chips).unwrap();
         assert_eq!(group, ChipKind::Own("Mein C++".into()));
-        assert_eq!(group.label(), "Mein C++");
+        assert_eq!(group.label(), "@MeinC++");
+        assert_eq!(ChipKind::parse("@meinc++"), Some(group.clone()));
         assert!(group.explain().contains("*.cpp") && group.explain().contains("src/"));
         let (extensions, folders) = filters(&[Chip { kind: group.clone(), on: true }]);
         assert!(extensions.contains(&"h".to_string()) && extensions.contains(&"mp3".to_string()));
@@ -345,7 +369,7 @@ mod tests {
 
         // The file keeps them as typed.
         let saved = [OwnGroup { name: "Web Sachen".into(), members: chips.to_vec() }];
-        assert_eq!(groups_text(&saved), "Web Sachen\t*.h *.cpp src/ @music\n");
+        assert_eq!(groups_text(&saved), "Web Sachen\t*.h *.cpp src/ @audio\n");
         assert_eq!(parse_groups(&groups_text(&saved)), saved);
     }
 }

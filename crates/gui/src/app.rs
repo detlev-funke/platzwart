@@ -403,7 +403,6 @@ impl Platzwart {
             cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {
                 ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
                 ExclusionEditorEvent::Reset => this.reset_search(window, cx),
-                ExclusionEditorEvent::ManageGroups => this.manage_groups(window, cx),
             }),
             // A suggestion taken below the search field becomes a chip.
             cx.subscribe(&search_help, |this, _, event: &ChipHelpEvent, cx| {
@@ -2036,24 +2035,6 @@ impl Platzwart {
         cx.notify();
     }
 
-    /// The search groups switched on in the search field.
-    fn groups_in_use(&self) -> Vec<ChipKind> {
-        self.search_chips
-            .iter()
-            .filter(|c| c.on && matches!(c.kind, ChipKind::Group(_) | ChipKind::Own(_)))
-            .map(|c| c.kind.clone())
-            .collect()
-    }
-
-    /// A group clicked among all groups: in use, it leaves the search
-    /// field; otherwise it joins it (or is switched on there).
-    fn toggle_group(&mut self, group: ChipKind, cx: &mut Context<Self>) {
-        match self.search_chips.iter().position(|c| c.kind == group) {
-            Some(ix) if self.search_chips[ix].on => self.remove_chip(ix, cx),
-            _ => self.add_chip(group, cx),
-        }
-    }
-
     /// The dialog for one's own search groups.
     fn manage_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
@@ -2064,21 +2045,6 @@ impl Platzwart {
                 weak.update(cx, |this, cx| this.groups_changed(cx)).ok();
             }),
         );
-    }
-
-    /// The search groups as chips to switch on and off (the expanded search).
-    fn render_group_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.entity().downgrade();
-        let toggle: chip_help::Toggle = Rc::new(move |group, _, cx| {
-            weak.update(cx, |this, cx| this.toggle_group(group, cx)).ok();
-        });
-        let muted = cx.theme().muted_foreground;
-        h_flex()
-            .gap_2()
-            .items_start()
-            .child(div().flex_shrink_0().pt_0p5().text_xs().text_color(muted).child(tr!("Search groups")))
-            .child(chip_help::group_toggles("card-group", &chip_help::all_groups(), &self.groups_in_use(), toggle, cx).flex_1())
-            .into_any_element()
     }
 
     fn toggle_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -3038,7 +3004,7 @@ impl Platzwart {
         let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded);
 
         let chips: Vec<AnyElement> = self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect();
-        let types = self.render_groups_popover(cx);
+        let types = self.render_groups_info(cx);
         let field_empty = self.search_line.read(cx).value().is_empty();
 
         let frame = field_frame(focused, cx)
@@ -3065,16 +3031,14 @@ impl Platzwart {
         chip_help::keys(frame, &self.search_help).into_any_element()
     }
 
-    /// "Search groups": all groups as chips to switch on and off for the
-    /// search, a short guide, saving and managing one's own.
-    fn render_groups_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let in_use = self.groups_in_use().len();
-        let label = if in_use > 0 { format!("{} ({in_use})", tr!("Search groups")) } else { tr!("Search groups").to_string() };
-        let trigger = Button::new("file-types")
+    /// The info button: all search groups with their codes (typed as
+    /// `@code`) and what they hold – a click adds one to the search –, and
+    /// saving and managing one's own.
+    fn render_groups_info(&self, cx: &mut Context<Self>) -> AnyElement {
+        let trigger = Button::new("group-info")
             .xsmall()
             .ghost()
-            .icon(Icon::new(IconName::FileType))
-            .label(label)
+            .icon(Icon::new(IconName::Info))
             .tooltip(tr!("File types and your own search groups – or type *.pdf, folder/ or @group"));
         let weak = cx.entity().downgrade();
         Popover::new("search-groups")
@@ -3083,42 +3047,55 @@ impl Platzwart {
             .content(move |_, _, cx| {
                 let Some(app) = weak.upgrade() else { return div().into_any_element() };
                 let popover = cx.entity().downgrade();
-                let (in_use, can_save) = {
-                    let app = app.read(cx);
-                    (app.groups_in_use(), app.search_chips.iter().any(|c| c.on))
-                };
-                let toggle: chip_help::Toggle = {
-                    let (app, popover) = (app.downgrade(), popover.clone());
-                    Rc::new(move |group, _, cx| {
-                        app.update(cx, |this, cx| this.toggle_group(group, cx)).ok();
-                        popover.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                };
+                let can_save = app.read(cx).search_chips.iter().any(|c| c.on);
                 let theme = cx.theme().clone();
-                let heading = |text: &'static str| div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(text);
+                let muted = theme.muted_foreground;
+                let mono = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+                let heading = |text: &'static str| div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text);
+                let row = |ix: usize, group: ChipKind| {
+                    let (app, popover) = (app.downgrade(), popover.clone());
+                    let color = chip_help::Look::of(&group).color();
+                    h_flex()
+                        .id(("group-info", ix))
+                        .gap_2()
+                        .px_1()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .child(div().w(px(84.)).flex_shrink_0().overflow_hidden().text_ellipsis().font_family(mono).text_color(color).child(group.label()))
+                        .child(div().w(px(110.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name()))
+                        .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(group.holds()))
+                        .on_click(move |_, window, cx| {
+                            app.update(cx, |this, cx| this.add_chip(group.clone(), cx)).ok();
+                            popover.update(cx, |p, cx| p.dismiss(window, cx)).ok();
+                        })
+                };
                 let (types, own): (Vec<ChipKind>, Vec<ChipKind>) =
                     chip_help::all_groups().into_iter().partition(|g| matches!(g, ChipKind::Group(_)));
-                let own_part = if own.is_empty() {
-                    div().text_xs().text_color(theme.muted_foreground).child(tr!("None yet – switch on chips, then “Save as group …”"))
+                let first_own = types.len();
+                let own_rows: Vec<AnyElement> = if own.is_empty() {
+                    vec![div().px_1().text_xs().text_color(muted).child(tr!("None yet – switch on chips, then “Save as group …”")).into_any_element()]
                 } else {
-                    chip_help::group_toggles("popover-own", &own, &in_use, toggle.clone(), cx)
+                    own.into_iter().enumerate().map(|(ix, g)| row(first_own + ix, g).into_any_element()).collect()
                 };
                 let (save_app, save_popover) = (app.downgrade(), popover.clone());
-                let (manage_app, manage_popover) = (app.downgrade(), popover);
+                let (manage_app, manage_popover) = (app.downgrade(), popover.clone());
                 v_flex()
-                    .w(zoom::scaled(400., cx))
-                    .gap_2()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(tr!(
-                        "A click switches a group on or off for the search. In the field: @name, *.pdf or folder/ – ↓ lists suggestions."
+                    .w(zoom::scaled(460., cx))
+                    .gap_0p5()
+                    .child(div().px_1().text_xs().text_color(muted).child(tr!(
+                        "Type a code into the search field or the exclusions – or click a group to add it to the search."
                     )))
                     .child(heading(tr!("File types")))
-                    .child(chip_help::group_toggles("popover-type", &types, &in_use, toggle, cx))
+                    .children(types.into_iter().enumerate().map(|(ix, g)| row(ix, g)))
                     .child(heading(tr!("Your groups")))
-                    .child(own_part)
+                    .children(own_rows)
                     .child(
                         h_flex()
+                            .mt_1()
                             .gap_1()
-                            .pt_2()
+                            .pt_1()
                             .border_t_1()
                             .border_color(theme.border)
                             .child(
@@ -3240,7 +3217,6 @@ impl Platzwart {
                             .min_w(px(260.))
                             .gap_1()
                             .child(options)
-                            .child(self.render_group_row(cx))
                             .child(div().flex_1().min_h(zoom::scaled(96., cx)).child(Textarea::new(&self.terms).h_full())),
                     )
                     .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone())),

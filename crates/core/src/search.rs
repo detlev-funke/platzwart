@@ -33,7 +33,8 @@ pub struct SearchOptions {
     pub folders: Vec<String>,
 }
 
-/// Built-in groups of file types for the search: a key and the extensions.
+/// Built-in groups of file types for the search: a short code (typed as
+/// `@code`) and the extensions.
 pub const TYPE_GROUPS: &[(&str, &[&str])] = &[
     (
         "code",
@@ -42,14 +43,33 @@ pub const TYPE_GROUPS: &[(&str, &[&str])] = &[
             "kt", "kts", "go", "rb", "php", "swift", "m", "mm", "lua", "sh", "ps1", "sql", "scala", "dart", "vue", "svelte",
         ],
     ),
-    ("documents", &["pdf", "doc", "docx", "odt", "rtf", "txt", "md"]),
-    ("spreadsheets", &["xls", "xlsx", "ods", "csv"]),
-    ("images", &["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "tif", "tiff", "ico", "raw", "cr2", "nef", "dng"]),
-    ("videos", &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg"]),
-    ("music", &["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma"]),
-    ("archives", &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst"]),
-    ("programs", &["exe", "msi", "dll", "bat", "cmd", "com"]),
+    ("doc", &["pdf", "doc", "docx", "odt", "rtf", "txt", "md"]),
+    ("sheet", &["xls", "xlsx", "ods", "csv"]),
+    ("img", &["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "tif", "tiff", "ico", "raw", "cr2", "nef", "dng"]),
+    ("video", &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg"]),
+    ("audio", &["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma"]),
+    ("zip", &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst"]),
+    ("exe", &["exe", "msi", "dll", "bat", "cmd", "com"]),
 ];
+
+/// Earlier, longer codes, still understood (saved groups and exclusions
+/// may hold them).
+const OLD_GROUP_CODES: &[(&str, &str)] = &[
+    ("documents", "doc"),
+    ("spreadsheets", "sheet"),
+    ("images", "img"),
+    ("videos", "video"),
+    ("music", "audio"),
+    ("archives", "zip"),
+    ("programs", "exe"),
+];
+
+/// The built-in group with this code (or an earlier one), any case.
+pub fn type_group_code(code: &str) -> Option<&'static str> {
+    let code = code.to_lowercase();
+    let old = OLD_GROUP_CODES.iter().find(|(old, _)| *old == code).map(|(_, new)| *new);
+    TYPE_GROUPS.iter().map(|(key, _)| *key).find(|key| *key == code || Some(*key) == old)
+}
 
 /// The extensions of the built-in group `key`.
 pub fn type_group(key: &str) -> Option<&'static [&'static str]> {

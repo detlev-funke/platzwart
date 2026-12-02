@@ -1,5 +1,5 @@
 //! Typing help for the chip fields (search, exclusions, a group's members)
-//! and the search groups as chips to switch on and off.
+//! (groups are typed by their short code: `@code`, `@doc`, `@img`, …).
 //!
 //! While a word is typed, a list below the field shows what it may become,
 //! each with what it means: `@co` the search groups (and what they hold),
@@ -9,7 +9,6 @@
 //! ↑/↓ choose, Enter takes the chosen one (for `@…` the first is chosen at
 //! once), Tab the chosen or first one, Escape closes the list.
 
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp};
@@ -31,8 +30,7 @@ pub enum Field {
     /// The exclusions: entries end at commas and semicolons (names may
     /// hold spaces); folders and files commonly left out are offered too.
     Exclusions,
-    /// A group's members in the group dialog: a pick is written as text,
-    /// so groups whose names hold spaces are not offered.
+    /// A group's members in the group dialog: a pick is written as text.
     Members,
 }
 
@@ -118,27 +116,20 @@ pub fn all_groups() -> Vec<ChipKind> {
 }
 
 fn group_entry(group: &ChipKind) -> Suggestion {
-    let (typed, section) = match group {
-        ChipKind::Group(key) => (format!("@{key}"), tr!("File types")),
-        ChipKind::Own(name) => (format!("@{name}"), tr!("Your groups")),
-        other => (other.label(), ""),
-    };
-    Suggestion { typed, label: group.label(), detail: group.explain(), look: Look::of(group), section }
+    let section = if matches!(group, ChipKind::Own(_)) { tr!("Your groups") } else { tr!("File types") };
+    // Typed as its code, shown with its name and what it holds.
+    Suggestion { typed: group.label(), label: group.name(), detail: group.holds(), look: Look::of(group), section }
 }
 
-/// The groups a word may mean: by key or name, from their start (`@` alone:
-/// all of them).
-fn groups_for(word: &str, field: Field) -> Vec<Suggestion> {
+/// The groups a word may mean: by code or name, from their start (`@`
+/// alone: all of them).
+fn groups_for(word: &str) -> Vec<Suggestion> {
     let word = word.to_lowercase();
     all_groups()
         .iter()
-        .filter(|group| match group {
-            ChipKind::Group(key) => key.starts_with(&word) || search_chips::group_label(key).to_lowercase().starts_with(&word),
-            ChipKind::Own(name) => {
-                let name = name.to_lowercase();
-                name.starts_with(&word) && !(field == Field::Members && name.contains(char::is_whitespace))
-            }
-            _ => false,
+        .filter(|group| {
+            let code = group.label().trim_start_matches('@').to_lowercase();
+            code.starts_with(&word) || group.name().to_lowercase().starts_with(&word)
         })
         .map(group_entry)
         .collect()
@@ -221,11 +212,11 @@ fn exclusions_for(word: &str) -> Vec<Suggestion> {
 pub fn suggestions(word: Option<&str>, field: Field) -> (Vec<Suggestion>, bool) {
     let Some(word) = word else {
         let mut all = if field == Field::Exclusions { exclusions_for("") } else { Vec::new() };
-        all.extend(groups_for("", field));
+        all.extend(groups_for(""));
         return (all, false);
     };
     if let Some(group) = word.strip_prefix('@') {
-        return (groups_for(group, field), true);
+        return (groups_for(group), true);
     }
     if let Some(start) = word.strip_prefix("*.").or_else(|| word.strip_prefix('.')).filter(|s| !s.is_empty()) {
         let mut found = extensions_for(start);
@@ -242,7 +233,7 @@ pub fn suggestions(word: Option<&str>, field: Field) -> (Vec<Suggestion>, bool) 
     }
     let mut found = if field == Field::Exclusions { exclusions_for(word) } else { Vec::new() };
     if word.chars().count() >= 2 {
-        found.extend(groups_for(word, field));
+        found.extend(groups_for(word));
         // An extension written without `*.`: offer it as one.
         let lower = word.to_lowercase();
         let known = TYPE_GROUPS.iter().find(|(_, extensions)| extensions.contains(&lower.as_str()));
@@ -573,54 +564,6 @@ pub fn keys<E: InteractiveElement>(element: E, help: &Entity<ChipHelp>) -> E {
         })
 }
 
-/// What a click on a group chip does.
-pub type Toggle = Rc<dyn Fn(ChipKind, &mut Window, &mut App)>;
-
-/// The search groups as chips: lit while in use, a click switches one on
-/// or off; the tooltip tells what it holds.
-pub fn group_toggles(
-    id: &'static str,
-    groups: &[ChipKind],
-    in_use: &[ChipKind],
-    toggle: Toggle,
-    cx: &App,
-) -> Div {
-    let muted = cx.theme().muted_foreground;
-    let chips = groups.iter().cloned().enumerate().map(|(ix, group)| {
-        let on = in_use.contains(&group);
-        let look = Look::of(&group);
-        let color = look.color();
-        let explain = group.explain();
-        let toggle = toggle.clone();
-        let label = group.label();
-        h_flex()
-            .id((id, ix))
-            .debug_selector(move || format!("{id}-{ix}"))
-            .flex_shrink_0()
-            .gap_1()
-            .px_1p5()
-            .rounded_md()
-            .border_1()
-            .text_xs()
-            .cursor_pointer()
-            .map(|this| {
-                if on {
-                    this.border_color(color.opacity(0.6)).bg(color.opacity(0.18))
-                } else {
-                    this.border_color(muted.opacity(0.3)).text_color(muted).hover(move |s| s.bg(muted.opacity(0.08)))
-                }
-            })
-            .tooltip(move |window, cx| {
-                let state = if on { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
-                gpui_kit::component::tooltip::Tooltip::new(format!("{explain}\n{state}")).build(window, cx)
-            })
-            .on_click(move |_, window, cx| toggle(group.clone(), window, cx))
-            .child(Icon::new(look.icon()).xsmall().text_color(if on { color } else { muted }))
-            .child(label)
-    });
-    h_flex().flex_wrap().gap_1().children(chips)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Field, Look, current_word, suggestions};
@@ -644,12 +587,12 @@ mod tests {
         assert!(chosen && all.len() >= 8);
         assert_eq!(all[0].typed, "@code");
         assert!(all[0].detail.contains("*.rs"), "{:?}", all[0]);
-        // By key or by the name shown.
-        let (found, _) = suggestions(Some("@ima"), Field::Search);
-        assert_eq!(found.iter().map(|s| s.typed.as_str()).collect::<Vec<_>>(), ["@images"]);
-        let label = search_chips::group_label("music").to_lowercase();
+        // By code or by the name shown.
+        let (found, _) = suggestions(Some("@im"), Field::Search);
+        assert_eq!(found.iter().map(|s| s.typed.as_str()).collect::<Vec<_>>(), ["@img"]);
+        let label = search_chips::group_label("audio").to_lowercase();
         let (found, _) = suggestions(Some(&format!("@{}", &label[..3])), Field::Search);
-        assert!(found.iter().any(|s| s.typed == "@music"));
+        assert!(found.iter().any(|s| s.typed == "@audio"));
         assert!(suggestions(Some("@gibtsnicht"), Field::Search).0.is_empty());
     }
 
@@ -662,7 +605,7 @@ mod tests {
         assert!(found.len() <= super::MAX_ITEMS);
         let (found, _) = suggestions(Some(".pdf"), Field::Search);
         assert_eq!(found[0].typed, "*.pdf");
-        assert_eq!(found[0].detail, search_chips::group_label("documents"));
+        assert_eq!(found[0].detail, search_chips::group_label("doc"));
         // A known extension without `*.`, offered as one.
         let (found, _) = suggestions(Some("mp3"), Field::Search);
         assert!(found.iter().any(|s| s.typed == "*.mp3" && s.look == Look::Extension));
@@ -687,11 +630,14 @@ mod tests {
         assert!(!suggestions(None, Field::Search).0.iter().any(|s| s.typed == ".git/"));
     }
 
+    /// A group of one's own is typed by its name without spaces.
     #[test]
-    fn members_skip_groups_with_spaces() {
+    fn own_groups_by_their_code() {
         search_chips::save_group("Zwei Worte", &[crate::search_chips::ChipKind::Extension("x".into())]).unwrap();
-        assert!(suggestions(Some("@zwei"), Field::Search).0.iter().any(|s| s.typed == "@Zwei Worte"));
-        assert!(suggestions(Some("@zwei"), Field::Members).0.is_empty());
+        for field in [Field::Search, Field::Members] {
+            let (found, _) = suggestions(Some("@zwei"), field);
+            assert!(found.iter().any(|s| s.typed == "@ZweiWorte" && s.label == "Zwei Worte"), "{found:?}");
+        }
     }
 }
 
@@ -795,7 +741,7 @@ mod view_tests {
     #[gpui_kit::test]
     fn members_get_the_text(cx: &mut TestAppContext) {
         let (harness, _, cx) = mount(cx, Field::Members);
-        cx.simulate_input("*.h @mus");
+        cx.simulate_input("*.h @aud");
         cx.run_until_parked();
         harness.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -803,7 +749,7 @@ mod view_tests {
         cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(value(&harness, cx), "*.h @music ");
+        assert_eq!(value(&harness, cx), "*.h @audio ");
         let input = harness.read_with(cx, |h, _| h.input.clone());
         assert!(cx.update(|window, cx| input.focus_handle(cx).is_focused(window)));
     }
