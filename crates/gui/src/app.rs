@@ -700,6 +700,8 @@ impl Platzwart {
             let tree = tree.borrow();
             if node == tree.root() { crate::model::display_name(&tree, node).to_string() } else { tree.path(node).display().to_string() }
         };
+        // The whole path in the window title too.
+        window.set_window_title(&format!("{text} – Platzwart"));
         self.address.update(cx, |input, cx| input.set_value(text, window, cx));
         let name = crate::model::display_name(&tree.borrow(), node).to_string();
         self.search_line.update(cx, |input, cx| input.set_placeholder(tr!("Search {name}", name = name), window, cx));
