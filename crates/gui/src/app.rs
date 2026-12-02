@@ -40,6 +40,7 @@ use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, Sh
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
 use crate::rename_panel::{RenameEvent, RenamePanel};
+use crate::search_chips::{self, Chip, ChipKind};
 use crate::undo;
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
@@ -153,6 +154,8 @@ pub struct Platzwart {
     exclusion_editor: Entity<ExclusionEditor>,
     flags: SearchFlags,
     search_expanded: bool,
+    /// Chips in the search field: extensions, folders, type groups.
+    search_chips: Vec<Chip>,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
     /// A freshly created entry to select once the rescan has listed it.
@@ -330,8 +333,14 @@ impl Platzwart {
                 }
             }),
             cx.subscribe_in(&search_line, window, |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.schedule_search(window, cx),
-                InputEvent::PressEnter { .. } => this.run_search(cx),
+                InputEvent::Change => {
+                    this.take_chips(false, window, cx);
+                    this.schedule_search(window, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.take_chips(true, window, cx);
+                    this.run_search(cx);
+                }
                 _ => {}
             }),
             cx.subscribe_in(&terms, window, |this, _, event: &InputEvent, window, cx| {
@@ -384,6 +393,7 @@ impl Platzwart {
             exclusion_editor,
             flags: SearchFlags::default(),
             search_expanded: false,
+            search_chips: Vec::new(),
             search: None,
             pending_search: None,
             dock,
@@ -1421,6 +1431,7 @@ impl Platzwart {
     }
 
     fn search_options(&self, cx: &App) -> (SearchOptions, Exclusions) {
+        let (extensions, folders) = search_chips::filters(&self.search_chips);
         let terms = if self.search_expanded {
             self.terms.read(cx).value().lines().map(String::from).collect()
         } else {
@@ -1432,6 +1443,8 @@ impl Platzwart {
             case_sensitive: self.flags.case_sensitive,
             whole_word: self.flags.whole_word,
             contents: self.flags.contents,
+            extensions,
+            folders,
         };
         (options, self.exclusion_editor.read(cx).exclusions().clone())
     }
@@ -1494,8 +1507,12 @@ impl Platzwart {
         let scope = self.search.as_ref().map_or(self.current, |s| s.scope);
         let scope_name = tree.borrow().display_name(scope).to_string();
 
-        let active = if options.contents {
-            let files = search::files_below(&tree.borrow(), scope, &exclusions);
+        // Contents only with terms; chips alone are a matter of names.
+        let active = if options.contents && query.has_terms() {
+            let files: Vec<_> = search::files_below(&tree.borrow(), scope, &exclusions)
+                .into_iter()
+                .filter(|(_, path)| query.accepts_path(path))
+                .collect();
             let summary =
                 trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
             ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary, from_details: false }
@@ -1570,10 +1587,52 @@ impl Platzwart {
     }
 
     fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_chips.clear();
         self.search_line.update(cx, |i, cx| i.set_value("", window, cx));
         self.terms.update(cx, |i, cx| i.set_value("", window, cx));
         // Emits Changed, which runs the (now empty) search.
         self.exclusion_editor.update(cx, |e, cx| e.clear(window, cx));
+    }
+
+    /// Finished words of the search field that are chips (`*.pdf`,
+    /// `folder/`, `@code`) leave the text and become chips.
+    fn take_chips(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search_line.read(cx).value().to_string();
+        let (chips, rest) = search_chips::take_chips(&text, all);
+        if chips.is_empty() {
+            return;
+        }
+        for kind in chips {
+            if !self.search_chips.iter().any(|c| c.kind == kind) {
+                self.search_chips.push(Chip { kind, on: true });
+            }
+        }
+        self.search_line.update(cx, |input, cx| input.set_value(rest, window, cx));
+        cx.notify();
+    }
+
+    fn add_chip(&mut self, kind: ChipKind, cx: &mut Context<Self>) {
+        if !self.search_chips.iter().any(|c| c.kind == kind) {
+            self.search_chips.push(Chip { kind, on: true });
+        }
+        self.run_search(cx);
+        cx.notify();
+    }
+
+    fn toggle_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(chip) = self.search_chips.get_mut(ix) {
+            chip.on = !chip.on;
+            self.run_search(cx);
+            cx.notify();
+        }
+    }
+
+    fn remove_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.search_chips.len() {
+            self.search_chips.remove(ix);
+            self.run_search(cx);
+            cx.notify();
+        }
     }
 
     fn toggle_flag(&mut self, flag: fn(&mut SearchFlags) -> &mut bool, cx: &mut Context<Self>) {
@@ -2265,13 +2324,91 @@ impl Platzwart {
         // The built-in × empties the field (and so ends the search).
         let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded);
 
+        let chips: Vec<AnyElement> = self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect();
+        let weak = cx.entity().downgrade();
+        let types = Button::new("file-types")
+            .xsmall()
+            .ghost()
+            .icon(Icon::new(IconName::FileType))
+            .tooltip(tr!("File types – or type *.pdf, folder/ or @code"))
+            .dropdown_menu(move |menu, _, _| {
+                platzwart_core::search::TYPE_GROUPS.iter().fold(menu, |menu, (key, _)| {
+                    let weak = weak.clone();
+                    let key: &'static str = key;
+                    menu.item(PopupMenuItem::new(search_chips::group_label(key)).on_click(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.add_chip(ChipKind::Group(key), cx)).ok();
+                    }))
+                })
+            });
+        let field_empty = self.search_line.read(cx).value().is_empty();
+
         field_frame(focused, cx)
-            .w(zoom::scaled(440., cx))
+            .w(zoom::scaled(if self.search_chips.is_empty() { 440. } else { 560. }, cx))
             .pl_1()
             .pr_2()
+            .gap_1()
+            // Backspace in the empty field takes the last chip back.
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "backspace" && field_empty && !this.search_chips.is_empty() {
+                    let last = this.search_chips.len() - 1;
+                    this.remove_chip(last, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(expand)
-            .child(div().flex_1().min_w(px(0.)).child(field))
+            .children(chips)
+            .child(div().flex_1().min_w(px(60.)).child(field))
+            .child(types)
             .child(Icon::new(IconName::Search).small().text_color(muted))
+            .into_any_element()
+    }
+
+    /// A chip in the search field: a click switches it off (and on), × removes it.
+    fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
+        let (color, icon) = match chip.kind {
+            ChipKind::Extension(_) => (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText),
+            ChipKind::Folder(_) => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder),
+            ChipKind::Group(_) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType),
+        };
+        let muted = cx.theme().muted_foreground;
+        let (on, explain) = (chip.on, chip.kind.explain());
+        h_flex()
+            .id(("search-chip", ix))
+            .flex_shrink_0()
+            .gap_1()
+            .pl_1()
+            .pr_0p5()
+            .rounded_md()
+            .border_1()
+            .text_xs()
+            .cursor_pointer()
+            .map(|this| {
+                if on {
+                    this.border_color(color.opacity(0.45)).bg(color.opacity(0.12))
+                } else {
+                    this.border_color(muted.opacity(0.3)).text_color(muted).line_through()
+                }
+            })
+            .tooltip(move |window, cx| {
+                let state = if on { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
+                gpui_kit::component::tooltip::Tooltip::new(format!("{explain}
+{state}")).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(ix, cx)))
+            .child(Icon::new(icon).xsmall().text_color(if on { color } else { muted }))
+            .child(chip.kind.label())
+            .child(
+                div()
+                    .id(("search-chip-remove", ix))
+                    .px_0p5()
+                    .text_color(muted)
+                    .hover(|s| s.text_color(color))
+                    .child("×")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_chip(ix, cx);
+                    })),
+            )
             .into_any_element()
     }
 

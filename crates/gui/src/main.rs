@@ -26,6 +26,7 @@ mod files_panel;
 mod folder_tree;
 mod model;
 mod zoom;
+mod search_chips;
 mod shell;
 mod treemap_view;
 mod visits;

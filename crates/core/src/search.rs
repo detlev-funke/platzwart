@@ -24,6 +24,35 @@ pub struct SearchOptions {
     pub whole_word: bool,
     /// Search file contents instead of names.
     pub contents: bool,
+    /// Only files with one of these extensions (without the dot; `*` and `?`
+    /// allowed). Empty: any. Works with or without terms.
+    pub extensions: Vec<String>,
+    /// Only entries somewhere inside a folder of one of these names (`*` and
+    /// `?` allowed). Empty: anywhere.
+    pub folders: Vec<String>,
+}
+
+/// Built-in groups of file types for the search: a key and the extensions.
+pub const TYPE_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "code",
+        &[
+            "h", "hh", "hpp", "hxx", "c", "cc", "cpp", "cxx", "cs", "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "rs", "java",
+            "kt", "kts", "go", "rb", "php", "swift", "m", "mm", "lua", "sh", "ps1", "sql", "scala", "dart", "vue", "svelte",
+        ],
+    ),
+    ("documents", &["pdf", "doc", "docx", "odt", "rtf", "txt", "md"]),
+    ("spreadsheets", &["xls", "xlsx", "ods", "csv"]),
+    ("images", &["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "tif", "tiff", "ico", "raw", "cr2", "nef", "dng"]),
+    ("videos", &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "mpg", "mpeg"]),
+    ("music", &["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma"]),
+    ("archives", &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst"]),
+    ("programs", &["exe", "msi", "dll", "bat", "cmd", "com"]),
+];
+
+/// The extensions of the built-in group `key`.
+pub fn type_group(key: &str) -> Option<&'static [&'static str]> {
+    TYPE_GROUPS.iter().find(|(k, _)| *k == key).map(|(_, extensions)| *extensions)
 }
 
 /// What to leave out of the views, the search and archives.
@@ -215,8 +244,11 @@ fn eq_ignore_case(lower: &str, text: &str) -> bool {
 /// Compiled [`SearchOptions`].
 #[derive(Clone, Debug)]
 pub struct Query {
-    names: Regex,
-    contents: bytes::Regex,
+    /// `None` without terms: every name matches.
+    names: Option<Regex>,
+    contents: Option<bytes::Regex>,
+    extensions: NamePatterns,
+    folders: NamePatterns,
     pub options: SearchOptions,
 }
 
@@ -225,8 +257,13 @@ impl Query {
     /// `Ok(None)` if there is nothing to search for.
     pub fn new(options: &SearchOptions) -> Result<Option<Self>, String> {
         let terms: Vec<&str> = options.terms.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+        let extensions = NamePatterns::new(&options.extensions);
+        let folders = NamePatterns::new(&options.folders);
         if terms.is_empty() {
-            return Ok(None);
+            if extensions.is_empty() && folders.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(Self { names: None, contents: None, extensions, folders, options: options.clone() }));
         }
         let name_terms: Vec<String> = terms.iter().map(|t| name_term(t, options)).collect();
         let content_terms: Vec<String> = terms.iter().map(|t| content_term(t, options)).collect();
@@ -239,15 +276,42 @@ impl Query {
             .unicode(true)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Some(Self { names, contents, options: options.clone() }))
+        Ok(Some(Self { names: Some(names), contents: Some(contents), extensions, folders, options: options.clone() }))
+    }
+
+    /// Whether there are terms (else only extensions and folders filter).
+    pub fn has_terms(&self) -> bool {
+        self.names.is_some()
     }
 
     pub fn matches_name(&self, name: &str) -> bool {
-        self.names.is_match(name)
+        self.names.as_ref().is_none_or(|names| names.is_match(name))
     }
 
     pub fn matches_bytes(&self, bytes: &[u8]) -> bool {
-        self.contents.is_match(bytes)
+        self.contents.as_ref().is_none_or(|contents| contents.is_match(bytes))
+    }
+
+    /// The extension filter: with one, only files with a listed extension.
+    fn type_ok(&self, name: &str, is_dir: bool) -> bool {
+        if self.extensions.is_empty() {
+            return true;
+        }
+        !is_dir && name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && self.extensions.matches(ext))
+    }
+
+    /// Whether a folder of this name lets what is inside it through.
+    fn opens(&self, folder: &str) -> bool {
+        self.folders.matches(folder)
+    }
+
+    /// For content searches: whether a file at `path` passes the extension
+    /// and folder filters.
+    pub fn accepts_path(&self, path: &std::path::Path) -> bool {
+        let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        self.type_ok(&name, false)
+            && (self.folders.is_empty()
+                || path.parent().is_some_and(|p| p.components().any(|c| self.opens(&c.as_os_str().to_string_lossy()))))
     }
 }
 
@@ -311,23 +375,29 @@ pub fn find_by_name(
     limit: usize,
 ) -> Vec<NodeId> {
     let mut hits = Vec::new();
-    let mut stack: Vec<NodeId> = tree.live_children(under).collect();
+    // Inside a folder the folder filter lets through (or there is none)?
+    let inside_at_start =
+        query.folders.is_empty() || tree.ancestors_and_self(under).any(|a| query.opens(tree.name(a)));
+    let mut stack: Vec<(NodeId, bool)> = tree.live_children(under).map(|c| (c, inside_at_start)).collect();
     stack.reverse();
-    while let Some(id) = stack.pop() {
+    while let Some((id, inside)) = stack.pop() {
         let node = tree.node(id);
         let name = tree.name(id);
         if exclusions.excludes(name, node.is_dir(), node.size) {
             continue;
         }
-        if query.matches_name(name) {
+        // Without terms only files are matches (all PDFs, everything in "src").
+        let wanted = if query.has_terms() { query.matches_name(name) } else { !node.is_dir() };
+        if inside && wanted && query.type_ok(name, node.is_dir()) {
             hits.push(id);
             if hits.len() >= limit {
                 break;
             }
         }
         if node.is_dir() {
+            let inside = inside || query.opens(name);
             let start = stack.len();
-            stack.extend(tree.live_children(id));
+            stack.extend(tree.live_children(id).map(|c| (c, inside)));
             stack[start..].reverse();
         }
     }
@@ -561,5 +631,46 @@ mod tests {
 
         let names: Vec<_> = found.iter().map(|&id| tree.name(id)).collect();
         assert_eq!(names, ["notes.txt"]); // data.bin is binary, skip/ is excluded
+    }
+
+    #[test]
+    fn extensions_and_folders_filter_without_terms() {
+        let root = std::env::temp_dir().join(format!("platzwart-chips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Projekte/app/src")).unwrap();
+        fs::create_dir_all(root.join("Privat")).unwrap();
+        for file in ["Projekte/app/src/main.cpp", "Projekte/app/src/main.h", "Projekte/plan.pdf", "Privat/brief.pdf", "Privat/x.cpp"] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        let tree = scan(&root).unwrap();
+        let top = tree.node(tree.root()).first_child;
+        let names = |hits: Vec<NodeId>| {
+            let mut names: Vec<String> = hits.iter().map(|&h| tree.name(h).to_string()).collect();
+            names.sort();
+            names
+        };
+        let none = Exclusions::default();
+
+        // Only extensions: every such file.
+        let pdf = query(&[], |o| o.extensions = vec!["PDF".into()]);
+        assert_eq!(names(find_by_name(&tree, top, &pdf, &none, usize::MAX)), ["brief.pdf", "plan.pdf"]);
+        // A group, only inside "Projekte".
+        let code = query(&[], |o| {
+            o.extensions = type_group("code").unwrap().iter().map(|e| e.to_string()).collect();
+            o.folders = vec!["projekte".into()];
+        });
+        assert_eq!(names(find_by_name(&tree, top, &code, &none, usize::MAX)), ["main.cpp", "main.h"]);
+        // With a term on top.
+        let main_h = query(&["main"], |o| o.extensions = vec!["h".into()]);
+        assert_eq!(names(find_by_name(&tree, top, &main_h, &none, usize::MAX)), ["main.h"]);
+        // Only a folder: all files somewhere below it.
+        let privat = query(&[], |o| o.folders = vec!["Privat".into()]);
+        assert_eq!(names(find_by_name(&tree, top, &privat, &none, usize::MAX)), ["brief.pdf", "x.cpp"]);
+        // The same filters for content searches, on paths.
+        assert!(code.accepts_path(&root.join("Projekte/app/src/main.cpp")));
+        assert!(!code.accepts_path(&root.join("Privat/x.cpp")));
+        // Nothing at all is no search.
+        assert!(Query::new(&SearchOptions::default()).unwrap().is_none());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

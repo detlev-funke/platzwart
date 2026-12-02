@@ -81,5 +81,13 @@
   "{n} entries renamed|one": "Zmieniono nazwę {n} elementu",
   "{n} entries renamed|few": "Zmieniono nazwy {n} elementów",
   "{n} entries renamed|many": "Zmieniono nazwy {n} elementów",
-  "folder/ · *.ext · name* – Enter adds": "folder/ · *.rozszerzenie · nazwa* – Enter dodaje"
+  "folder/ · *.ext · name* – Enter adds": "folder/ · *.rozszerzenie · nazwa* – Enter dodaje",
+  "Archives": "Archiwa",
+  "Everything inside folders named “{name}”": "Wszystko w folderach o nazwie „{name}”",
+  "File types – or type *.pdf, folder/ or @code": "Typy plików – albo wpisz *.pdf, folder/ lub @code",
+  "Files ending in .{ext}": "Pliki z rozszerzeniem .{ext}",
+  "Images": "Obrazy",
+  "Programs": "Programy",
+  "Source code": "Kod źródłowy",
+  "Spreadsheets": "Arkusze kalkulacyjne"
 }

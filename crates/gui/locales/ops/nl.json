@@ -67,5 +67,13 @@
   "{done} renamed, {failed} failed": "{done} hernoemd, {failed} mislukt",
   "{n} entries renamed": "{n} items hernoemd",
   "{n} entries renamed|one": "{n} item hernoemd",
-  "folder/ · *.ext · name* – Enter adds": "map/ · *.ext · naam* – Enter voegt toe"
+  "folder/ · *.ext · name* – Enter adds": "map/ · *.ext · naam* – Enter voegt toe",
+  "Archives": "Archieven",
+  "Everything inside folders named “{name}”": "Alles in mappen met de naam ‘{name}’",
+  "File types – or type *.pdf, folder/ or @code": "Bestandstypen – of typ *.pdf, map/ of @code",
+  "Files ending in .{ext}": "Bestanden met de extensie .{ext}",
+  "Images": "Afbeeldingen",
+  "Programs": "Programma’s",
+  "Source code": "Broncode",
+  "Spreadsheets": "Spreadsheets"
 }

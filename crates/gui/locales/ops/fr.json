@@ -67,5 +67,13 @@
   "{done} renamed, {failed} failed": "{done} renommés, {failed} en échec",
   "{n} entries renamed": "{n} éléments renommés",
   "{n} entries renamed|one": "{n} élément renommé",
-  "folder/ · *.ext · name* – Enter adds": "dossier/ · *.ext · nom* – Entrée ajoute"
+  "folder/ · *.ext · name* – Enter adds": "dossier/ · *.ext · nom* – Entrée ajoute",
+  "Archives": "Archives",
+  "Everything inside folders named “{name}”": "Tout ce qui se trouve dans les dossiers nommés « {name} »",
+  "File types – or type *.pdf, folder/ or @code": "Types de fichier – ou tapez *.pdf, dossier/ ou @code",
+  "Files ending in .{ext}": "Fichiers avec l’extension .{ext}",
+  "Images": "Images",
+  "Programs": "Programmes",
+  "Source code": "Code source",
+  "Spreadsheets": "Feuilles de calcul"
 }

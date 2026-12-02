@@ -27,6 +27,7 @@ gpui_kit::assets::icon_assets!(
         ExternalLink,
         Clock,
         File,
+        FileType,
         FileArchive,
         FileCode,
         FileSpreadsheet,
