@@ -6203,6 +6203,7 @@ dependencies = [
  "image",
  "platzwart-archive",
  "platzwart-core",
+ "platzwart-localsend",
  "platzwart-remote",
  "platzwart-shell",
  "raw-window-handle",

@@ -35,6 +35,7 @@ mod group_dialog;
 mod host_dialog;
 mod hosts;
 mod model;
+mod nearby;
 mod zoom;
 mod search_chips;
 mod shell;

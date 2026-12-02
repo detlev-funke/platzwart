@@ -181,6 +181,8 @@ pub struct Platzwart {
     start_path: Option<PathBuf>,
     /// The remote host panels open.
     remote_panels: Vec<Entity<RemotePanel>>,
+    /// LocalSend (started on request).
+    nearby: Entity<crate::nearby::Nearby>,
     /// Locked folders already asked about (this run).
     access_asked: std::collections::HashSet<PathBuf>,
     /// A folder to open on the next frame (where a window is at hand).
@@ -262,6 +264,8 @@ impl Platzwart {
             SliderState::new().min(0.).max((content_memory::STEPS_MB.len() - 1) as f32).step(1.).default_value(cache_step)
         });
         let folders = cx.new(FolderTree::new);
+        let nearby = cx.new(|_| crate::nearby::Nearby::new());
+        folders.update(cx, |f, cx| f.set_nearby(nearby.clone(), cx));
         let treemap = cx.new(TreemapView::new);
         let details = cx.new(DetailsPanel::new);
         let preview = cx.new(PreviewPanel::new);
@@ -356,6 +360,8 @@ impl Platzwart {
                     FolderEvent::Shortcut(node) => this.open_folder(*node, Origin::Shortcut, window, cx),
                     FolderEvent::Host(name) => this.open_remote(name, window, cx),
                     FolderEvent::ManageHosts(select) => this.manage_hosts(select.as_deref(), window, cx),
+                    FolderEvent::StartNearby => this.nearby.update(cx, |n, cx| n.start(cx)),
+                    FolderEvent::SendTo { device, paths } => this.send_nearby(device.clone(), paths.clone(), cx),
                 }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -392,6 +398,19 @@ impl Platzwart {
             cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {
                 ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
                 ExclusionEditorEvent::Reset => this.reset_search(window, cx),
+            }),
+            cx.subscribe_in(&nearby, window, |this, _, event: &crate::nearby::NearbyEvent, window, cx| match event {
+                crate::nearby::NearbyEvent::Offer(offer) => this.ask_offer(offer.clone(), window, cx),
+                crate::nearby::NearbyEvent::Message(text) => {
+                    this.message = Some(text.clone().into());
+                    cx.notify();
+                }
+                crate::nearby::NearbyEvent::Received(folder) => {
+                    let node = this.tree.as_ref().and_then(|t| t.borrow().find_path(folder));
+                    if let Some(node) = node {
+                        this.rescan(&[node], cx);
+                    }
+                }
             }),
             cx.subscribe(&tile_slider, |this, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
@@ -471,6 +490,7 @@ impl Platzwart {
             pending_select: None,
             start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
             remote_panels: Vec::new(),
+            nearby,
             access_asked: std::collections::HashSet::new(),
             open_soon: None,
             settings_open: false,
@@ -931,6 +951,69 @@ impl Platzwart {
         let ix = self.remote_panels.iter().position(|p| p.entity_id() == id)?;
         let _ = cx;
         Some(self.remote_panels.remove(ix))
+    }
+
+    /// Sends files to a LocalSend device: those dropped, or the selection.
+    fn send_nearby(&mut self, device: String, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let paths = if paths.is_empty() {
+            let (Some(tree), Some(table)) = (self.tree.clone(), self.table()) else { return };
+            let selection = table.read(cx).delegate().selection();
+            let tree = tree.borrow();
+            selection.into_iter().filter(|&n| !tree.node(n).is_dir()).map(|n| tree.path(n)).collect()
+        } else {
+            paths.into_iter().filter(|p| p.is_file()).collect::<Vec<_>>()
+        };
+        if paths.is_empty() {
+            self.message = Some(tr!("Select files to send (folders are not sent).").into());
+            return cx.notify();
+        }
+        self.nearby.update(cx, |n, cx| n.send(&device, paths, cx));
+    }
+
+    /// A LocalSend device offers files: accept or decline.
+    fn ask_offer(&mut self, offer: platzwart_localsend::Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let nearby = self.nearby.clone();
+        let total: u64 = offer.files.iter().map(|(_, size)| size).sum();
+        let names: Vec<String> = offer.files.iter().take(8).map(|(name, _)| name.clone()).collect();
+        let more = offer.files.len().saturating_sub(names.len());
+        let list = if more > 0 { format!("{} …", names.join(", ")) } else { names.join(", ") };
+        let text = trn!(
+            offer.files.len(),
+            "“{device}” wants to send {n} file ({size}):",
+            "“{device}” wants to send {n} files ({size}):",
+            device = offer.from.alias,
+            size = format::bytes(total)
+        );
+        let target = tr!("They go to {folder}.", folder = crate::nearby::downloads().display());
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (accept, decline) = (nearby.clone(), nearby.clone());
+            let id = offer.id;
+            dialog
+                .title("LocalSend")
+                .w(px(480.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(text.clone())
+                        .child(div().text_xs().child(list.clone()))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(target.clone())),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("offer-decline").label(tr!("Decline")).on_click(move |_, window, cx| {
+                            decline.read(cx).answer(id, false);
+                            window.close_dialog(cx);
+                        }))
+                        .child(Button::new("offer-accept").primary().label(tr!("Accept")).on_click(move |_, window, cx| {
+                            accept.read(cx).answer(id, true);
+                            window.close_dialog(cx);
+                        })),
+                )
+        });
     }
 
     /// The dialog for the remote hosts; the tree lists them anew after "Save".

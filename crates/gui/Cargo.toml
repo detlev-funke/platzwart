@@ -15,6 +15,7 @@ trash = "5"
 platzwart-archive.workspace = true
 platzwart-shell.workspace = true
 platzwart-remote = { path = "../remote" }
+platzwart-localsend = { path = "../localsend" }
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 # The native window handle, for dialogs opened by Explorer menu entries.

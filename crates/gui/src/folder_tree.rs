@@ -40,6 +40,11 @@ pub enum FolderEvent {
     Host(String),
     /// Set up the remote hosts (showing this one).
     ManageHosts(Option<String>),
+    /// Start LocalSend (look for devices nearby).
+    StartNearby,
+    /// Send files to a LocalSend device (by fingerprint); no paths: the
+    /// selection of the file list.
+    SendTo { device: String, paths: Vec<std::path::PathBuf> },
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
@@ -56,11 +61,13 @@ pub enum Section {
     Recent,
     /// The remote hosts (SSH profiles).
     Remote,
+    /// LocalSend: devices nearby.
+    Nearby,
 }
 
 impl Section {
     /// The sections that can be folded and hidden.
-    pub const VISITS: [Section; 3] = [Section::Frequent, Section::Recent, Section::Remote];
+    pub const VISITS: [Section; 4] = [Section::Frequent, Section::Recent, Section::Remote, Section::Nearby];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -68,6 +75,7 @@ impl Section {
             Section::Frequent => tr!("Frequent folders"),
             Section::Recent => tr!("Recent folders"),
             Section::Remote => tr!("Remote hosts"),
+            Section::Nearby => "LocalSend",
         }
     }
 
@@ -77,6 +85,7 @@ impl Section {
             Section::Frequent => "haeufig",
             Section::Recent => "zuletzt",
             Section::Remote => "fern",
+            Section::Nearby => "localsend",
         }
     }
 }
@@ -129,6 +138,11 @@ enum Row {
     Host(usize),
     /// "Add a host …", while there is none.
     AddHost,
+    /// "Find devices nearby" (LocalSend not started yet), or the hint
+    /// while none has answered.
+    StartNearby,
+    /// A LocalSend device (index into the devices).
+    Device(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +162,10 @@ pub struct FolderTree {
     sections: Sections,
     /// The remote hosts as listed.
     hosts: Vec<platzwart_remote::Profile>,
+    nearby: Option<Entity<crate::nearby::Nearby>>,
+    /// LocalSend's devices as listed.
+    device_list: Vec<platzwart_localsend::Device>,
+    _nearby: Option<Subscription>,
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
@@ -171,6 +189,9 @@ impl FolderTree {
             visits: Visits::load(),
             sections: Sections::load(),
             hosts: Vec::new(),
+            nearby: None,
+            device_list: Vec::new(),
+            _nearby: None,
             expanded: HashSet::new(),
             filter: None,
             rows: Vec::new(),
@@ -182,6 +203,16 @@ impl FolderTree {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         }
+    }
+
+    /// LocalSend's devices are listed (and follow it).
+    pub fn set_nearby(&mut self, nearby: Entity<crate::nearby::Nearby>, cx: &mut Context<Self>) {
+        self._nearby = Some(cx.observe(&nearby, |this, _, cx| this.refresh(cx)));
+        self.nearby = Some(nearby);
+    }
+
+    fn devices(&self, cx: &App) -> Vec<platzwart_localsend::Device> {
+        self.nearby.as_ref().map(|n| n.read(cx).devices().to_vec()).unwrap_or_default()
     }
 
     pub fn set_icons(&mut self, icons: SharedIcons) {
@@ -320,6 +351,20 @@ impl FolderTree {
                 }
             }
 
+            // LocalSend: the devices nearby.
+            if !self.sections.hidden.contains(&Section::Nearby) {
+                self.rows.push(Row::Heading(Section::Nearby));
+                if !self.sections.folded.contains(&Section::Nearby) {
+                    self.device_list = self.devices(cx);
+                    let count = self.device_list.len();
+                    if count == 0 {
+                        self.rows.push(Row::StartNearby);
+                    } else {
+                        self.rows.extend((0..count).map(Row::Device));
+                    }
+                }
+            }
+
             let mut stack = vec![(tree.root(), 0u16)];
             while let Some((node, depth)) = stack.pop() {
                 self.rows.push(Row::Node { node, depth });
@@ -367,6 +412,8 @@ impl FolderTree {
                 cx.notify();
             }
             Row::AddHost => cx.emit(FolderEvent::ManageHosts(None)),
+            Row::StartNearby => cx.emit(FolderEvent::StartNearby),
+            Row::Device(_) => {}
             Row::Visit(node) => {
                 self.selected = Some(Selection::Visit(node));
                 cx.emit(FolderEvent::Shortcut(node));
@@ -468,6 +515,8 @@ impl FolderTree {
                 Row::Node { node, depth } => self.render_node(&tree, ix, node, depth, cx),
                 Row::Host(host) => self.render_host(ix, host, cx),
                 Row::AddHost => self.render_add_host(ix, cx),
+                Row::StartNearby => self.render_start_nearby(ix, cx),
+                Row::Device(device) => self.render_device(ix, device, cx),
             })
             .collect()
     }
@@ -518,6 +567,7 @@ impl FolderTree {
         let icon = match section {
             Section::Frequent => IconName::TrendingUp,
             Section::Remote => IconName::Server,
+            Section::Nearby => IconName::Wifi,
             _ => IconName::Clock,
         };
         let folded = self.sections.folded.contains(&section);
@@ -573,6 +623,57 @@ impl FolderTree {
             .child(tr!("Add a host (SFTP, SCP) …"))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_row(Row::AddHost, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::AddHost)))
+            .into_any_element()
+    }
+
+    fn render_start_nearby(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (running, failed, name) = self
+            .nearby
+            .as_ref()
+            .map_or((false, None, None), |n| (n.read(cx).is_running(), n.read(cx).failed.clone(), n.read(cx).name()));
+        let text = match (running, failed) {
+            (_, Some(error)) => tr!("LocalSend could not start: {error}", error = error),
+            (true, None) => tr!("Searching … – visible as “{name}”; open LocalSend on the other device", name = name.unwrap_or_default()),
+            (false, None) => tr!("Find devices nearby (LocalSend) …").to_string(),
+        };
+        self.row_base(ix, false, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .text_xs()
+            .text_color(muted)
+            .cursor_pointer()
+            .child(Icon::new(if running { IconName::RefreshCw } else { IconName::Wifi }).xsmall())
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_row(Row::StartNearby, cx)))
+            .into_any_element()
+    }
+
+    fn render_device(&self, ix: usize, device: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(found) = self.device_list.get(device).cloned() else { return div().into_any_element() };
+        let theme = cx.theme();
+        let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
+        let icon = match found.info.device_type.as_deref() {
+            Some("mobile") => IconName::Smartphone,
+            _ => IconName::Monitor,
+        };
+        let model = found.info.device_model.clone().unwrap_or_default();
+        let (fingerprint, fingerprint2) = (found.info.fingerprint.clone(), found.info.fingerprint.clone());
+        self.row_base(ix, false, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .child(Icon::new(icon).small().text_color(muted))
+            .child(div().flex_shrink_0().text_color(fg).child(found.info.alias.clone()))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(muted).child(model))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Device(device))))
+            .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
+            .on_drop(cx.listener(move |_, entries: &DragEntries, _, cx| {
+                let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                cx.emit(FolderEvent::SendTo { device: fingerprint.clone(), paths });
+            }))
+            .on_drop(cx.listener(move |_, paths: &ExternalPaths, _, cx| {
+                cx.emit(FolderEvent::SendTo { device: fingerprint2.clone(), paths: paths.paths().to_vec() });
+            }))
+            .tooltip(move |window, cx| Tooltip::new(tr!("Drop files here to send them – or right-click to send the selection")).build(window, cx))
             .into_any_element()
     }
 
@@ -818,6 +919,16 @@ impl FolderTree {
                 }))
                 .item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
                     edit.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(Some(name2.clone())))).ok();
+                }))
+            }
+            Some(Row::Device(ix)) => {
+                let Some(fingerprint) = self.device_list.get(ix).map(|d| d.info.fingerprint.clone()) else { return menu };
+                let (send, search) = (this.clone(), this.clone());
+                menu.item(PopupMenuItem::new(tr!("Send the selected files")).icon(Icon::new(IconName::Send)).on_click(move |_, _, cx| {
+                    send.update(cx, |_, cx| cx.emit(FolderEvent::SendTo { device: fingerprint.clone(), paths: Vec::new() })).ok();
+                }))
+                .item(PopupMenuItem::new(tr!("Search again")).icon(Icon::new(IconName::RefreshCw)).on_click(move |_, _, cx| {
+                    search.update(cx, |_, cx| cx.emit(FolderEvent::StartNearby)).ok();
                 }))
             }
             Some(Row::AddHost) => menu.item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
