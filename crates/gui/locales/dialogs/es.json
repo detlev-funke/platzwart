@@ -1,5 +1,5 @@
 {
-  "node_modules/, *.log, Thumbs.db…": "node_modules/, *.log, Thumbs.db…",
+  "node_modules/, *.log, Thumbs.db, @code …": "node_modules/, *.log, Thumbs.db, @code …",
   "Extension": "Extensión",
   "On – click to switch off": "Activado – haga clic para desactivar",
   "Off – click to switch on": "Desactivado – haga clic para activar",
@@ -72,5 +72,6 @@
   "created": "creada",
   "encrypted": "cifrado",
   "not encrypted: {error}": "no cifrado: {error}",
-  "yours": "tuya"
+  "yours": "tuya",
+  "No search group of this name (any more)": "No hay (ya) ningún grupo de búsqueda con este nombre"
 }

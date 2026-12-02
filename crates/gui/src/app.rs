@@ -1804,6 +1804,8 @@ impl Platzwart {
     fn groups_changed(&mut self, cx: &mut Context<Self>) {
         let names: Vec<String> = search_chips::own_groups().into_iter().map(|g| g.name).collect();
         self.search_chips.retain(|c| !matches!(&c.kind, ChipKind::Own(name) if !names.contains(name)));
+        // Groups among the exclusions leave out what they hold now.
+        self.exclusion_editor.update(cx, |e, cx| e.groups_changed(cx));
         self.run_search(cx);
         cx.notify();
     }

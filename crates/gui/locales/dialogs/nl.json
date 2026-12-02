@@ -1,5 +1,5 @@
 {
-  "node_modules/, *.log, Thumbs.db…": "node_modules/, *.log, Thumbs.db…",
+  "node_modules/, *.log, Thumbs.db, @code …": "node_modules/, *.log, Thumbs.db, @code …",
   "Extension": "Extensie",
   "On – click to switch off": "Aan – klik om uit te schakelen",
   "Off – click to switch on": "Uit – klik om in te schakelen",
@@ -72,5 +72,6 @@
   "created": "gemaakt",
   "encrypted": "versleuteld",
   "not encrypted: {error}": "niet versleuteld: {error}",
-  "yours": "van jou"
+  "yours": "van jou",
+  "No search group of this name (any more)": "Geen zoekgroep (meer) met deze naam"
 }

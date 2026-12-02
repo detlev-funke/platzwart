@@ -1,5 +1,5 @@
 {
-  "node_modules/, *.log, Thumbs.db…": "node_modules/, *.log, Thumbs.db …",
+  "node_modules/, *.log, Thumbs.db, @code …": "node_modules/, *.log, Thumbs.db, @code …",
   "Extension": "Endung",
   "On – click to switch off": "Aktiv – klicken zum Ausschalten",
   "Off – click to switch on": "Aus – klicken zum Einschalten",
@@ -72,5 +72,6 @@
   "created": "erzeugt",
   "encrypted": "verschlüsselt",
   "not encrypted: {error}": "nicht verschlüsselt: {error}",
-  "yours": "deiner"
+  "yours": "deiner",
+  "No search group of this name (any more)": "Keine Suchgruppe (mehr) mit diesem Namen"
 }

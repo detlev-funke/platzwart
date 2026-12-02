@@ -2,7 +2,9 @@
 //! slider. Everything is remembered between runs.
 //!
 //! Typing `folder/` makes a folder chip, `*.log` an extension chip,
-//! `name.txt` or `report*.pdf` a file chip (see `Exclusions::classify`).
+//! `name.txt` or `report*.pdf` a file chip (see `Exclusions::classify`),
+//! `@code` or `@name` a group chip: a type group or a search group of
+//! one's own, which leaves out what it holds (as it is when applied).
 //! Enter, comma or semicolon turn the text into a chip; Backspace in the
 //! empty field removes the last one. Clicking a chip switches it on or off,
 //! its symbol switches the kind, × removes it.
@@ -17,7 +19,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::search::{ExclusionKind, Exclusions};
+use platzwart_core::search::{ExclusionKind, Exclusions, type_group};
+
+use crate::search_chips::{self, ChipKind};
 use platzwart_core::{browse, format};
 
 pub enum ExclusionEditorEvent {
@@ -46,9 +50,40 @@ fn position_of(size: u64) -> f32 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Chip {
-    kind: ExclusionKind,
+    kind: Kind,
     value: String,
     enabled: bool,
+}
+
+/// What a chip leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plain(ExclusionKind),
+    /// A search group by key (built in) or name (one's own).
+    Group,
+}
+
+impl Chip {
+    /// The search group the chip stands for, if it (still) exists.
+    fn group(&self) -> Option<ChipKind> {
+        ChipKind::parse(&format!("@{}", self.value)).filter(|c| matches!(c, ChipKind::Group(_) | ChipKind::Own(_)))
+    }
+}
+
+/// Adds what a search group holds to `exclusions`.
+fn add_group(exclusions: &mut Exclusions, group: &ChipKind) {
+    for member in search_chips::expand(std::slice::from_ref(group)) {
+        match member {
+            ChipKind::Extension(ext) => exclusions.add(ExclusionKind::Extension, ext),
+            ChipKind::Folder(name) => exclusions.add(ExclusionKind::Folder, name),
+            ChipKind::Group(key) => {
+                for ext in type_group(key).unwrap_or_default() {
+                    exclusions.add(ExclusionKind::Extension, ext.to_string());
+                }
+            }
+            ChipKind::Own(_) => {}
+        }
+    }
 }
 
 /// What is remembered: the chips (also switched-off ones) and the size range.
@@ -74,9 +109,10 @@ impl Saved {
             let mut parts = line.splitn(3, '\t');
             let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else { continue };
             let kind = match a {
-                "ordner" => ExclusionKind::Folder,
-                "datei" => ExclusionKind::File,
-                "endung" => ExclusionKind::Extension,
+                "ordner" => Kind::Plain(ExclusionKind::Folder),
+                "datei" => Kind::Plain(ExclusionKind::File),
+                "endung" => Kind::Plain(ExclusionKind::Extension),
+                "gruppe" => Kind::Group,
                 "groesse" => {
                     saved.min_size = b.parse().ok();
                     saved.max_size = c.parse().ok();
@@ -98,9 +134,10 @@ impl Saved {
         let mut text = String::new();
         for chip in &self.chips {
             let kind = match chip.kind {
-                ExclusionKind::Folder => "ordner",
-                ExclusionKind::File => "datei",
-                ExclusionKind::Extension => "endung",
+                Kind::Plain(ExclusionKind::Folder) => "ordner",
+                Kind::Plain(ExclusionKind::File) => "datei",
+                Kind::Plain(ExclusionKind::Extension) => "endung",
+                Kind::Group => "gruppe",
             };
             let state = if chip.enabled { "an" } else { "aus" };
             text.push_str(&format!("{kind}\t{state}\t{}\n", chip.value));
@@ -147,7 +184,7 @@ impl ExclusionEditor {
     }
 
     fn with(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("node_modules/, *.log, Thumbs.db…")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("node_modules/, *.log, Thumbs.db, @code …")));
         let range = SliderValue::Range(
             saved.min_size.map_or(0.0, position_of),
             saved.max_size.map_or(STEPS, position_of),
@@ -210,9 +247,26 @@ impl ExclusionEditor {
         let mut exclusions =
             Exclusions { min_size: self.saved.min_size, max_size: self.saved.max_size, ..Default::default() };
         for chip in self.saved.chips.iter().filter(|c| c.enabled) {
-            exclusions.add(chip.kind, chip.value.clone());
+            match chip.kind {
+                Kind::Plain(kind) => exclusions.add(kind, chip.value.clone()),
+                Kind::Group => {
+                    if let Some(group) = chip.group() {
+                        add_group(&mut exclusions, &group);
+                    }
+                }
+            }
         }
         self.exclusions = exclusions;
+    }
+
+    /// Search groups of one's own changed: groups among the chips leave
+    /// out what they hold now.
+    pub fn groups_changed(&mut self, cx: &mut Context<Self>) {
+        if self.saved.chips.iter().any(|c| c.kind == Kind::Group) {
+            self.update_exclusions();
+            cx.emit(ExclusionEditorEvent::Changed);
+            cx.notify();
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -237,7 +291,16 @@ impl ExclusionEditor {
         let text = self.input.read(cx).value().to_string();
         let mut added = false;
         for part in text.split([',', ';']) {
-            let Some((kind, value)) = Exclusions::classify(part) else { continue };
+            let (kind, value) = match search_chips::ChipKind::parse(part.trim()) {
+                // `@code`, `@name`: by key or name, as the search field takes them.
+                Some(ChipKind::Group(key)) => (Kind::Group, key.to_string()),
+                Some(ChipKind::Own(name)) => (Kind::Group, name),
+                _ if part.trim().starts_with('@') => continue,
+                _ => match Exclusions::classify(part) {
+                    Some((kind, value)) => (Kind::Plain(kind), value),
+                    None => continue,
+                },
+            };
             match self.saved.chips.iter_mut().find(|c| c.kind == kind && c.value.eq_ignore_ascii_case(&value)) {
                 Some(existing) => existing.enabled = true,
                 None => self.saved.chips.push(Chip { kind, value, enabled: true }),
@@ -272,12 +335,14 @@ impl ExclusionEditor {
     fn cycle(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(chip) = self.saved.chips.get_mut(ix) else { return };
         let (kind, value) = match chip.kind {
-            ExclusionKind::Folder => (ExclusionKind::File, chip.value.clone()),
-            ExclusionKind::File => {
+            Kind::Plain(ExclusionKind::Folder) => (Kind::Plain(ExclusionKind::File), chip.value.clone()),
+            Kind::Plain(ExclusionKind::File) => {
                 let ext = chip.value.rsplit_once('.').map_or(chip.value.as_str(), |(_, e)| e).trim_start_matches('*');
-                (ExclusionKind::Extension, ext.to_lowercase())
+                (Kind::Plain(ExclusionKind::Extension), ext.to_lowercase())
             }
-            ExclusionKind::Extension => (ExclusionKind::Folder, chip.value.clone()),
+            Kind::Plain(ExclusionKind::Extension) => (Kind::Plain(ExclusionKind::Folder), chip.value.clone()),
+            // A group stays a group.
+            Kind::Group => return,
         };
         if !value.is_empty() {
             chip.kind = kind;
@@ -288,11 +353,22 @@ impl ExclusionEditor {
 
     fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
         let (color, icon, label, what) = match chip.kind {
-            ExclusionKind::Folder => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{}/", chip.value), tr!("Folder")),
-            ExclusionKind::File => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), tr!("File")),
-            ExclusionKind::Extension => {
-                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), tr!("Extension"))
+            Kind::Plain(ExclusionKind::Folder) => {
+                (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{}/", chip.value), tr!("{kind} – click to change the type", kind = tr!("Folder")))
             }
+            Kind::Plain(ExclusionKind::File) => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), tr!("{kind} – click to change the type", kind = tr!("File"))),
+            Kind::Plain(ExclusionKind::Extension) => {
+                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), tr!("{kind} – click to change the type", kind = tr!("Extension")))
+            }
+            Kind::Group => match chip.group() {
+                Some(group) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType, group.label(), group.explain()),
+                None => (
+                    hsla(0.0, 0.6, 0.5, 1.),
+                    IconName::FileType,
+                    format!("@{}", chip.value),
+                    tr!("No search group of this name (any more)").to_string(),
+                ),
+            },
         };
         let muted = cx.theme().muted_foreground;
         let enabled = chip.enabled;
@@ -321,8 +397,7 @@ impl ExclusionEditor {
                 div()
                     .id(("chip-kind", ix))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tr!("{kind} – click to change the type", kind = what))
-                            .build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(what.clone()).build(window, cx)
                     })
                     .child(Icon::new(icon).xsmall().text_color(if enabled { color } else { muted }))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -454,5 +529,34 @@ mod tests {
             assert!((0.7..1.45).contains(&ratio), "{size} -> {back}");
         }
         assert!(size_at(STEPS / 2.0) > 1 << 20 && size_at(STEPS / 2.0) < 1 << 24);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::{ExclusionEditor, Kind, Saved};
+    use crate::search_chips::{self, ChipKind};
+    use gpui_kit::TestAppContext;
+
+    /// `@code` and a search group of one's own become group chips and leave
+    /// out what they hold; an unknown `@name` is no chip (drawn in a window
+    /// that is never shown).
+    #[gpui_kit::test]
+    fn search_groups_as_exclusions(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        search_chips::save_group("Bauzeug", &[ChipKind::Folder("build".into()), ChipKind::Extension("obj".into())]).unwrap();
+        let (editor, cx) = cx.add_window_view(|window, cx| ExclusionEditor::with(Saved::default(), window, cx));
+        editor.update_in(cx, |e, window, cx| {
+            e.input.update(cx, |i, cx| i.set_value("@code, @bauzeug; @gibtsnicht", window, cx));
+            e.commit(window, cx);
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.saved.chips.iter().filter(|c| c.kind == Kind::Group).count(), 2);
+            let ex = e.exclusions();
+            assert!(ex.extensions.iter().any(|x| x == "rs") && ex.extensions.iter().any(|x| x == "obj"), "{ex:?}");
+            assert!(ex.folders.iter().any(|f| f == "build"));
+            assert!(ex.excludes("main.rs", false, 10) && ex.excludes("build", true, 0) && !ex.excludes("notiz.txt", false, 10));
+        });
     }
 }
