@@ -93,5 +93,12 @@
   "More commands": "Meer opdrachten",
   "No subfolders": "Geen submappen",
   "Exclusions active": "Uitsluitingen actief",
-  "Click to turn the exclusions off": "Klik om de uitsluitingen uit te schakelen"
+  "Click to turn the exclusions off": "Klik om de uitsluitingen uit te schakelen",
+  "Off": "Uit",
+  "Empty": "Legen",
+  "Content cache: off": "Inhoudscache: uit",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Inhoudscache: {n} bestanden, {unpacked} in {used} van {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Inhoudscache: {n} bestand, {unpacked} in {used} van {budget}",
+  "last search: {memory} of {files} files from memory": "laatste zoekopdracht: {memory} van {files} bestanden uit het geheugen",
+  "Content search: keep file contents in memory (compressed)": "Zoeken in inhoud: bestandsinhoud in het geheugen houden (gecomprimeerd)"
 }

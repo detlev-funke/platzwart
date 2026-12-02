@@ -40,6 +40,7 @@ use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, Sh
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
 use crate::rename_panel::{RenameEvent, RenamePanel};
+use crate::content_memory;
 use crate::search_chips::{self, Chip, ChipKind};
 use crate::undo;
 use crate::shell;
@@ -169,6 +170,10 @@ pub struct Platzwart {
     /// When a click outside closed the settings card.
     settings_closed_at: Option<std::time::Instant>,
     zoom_slider: Entity<SliderState>,
+    /// Memory for file contents between content searches (a step of [`content_memory::STEPS_MB`]).
+    cache_slider: Entity<SliderState>,
+    /// The last finished content search: files from memory, files searched.
+    last_content_search: Option<(u64, u64)>,
 
     dock: Entity<DockArea>,
     folders: Entity<FolderTree>,
@@ -229,6 +234,10 @@ impl Platzwart {
 
         let zoom_slider = cx.new(|_| {
             SliderState::new().min(zoom::MIN * 100.).max(zoom::MAX * 100.).step(5.).default_value(100.)
+        });
+        let cache_step = content_memory::step_of(content_memory::size_mb(cx)) as f32;
+        let cache_slider = cx.new(|_| {
+            SliderState::new().min(0.).max((content_memory::STEPS_MB.len() - 1) as f32).step(1.).default_value(cache_step)
         });
         let folders = cx.new(FolderTree::new);
         let treemap = cx.new(TreemapView::new);
@@ -358,6 +367,16 @@ impl Platzwart {
                     zoom::set(percent / 100.0, window, cx);
                 }
             }),
+            cx.subscribe(&cache_slider, |_, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                if let SliderValue::Single(step) = value
+                    && let Some(&mb) = content_memory::STEPS_MB.get(step.round() as usize)
+                    && mb != content_memory::size_mb(cx)
+                {
+                    content_memory::set_size_mb(mb, cx);
+                    cx.notify();
+                }
+            }),
         ];
         subscriptions.push(cx.subscribe_in(&dock, window, |this, _, event: &DockEvent, window, cx| {
             if let DockEvent::LayoutChanged = event {
@@ -416,6 +435,8 @@ impl Platzwart {
             settings_open: false,
             settings_closed_at: None,
             zoom_slider,
+            cache_slider,
+            last_content_search: None,
             archive_jobs: Vec::new(),
             watcher: Watcher::new(),
             refresh_due: std::collections::HashMap::new(),
@@ -714,6 +735,7 @@ impl Platzwart {
         });
 
         let mut hits_changed = false;
+        let mut finished_contents = None;
         if let Some(active) = &mut self.search
             && let Some(contents) = &mut active.contents
         {
@@ -723,6 +745,7 @@ impl Platzwart {
             hits_changed = active.hits.len() != before;
             if finished {
                 let (searched, _) = contents.progress();
+                finished_contents = Some((contents.from_memory(), searched));
                 active.summary = trn!(
                     active.hits.len(),
                     "{n} match in {files} files searched",
@@ -731,6 +754,9 @@ impl Platzwart {
                 );
                 active.contents = None;
             }
+        }
+        if finished_contents.is_some() {
+            self.last_content_search = finished_contents;
         }
         if hits_changed {
             self.apply_search_filter(cx);
@@ -1515,7 +1541,7 @@ impl Platzwart {
                 .collect();
             let summary =
                 trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
-            ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary, from_details: false }
+            ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query, content_memory::cache(cx))), summary, from_details: false }
         } else {
             let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, usize::MAX);
             let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
@@ -2115,6 +2141,8 @@ impl Platzwart {
         let card = self.settings_open.then(|| {
             let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
             let percent = (zoom::factor(cx) * 100.0).round();
+            let cache_mb = content_memory::size_mb(cx);
+            let cache_line = content_memory::status_line(self.last_content_search, cx);
             deferred(
                 v_flex()
                     .id("settings-card")
@@ -2176,6 +2204,19 @@ impl Platzwart {
                                 })),
                         )
                     })
+                    .child(div().h(px(4.)))
+                    .child(heading(tr!("Content search: keep file contents in memory (compressed)")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Slider::new(&self.cache_slider)))
+                            .child(div().w(px(56.)).text_right().child(content_memory::size_label(cache_mb)))
+                            .child(Button::new("cache-clear").xsmall().label(tr!("Empty")).on_click(cx.listener(|_, _, _, cx| {
+                                content_memory::cache(cx).clear();
+                                cx.notify();
+                            }))),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line))
                     .child(div().h(px(4.)))
                     .child(heading(tr!("Zoom – also with Ctrl + mouse wheel")))
                     .child(
@@ -2918,6 +2959,7 @@ impl Render for Platzwart {
             (None, None) => String::new(),
         };
         let archive = self.archive_jobs.first().map(|job| (job.status(), job.fraction()));
+        let last_content_search = self.last_content_search;
         let exclusions_note = self.exclusions.as_ref().map(|_| tr!("Exclusions active"));
 
         let toolbar = self.render_toolbar(window, cx);
@@ -2981,7 +3023,12 @@ impl Render for Platzwart {
                     .id("scan-info")
                     .flex_shrink_0()
                     .child(Icon::new(IconName::Info).small())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(scan.clone()).build(window, cx)),
+                    // The cache line is read when the tooltip opens, so it is current.
+                    .tooltip(move |window, cx| {
+                        let text = format!("{scan}
+{}", content_memory::status_line(last_content_search, cx));
+                        gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                    }),
             );
 
         v_flex()

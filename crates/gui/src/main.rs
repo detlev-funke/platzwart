@@ -21,6 +21,7 @@ mod favorites;
 mod icons;
 mod layout;
 mod lines;
+mod content_memory;
 mod file_list;
 mod files_panel;
 mod folder_tree;
@@ -62,6 +63,7 @@ fn main() {
             appearance::restore(window, cx);
             zoom::restore(window, cx);
             lines::restore(cx);
+            content_memory::restore(cx);
             cx.new(|cx| app::Platzwart::new(window, cx))
         })
         .expect("failed to open window");

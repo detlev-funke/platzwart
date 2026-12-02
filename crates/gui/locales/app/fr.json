@@ -93,5 +93,12 @@
   "More commands": "Autres commandes",
   "No subfolders": "Aucun sous-dossier",
   "Exclusions active": "Exclusions actives",
-  "Click to turn the exclusions off": "Cliquez pour désactiver les exclusions"
+  "Click to turn the exclusions off": "Cliquez pour désactiver les exclusions",
+  "Off": "Désactivé",
+  "Empty": "Vider",
+  "Content cache: off": "Cache de contenu : désactivé",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Cache de contenu : {n} fichiers, {unpacked} dans {used} sur {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Cache de contenu : {n} fichier, {unpacked} dans {used} sur {budget}",
+  "last search: {memory} of {files} files from memory": "dernière recherche : {memory} sur {files} fichiers depuis la mémoire",
+  "Content search: keep file contents in memory (compressed)": "Recherche de contenu : garder le contenu des fichiers en mémoire (compressé)"
 }

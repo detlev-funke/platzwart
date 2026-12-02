@@ -93,5 +93,12 @@
   "More commands": "Weitere Befehle",
   "No subfolders": "Keine Unterordner",
   "Exclusions active": "Ausschlüsse aktiv",
-  "Click to turn the exclusions off": "Klicken, um die Ausschlüsse auszuschalten"
+  "Click to turn the exclusions off": "Klicken, um die Ausschlüsse auszuschalten",
+  "Off": "Aus",
+  "Empty": "Leeren",
+  "Content cache: off": "Inhalts-Cache: aus",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Inhalts-Cache: {n} Dateien, {unpacked} in {used} von {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Inhalts-Cache: {n} Datei, {unpacked} in {used} von {budget}",
+  "last search: {memory} of {files} files from memory": "letzte Suche: {memory} von {files} Dateien aus dem Speicher",
+  "Content search: keep file contents in memory (compressed)": "Inhaltssuche: Dateiinhalte im Speicher behalten (komprimiert)"
 }

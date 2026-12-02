@@ -4,12 +4,14 @@
 //! - [`tree`] is the compact index the scan fills, live while it runs. It backs the
 //!   whole UI.
 //! - [`browse`] decides what to scan (all local drives).
-//! - [`search`] finds entries by name or by content.
+//! - [`search`] finds entries by name or by content; [`content_cache`] keeps
+//!   what it read, compressed, for the next search.
 //! - [`format`] turns sizes and counts into display strings.
 //! - [`rename`] renames many entries at once by a rule, and undoes it.
 //! - [`watch`] notices changes made outside the app.
 
 pub mod browse;
+pub mod content_cache;
 pub mod format;
 pub mod rename;
 pub mod scan;

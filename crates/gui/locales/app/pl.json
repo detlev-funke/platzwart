@@ -131,5 +131,14 @@
   "More commands": "Więcej poleceń",
   "No subfolders": "Brak podfolderów",
   "Exclusions active": "Wykluczenia aktywne",
-  "Click to turn the exclusions off": "Kliknij, aby wyłączyć wykluczenia"
+  "Click to turn the exclusions off": "Kliknij, aby wyłączyć wykluczenia",
+  "Off": "Wyłączona",
+  "Empty": "Opróżnij",
+  "Content cache: off": "Pamięć zawartości: wyłączona",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Pamięć zawartości: {n} plików, {unpacked} w {used} z {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Pamięć zawartości: {n} plik, {unpacked} w {used} z {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|few": "Pamięć zawartości: {n} pliki, {unpacked} w {used} z {budget}",
+  "Content cache: {n} files, {unpacked} kept in {used} of {budget}|many": "Pamięć zawartości: {n} plików, {unpacked} w {used} z {budget}",
+  "last search: {memory} of {files} files from memory": "ostatnie wyszukiwanie: {memory} z {files} plików z pamięci",
+  "Content search: keep file contents in memory (compressed)": "Wyszukiwanie w treści: przechowuj zawartość plików w pamięci (skompresowaną)"
 }

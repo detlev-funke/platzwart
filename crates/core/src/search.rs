@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder, bytes};
 
+use crate::content_cache::{Cached, ContentCache};
 use crate::tree::{FsTree, NodeId, NodeKind};
 
 /// What the user asked for.
@@ -449,6 +450,7 @@ pub struct ContentSearch {
     hits: Receiver<NodeId>,
     cancelled: Arc<AtomicBool>,
     searched: Arc<AtomicU64>,
+    from_memory: Arc<AtomicU64>,
     total: usize,
     done: bool,
 }
@@ -457,6 +459,11 @@ impl ContentSearch {
     /// Files read so far, and files to read in total.
     pub fn progress(&self) -> (u64, usize) {
         (self.searched.load(Ordering::Relaxed), self.total)
+    }
+
+    /// Files read from the content cache instead of the disk so far.
+    pub fn from_memory(&self) -> u64 {
+        self.from_memory.load(Ordering::Relaxed)
     }
 
     /// Move new hits into `out`. Returns true once the search is finished.
@@ -480,20 +487,25 @@ impl Drop for ContentSearch {
     }
 }
 
-/// Search the given files' contents. Binary files (a NUL byte in the first
-/// 8 KiB) and files over [`MAX_CONTENT_SIZE`] are skipped.
-pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query) -> ContentSearch {
+/// Search the given files' contents, many files at a time. Binary files (a
+/// NUL byte in the first 8 KiB) and files over [`MAX_CONTENT_SIZE`] are
+/// skipped. What is read goes into `cache`, and what the cache holds is not
+/// read again.
+pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query, cache: Arc<ContentCache>) -> ContentSearch {
     let (tx, rx) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let searched = Arc::new(AtomicU64::new(0));
+    let from_memory = Arc::new(AtomicU64::new(0));
     let total = files.len();
     let query = query.clone();
 
-    let (stop, count) = (cancelled.clone(), searched.clone());
+    let (stop, count, memory) = (cancelled.clone(), searched.clone(), from_memory.clone());
     std::thread::Builder::new()
         .name("platzwart-search".into())
         .spawn(move || {
-            let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+            // Reading mostly waits for the disk: more threads than cores keep
+            // an SSD busy.
+            let threads = std::thread::available_parallelism().map_or(8, |n| n.get() * 2).clamp(4, 64);
             let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else {
                 return;
             };
@@ -502,8 +514,12 @@ pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query) -> ContentS
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if file_contains(&path, &query) {
+                    let (found, cached) = file_contains(&path, &query, &cache);
+                    if found {
                         tx.send(id).ok();
+                    }
+                    if cached {
+                        memory.fetch_add(1, Ordering::Relaxed);
                     }
                     count.fetch_add(1, Ordering::Relaxed);
                 });
@@ -511,20 +527,33 @@ pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query) -> ContentS
         })
         .expect("search thread");
 
-    ContentSearch { hits: rx, cancelled, searched, total, done: false }
+    ContentSearch { hits: rx, cancelled, searched, from_memory, total, done: false }
 }
 
-fn file_contains(path: &std::path::Path, query: &Query) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else { return false };
-    if metadata.len() > MAX_CONTENT_SIZE {
-        return false;
+/// Whether the file contains a term, and whether its contents came from the cache.
+fn file_contains(path: &std::path::Path, query: &Query, cache: &ContentCache) -> (bool, bool) {
+    let Ok(metadata) = std::fs::metadata(path) else { return (false, false) };
+    let (len, modified) = (metadata.len(), metadata.modified().ok());
+    if len > MAX_CONTENT_SIZE {
+        return (false, false);
     }
-    let Ok(bytes) = std::fs::read(path) else { return false };
+    match cache.get(path, len, modified) {
+        Some(Cached::Binary) => return (false, true),
+        Some(Cached::Text(bytes)) => return (query.matches_bytes(&bytes), true),
+        None => {}
+    }
+    let Ok(bytes) = std::fs::read(path) else { return (false, false) };
     let head = &bytes[..bytes.len().min(8192)];
     if head.contains(&0) {
-        return false;
+        cache.put(path, len, modified, None);
+        return (false, false);
     }
-    query.matches_bytes(&bytes)
+    let found = query.matches_bytes(&bytes);
+    // Only what was read whole and unchanged meanwhile.
+    if bytes.len() as u64 == len {
+        cache.put(path, len, modified, Some(&bytes));
+    }
+    (found, false)
 }
 
 #[cfg(test)]
@@ -622,15 +651,24 @@ mod tests {
 
         let files = files_below(&tree, top, &skip);
         assert_eq!(files.len(), 3);
-        let mut search = search_contents(files, &query(&["MONTAG"], |o| o.contents = true));
-        let mut found = Vec::new();
-        while !search.drain(&mut found) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        fs::remove_dir_all(&root).unwrap();
-
-        let names: Vec<_> = found.iter().map(|&id| tree.name(id)).collect();
+        let cache = Arc::new(ContentCache::new(1 << 20));
+        let run = |files: Vec<(NodeId, PathBuf)>| {
+            let mut search = search_contents(files, &query(&["MONTAG"], |o| o.contents = true), cache.clone());
+            let mut found = Vec::new();
+            while !search.drain(&mut found) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let names: Vec<_> = found.iter().map(|&id| tree.name(id)).collect();
+            (names, search.from_memory())
+        };
+        let (names, from_memory) = run(files.clone());
         assert_eq!(names, ["notes.txt"]); // data.bin is binary, skip/ is excluded
+        assert_eq!(from_memory, 0);
+        // The second time everything comes from memory – binary files too.
+        let (names, from_memory) = run(files);
+        assert_eq!((names, from_memory), (vec!["notes.txt"], 3));
+        assert_eq!(cache.stats().files, 3);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
