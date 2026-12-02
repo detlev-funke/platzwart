@@ -41,6 +41,7 @@ use crate::panels::{self, PanelFrame};
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
 use crate::appearance;
+use crate::default_explorer;
 use crate::lines;
 use crate::zoom;
 use gpui_kit::component::Disableable as _;
@@ -139,6 +140,11 @@ pub struct Platzwart {
     pending_search: Option<Task<()>>,
     /// A freshly created entry to select once the rescan has listed it.
     pending_select: Option<PathBuf>,
+    /// The folder given on the command line (Win+E / "Open folder" when
+    /// Platzwart replaces Explorer): opened once the scan reaches it.
+    start_path: Option<PathBuf>,
+    /// A folder to open on the next frame (where a window is at hand).
+    open_soon: Option<NodeId>,
     settings_open: bool,
     /// When a click outside closed the settings card.
     settings_closed_at: Option<std::time::Instant>,
@@ -329,6 +335,8 @@ impl Platzwart {
             message: None,
             exclusions: initial_exclusions,
             pending_select: None,
+            start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
+            open_soon: None,
             settings_open: false,
             settings_closed_at: None,
             zoom_slider,
@@ -557,6 +565,13 @@ impl Platzwart {
         {
             self.pending_select = None;
             self.select_in_list(node, cx);
+        }
+        if let Some(path) = self.start_path.clone()
+            && let Some(node) = tree.borrow().find_path(&path)
+        {
+            self.start_path = None;
+            self.open_soon = Some(node);
+            cx.notify();
         }
         let version = tree.borrow().version();
         if version != self.last_version {
@@ -1567,6 +1582,19 @@ impl Platzwart {
                                 window.refresh();
                             }),
                     )
+                    .when(default_explorer::SUPPORTED, |this| {
+                        this.child(div().h(px(4.))).child(heading(tr!("System"))).child(
+                            Checkbox::new("default-explorer")
+                                .label(tr!("Open folders and Win+E with Platzwart instead of Explorer"))
+                                .checked(default_explorer::is_enabled())
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Err(err) = default_explorer::set_enabled(*checked, tr!("Open in Platzwart")) {
+                                        this.message = Some(err.into());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(div().h(px(4.)))
                     .child(heading(tr!("Zoom – also with Ctrl + mouse wheel")))
                     .child(
@@ -2038,6 +2066,18 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
 
 impl Render for Platzwart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The folder from the command line, now that it is scanned.
+        if let Some(node) = self.open_soon.take() {
+            cx.defer_in(window, move |this, window, cx| {
+                let is_dir = this.tree.as_ref().is_some_and(|t| t.borrow().node(node).is_dir());
+                if is_dir {
+                    this.open_folder(node, Origin::Other, window, cx);
+                } else if let Some(parent) = this.parent_of(node) {
+                    this.open_folder(parent, Origin::Other, window, cx);
+                    this.select_in_list(node, cx);
+                }
+            });
+        }
         let theme = cx.theme().clone();
         let (selection, scan) = match &self.tree {
             Some(tree) => {

@@ -19,5 +19,8 @@
   "Include the path below {root}": "Includi il percorso sotto {root}",
   "Rename": "Rinomina",
   "“{name}” is no longer in the Recycle Bin": "«{name}» non è più nel Cestino",
-  "Restoring from the Trash is not supported on this system": "Il ripristino dal Cestino non è supportato su questo sistema"
+  "Restoring from the Trash is not supported on this system": "Il ripristino dal Cestino non è supportato su questo sistema",
+  "System": "Sistema",
+  "Open folders and Win+E with Platzwart instead of Explorer": "Apri cartelle e Win+E con Platzwart invece di Esplora file",
+  "Open in Platzwart": "Apri in Platzwart"
 }

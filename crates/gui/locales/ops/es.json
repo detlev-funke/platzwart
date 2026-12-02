@@ -19,5 +19,8 @@
   "Include the path below {root}": "Incluir la ruta bajo {root}",
   "Rename": "Cambiar nombre",
   "“{name}” is no longer in the Recycle Bin": "«{name}» ya no está en la Papelera de reciclaje",
-  "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera"
+  "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera",
+  "System": "Sistema",
+  "Open folders and Win+E with Platzwart instead of Explorer": "Abrir carpetas y Win+E con Platzwart en lugar del Explorador",
+  "Open in Platzwart": "Abrir en Platzwart"
 }

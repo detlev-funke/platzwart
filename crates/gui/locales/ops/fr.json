@@ -19,5 +19,8 @@
   "Include the path below {root}": "Inclure le chemin sous {root}",
   "Rename": "Renommer",
   "“{name}” is no longer in the Recycle Bin": "« {name} » n’est plus dans la Corbeille",
-  "Restoring from the Trash is not supported on this system": "La restauration depuis la Corbeille n’est pas prise en charge sur ce système"
+  "Restoring from the Trash is not supported on this system": "La restauration depuis la Corbeille n’est pas prise en charge sur ce système",
+  "System": "Système",
+  "Open folders and Win+E with Platzwart instead of Explorer": "Ouvrir les dossiers et Win+E avec Platzwart au lieu de l’Explorateur",
+  "Open in Platzwart": "Ouvrir dans Platzwart"
 }

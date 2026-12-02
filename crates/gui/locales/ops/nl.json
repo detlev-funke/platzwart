@@ -19,5 +19,8 @@
   "Include the path below {root}": "Pad onder {root} meenemen",
   "Rename": "Naam wijzigen",
   "“{name}” is no longer in the Recycle Bin": "‘{name}’ staat niet meer in de Prullenbak",
-  "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund"
+  "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund",
+  "System": "Systeem",
+  "Open folders and Win+E with Platzwart instead of Explorer": "Mappen en Win+E openen met Platzwart in plaats van Verkenner",
+  "Open in Platzwart": "Openen in Platzwart"
 }
