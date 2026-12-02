@@ -12,6 +12,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_core::search::Matched;
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::explorer_menu;
@@ -74,9 +75,9 @@ pub struct FileList {
     mode: ListMode,
     /// While searching: only hits and folders containing hits.
     filter: Option<Rc<HashSet<NodeId>>>,
-    /// While searching: how many matching files lie below each folder (the
-    /// "Files" column counts those then).
-    match_counts: Option<Rc<HashMap<NodeId, u64>>>,
+    /// While searching: what of the matches lies below each folder – the
+    /// "Files", "Size" and "Share" columns count only that then.
+    matched: Option<Rc<HashMap<NodeId, Matched>>>,
     /// All entries in display order (also those in collapsed groups).
     entries: Vec<NodeId>,
     rows: Vec<Row>,
@@ -120,7 +121,7 @@ impl FileList {
             tree: None,
             mode: ListMode::Folder(0),
             filter: None,
-            match_counts: None,
+            matched: None,
             entries: Vec::new(),
             rows: Vec::new(),
             sort: SortOrder { col: Col::Name, descending: false },
@@ -192,17 +193,28 @@ impl FileList {
         self.rebuild();
     }
 
-    /// Matching files per folder while searching (`None`: all files count).
-    pub fn set_match_counts(&mut self, counts: Option<Rc<HashMap<NodeId, u64>>>) {
-        self.match_counts = counts;
+    /// The matches below each folder while searching (`None`: all files count).
+    pub fn set_matched(&mut self, matched: Option<Rc<HashMap<NodeId, Matched>>>) {
+        self.matched = matched;
     }
 
     /// The files below folder `id` that count: while searching the matches.
     fn files_of(&self, tree: &FsTree, id: NodeId) -> u64 {
-        match &self.match_counts {
-            Some(counts) => counts.get(&id).copied().unwrap_or(0),
-            None => tree.node(id).files,
+        files_counted(tree, id, self.matched.as_deref())
+    }
+
+    /// The size that counts: of a folder while searching, its matches.
+    fn size_of(&self, tree: &FsTree, id: NodeId) -> u64 {
+        size_counted(tree, id, self.matched.as_deref())
+    }
+
+    /// The share of the parent's size, of what counts.
+    fn share_of(&self, tree: &FsTree, id: NodeId) -> f64 {
+        if self.matched.is_none() {
+            return tree.share_of_parent(id);
         }
+        let whole = tree.ancestors_and_self(id).nth(1).map_or(0, |parent| self.size_of(tree, parent));
+        if whole == 0 { 0.0 } else { self.size_of(tree, id) as f64 / whole as f64 }
     }
 
     pub fn is_grouped(&self) -> bool {
@@ -272,7 +284,7 @@ impl FileList {
             let entries = std::mem::take(&mut self.entries);
             self.entries = entries.into_iter().filter(|&n| self.passes_value_filters(&tree, n)).collect();
         }
-        sort_rows(&tree, &mut self.entries, self.sort, self.match_counts.as_deref());
+        sort_rows(&tree, &mut self.entries, self.sort, self.matched.as_deref());
 
         if self.grouped {
             let today = chrono::Local::now().date_naive();
@@ -289,7 +301,7 @@ impl FileList {
                 let group = groups[&self.entries[start]];
                 let end = start + self.entries[start..].iter().take_while(|n| groups[n] == group).count();
                 let members = &self.entries[start..end];
-                let size = members.iter().map(|&n| tree.node(n).size).sum();
+                let size = members.iter().map(|&n| self.size_of(&tree, n)).sum();
                 self.rows.push(Row::Group { group, count: members.len(), size });
                 if !self.collapsed.contains(&group) {
                     self.rows.extend(members.iter().map(|&n| Row::Entry(n)));
@@ -592,9 +604,9 @@ impl FileList {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default(),
             Col::Folder => tree.path(n.parent).display().to_string(),
-            Col::Size => size_bucket(n.size),
+            Col::Size => size_bucket(self.size_of(tree, node)),
             Col::Share => {
-                let share = tree.share_of_parent(node);
+                let share = self.share_of(tree, node);
                 match share {
                     s if s >= 0.5 => "≥ 50 %",
                     s if s >= 0.1 => "10 – 50 %",
@@ -693,8 +705,8 @@ impl FileList {
             Col::Name => tree.display_name(node).to_string(),
             Col::Folder => tree.path(n.parent).display().to_string(),
             Col::Size if n.kind == NodeKind::Link => String::new(),
-            Col::Size => format::bytes(n.size),
-            Col::Share => format::percent(tree.share_of_parent(node)),
+            Col::Size => format::bytes(self.size_of(tree, node)),
+            Col::Share => format::percent(self.share_of(tree, node)),
             Col::Type => model::type_name(tree, node),
             Col::Modified => model::format_date(model::recency(tree, node)),
             Col::Created => model::format_date(n.created),
@@ -806,14 +818,29 @@ fn move_column_in(order: &mut Vec<Col>, shown: &[Col], col_ix: usize, to_ix: usi
     order.insert(if to_ix > col_ix { at + 1 } else { at }, moved);
 }
 
-fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, match_counts: Option<&HashMap<NodeId, u64>>) {
-    let files = |id: NodeId| match_counts.map_or(tree.node(id).files, |c| c.get(&id).copied().unwrap_or(0));
+/// The files below folder `id` that count: with `matched`, the matches.
+fn files_counted(tree: &FsTree, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
+    matched.map_or(tree.node(id).files, |m| m.get(&id).map_or(0, |m| m.files))
+}
+
+/// The size that counts: with `matched`, a folder's matches.
+fn size_counted(tree: &FsTree, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
+    let node = tree.node(id);
+    match matched {
+        Some(m) if node.is_dir() => m.get(&id).map_or(0, |m| m.bytes),
+        _ => node.size,
+    }
+}
+
+fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, matched: Option<&HashMap<NodeId, Matched>>) {
+    let files = |id: NodeId| files_counted(tree, id, matched);
+    let size = |id: NodeId| size_counted(tree, id, matched);
     // Folders first, like Explorer, for every column.
     let files_last = |id: &NodeId| !tree.node(*id).is_dir();
     match sort.col {
         Col::Name => rows.sort_by_cached_key(|id| (files_last(id), tree.display_name(*id).to_lowercase())),
         Col::Folder => rows.sort_by_cached_key(|id| tree.path(tree.node(*id).parent)),
-        Col::Size | Col::Share => rows.sort_by_key(|id| (files_last(id), tree.node(*id).size)),
+        Col::Size | Col::Share => rows.sort_by_key(|id| (files_last(id), size(*id))),
         Col::Type => rows.sort_by_cached_key(|id| (files_last(id), model::type_name(tree, *id))),
         Col::Modified => rows.sort_by_key(|id| (files_last(id), model::recency(tree, *id))),
         Col::Created => rows.sort_by_key(|id| (files_last(id), tree.node(*id).created)),
@@ -1095,7 +1122,7 @@ impl TableDelegate for FileList {
                     .into_any_element()
             }
             Col::Share => {
-                let share = tree.share_of_parent(node_id) as f32;
+                let share = self.share_of(&tree, node_id) as f32;
                 h_flex()
                     .w_full()
                     .gap_2()
@@ -1267,5 +1294,37 @@ mod tests {
         move_column_in(&mut order, &now, 0, 5);
         assert_eq!(shown(&order), [Col::Files, Col::Type, Col::Name, Col::Size, Col::Share, Col::Modified]);
         assert!(order.contains(&Col::Created), "hidden columns stay");
+    }
+
+    /// While searching, folders count only their matches: in size, files
+    /// and the order by size.
+    #[test]
+    fn folders_count_their_matches() {
+        use super::{SortOrder, files_counted, size_counted, sort_rows};
+        use platzwart_core::search::Matched;
+        use std::collections::HashMap;
+        let root = std::env::temp_dir().join(format!("platzwart-list-matched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("gross")).unwrap();
+        std::fs::create_dir_all(root.join("klein")).unwrap();
+        std::fs::write(root.join("gross/film.mp4"), vec![b'x'; 9000]).unwrap();
+        std::fs::write(root.join("gross/a.rs"), vec![b'x'; 10]).unwrap();
+        std::fs::write(root.join("klein/b.rs"), vec![b'x'; 200]).unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (gross, klein) = (tree.find_path(&root.join("gross")).unwrap(), tree.find_path(&root.join("klein")).unwrap());
+        let a = tree.find_path(&root.join("gross/a.rs")).unwrap();
+        let matched: HashMap<_, _> =
+            [(gross, Matched { files: 1, bytes: 10 }), (klein, Matched { files: 1, bytes: 200 })].into_iter().collect();
+
+        assert_eq!(size_counted(&tree, gross, None), 9010);
+        assert_eq!(size_counted(&tree, gross, Some(&matched)), 10);
+        assert_eq!(size_counted(&tree, a, Some(&matched)), 10, "a file keeps its size");
+        assert_eq!(files_counted(&tree, gross, Some(&matched)), 1);
+        let mut rows = vec![gross, klein];
+        sort_rows(&tree, &mut rows, SortOrder { col: Col::Size, descending: true }, Some(&matched));
+        assert_eq!(rows, [klein, gross], "by the size of the matches");
+        sort_rows(&tree, &mut rows, SortOrder { col: Col::Size, descending: true }, None);
+        assert_eq!(rows, [gross, klein]);
     }
 }

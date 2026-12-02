@@ -462,6 +462,49 @@ pub fn with_ancestors(tree: &FsTree, hits: &[NodeId]) -> std::collections::HashS
     visible
 }
 
+/// What of a folder's content is among the matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Matched {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// For each folder that holds matches (and each matching folder): how many
+/// files and bytes of the matches lie below it. A matching folder counts
+/// whole, with everything inside it.
+pub fn matched_below(tree: &FsTree, hits: &[NodeId]) -> std::collections::HashMap<NodeId, Matched> {
+    let folders: std::collections::HashSet<NodeId> = hits.iter().copied().filter(|&h| tree.node(h).is_dir()).collect();
+    let mut matched: std::collections::HashMap<NodeId, Matched> = std::collections::HashMap::new();
+    let whole = |id: NodeId| {
+        let node = tree.node(id);
+        match node.kind {
+            NodeKind::Dir => Matched { files: node.files, bytes: node.size },
+            NodeKind::File => Matched { files: 1, bytes: node.size },
+            NodeKind::Link => Matched::default(),
+        }
+    };
+    for &hit in hits {
+        let chain: Vec<NodeId> = tree.ancestors_and_self(hit).collect();
+        // Inside a matching folder: that one counted it, what lies between counts whole.
+        if let Some(at) = chain.iter().skip(1).position(|a| folders.contains(a)) {
+            for &id in &chain[..=at] {
+                if tree.node(id).is_dir() {
+                    matched.entry(id).or_insert_with(|| whole(id));
+                }
+            }
+            continue;
+        }
+        let add = whole(hit);
+        let start = usize::from(!tree.node(hit).is_dir());
+        for &id in &chain[start..] {
+            let entry = matched.entry(id).or_default();
+            entry.files += add.files;
+            entry.bytes += add.bytes;
+        }
+    }
+    matched
+}
+
 /// Files larger than this are not searched.
 pub const MAX_CONTENT_SIZE: u64 = 64 * 1024 * 1024;
 
@@ -729,6 +772,42 @@ mod tests {
         assert!(!code.accepts_path(&root.join("Privat/x.cpp")));
         // Nothing at all is no search.
         assert!(Query::new(&SearchOptions::default()).unwrap().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What folders hold of the matches: the files' bytes add up the
+    /// chain; a matching folder counts whole, its inside not twice.
+    #[test]
+    fn matches_add_up_per_folder() {
+        let root = std::env::temp_dir().join(format!("platzwart-matched-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Projekte/app/src")).unwrap();
+        fs::create_dir_all(root.join("Privat")).unwrap();
+        let files = [("Projekte/app/src/main.cpp", 100), ("Projekte/app/src/main.h", 10), ("Projekte/plan.pdf", 1000), ("Privat/brief.pdf", 5), ("Privat/x.cpp", 50)];
+        for (file, size) in files {
+            fs::write(root.join(file), vec![b'x'; size]).unwrap();
+        }
+        let tree = scan(&root).unwrap();
+        let top = tree.node(tree.root()).first_child;
+        let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
+        let m = |files: u64, bytes: u64| Matched { files, bytes };
+        let none = Exclusions::default();
+
+        let code = query(&[], |o| o.extensions = type_group("code").unwrap().iter().map(|e| e.to_string()).collect());
+        let matched = matched_below(&tree, &find_by_name(&tree, top, &code, &none, usize::MAX));
+        assert_eq!(matched[&at("Projekte/app/src")], m(2, 110));
+        assert_eq!(matched[&at("Projekte")], m(2, 110), "plan.pdf is no match");
+        assert_eq!(matched[&at("Privat")], m(1, 50));
+        assert_eq!(matched[&top], m(3, 160));
+
+        // "a" matches the folders "app" and "Privat" (whole) and files in and beside them.
+        let a = query(&["a"], |_| {});
+        let matched = matched_below(&tree, &find_by_name(&tree, top, &a, &none, usize::MAX));
+        assert_eq!(matched[&at("Projekte/app")], m(2, 110));
+        assert_eq!(matched[&at("Projekte/app/src")], m(2, 110), "inside a match: whole");
+        assert_eq!(matched[&at("Projekte")], m(3, 1110));
+        assert_eq!(matched[&at("Privat")], m(2, 55));
+        assert_eq!(matched[&top], m(5, 1165));
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -6,7 +6,7 @@
 //! onto Quick access (pin). Keyboard: ↑ ↓ Home End PgUp PgDn move, →
 //! expands or enters, ← collapses or goes to the parent.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -17,6 +17,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_core::search::Matched;
 use platzwart_core::{DirState, FsTree, NodeId, format};
 
 use crate::entry_menu;
@@ -171,6 +172,9 @@ pub struct FolderTree {
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
+    /// While searching: what of the matches lies below each folder – the
+    /// sizes shown are those then.
+    matched: Option<Rc<HashMap<NodeId, Matched>>>,
     rows: Vec<Row>,
     selected: Option<Selection>,
     menu_target: Option<Row>,
@@ -197,6 +201,7 @@ impl FolderTree {
             _nearby: None,
             expanded: HashSet::new(),
             filter: None,
+            matched: None,
             rows: Vec::new(),
             selected: None,
             menu_target: None,
@@ -233,12 +238,19 @@ impl FolderTree {
         self.expanded.insert(root);
         self.selected = Some(Selection::Node(root));
         self.filter = None;
+        self.matched = None;
         self.tree = Some(tree);
         self.refresh(cx);
     }
 
-    /// Show only these folders (search hits and their ancestors), or all.
-    pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>, cx: &mut Context<Self>) {
+    /// Show only these folders (search hits and their ancestors), each with
+    /// the size of the matches below it; or all, with their whole sizes.
+    pub fn set_filter(
+        &mut self,
+        filter: Option<Rc<HashSet<NodeId>>>,
+        matched: Option<Rc<HashMap<NodeId, Matched>>>,
+        cx: &mut Context<Self>,
+    ) {
         if let (Some(filter), Some(tree)) = (&filter, &self.tree) {
             // Open the way down to the folder all hits have in common, no
             // deeper: below it, the folders with hits show folded.
@@ -246,7 +258,25 @@ impl FolderTree {
             self.expanded.extend(common_root_path(&tree, filter));
         }
         self.filter = filter;
+        self.matched = matched;
         self.refresh(cx);
+    }
+
+    /// The size shown for a folder: while searching, of its matches.
+    fn size_shown(&self, tree: &FsTree, id: NodeId) -> u64 {
+        match &self.matched {
+            Some(matched) => matched.get(&id).map_or(0, |m| m.bytes),
+            None => tree.node(id).size,
+        }
+    }
+
+    /// Whether a folder has subfolders to show (while searching: with hits).
+    fn has_subfolders(&self, tree: &FsTree, id: NodeId) -> bool {
+        let node = tree.node(id);
+        match &self.filter {
+            Some(filter) => tree.live_children(id).any(|c| tree.node(c).is_dir() && filter.contains(&c)),
+            None => node.dirs > 0 || node.state == DirState::Pending,
+        }
     }
 
     // --- Quick access ----------------------------------------------------------
@@ -789,7 +819,7 @@ impl FolderTree {
         let node = tree.node(node_id);
         let selected = self.selected == Some(Selection::Node(node_id));
         let expanded = self.expanded.contains(&node_id);
-        let expandable = node.dirs > 0 || node.state == DirState::Pending;
+        let expandable = self.has_subfolders(tree, node_id);
         let disclosure = match (expandable, expanded) {
             (false, _) => "",
             (true, true) => "▾",
@@ -797,6 +827,8 @@ impl FolderTree {
         };
         let theme = cx.theme();
         let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
+        // While searching the sizes are those of the matches: in the search's color.
+        let (size, size_color) = (self.size_shown(tree, node_id), if self.matched.is_some() { theme.primary } else { muted });
         let icon_color = if node_id == tree.root() || node.parent == tree.root() { muted } else { theme.primary };
         let is_folder = node_id != tree.root() && node.parent != tree.root();
         let drag = DragEntries::from_nodes(tree, vec![node_id]);
@@ -872,9 +904,9 @@ impl FolderTree {
                 div()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(size_color)
                     .when(!node.is_complete(), |this| this.italic())
-                    .child(format::bytes(node.size)),
+                    .child(format::bytes(size)),
             )
             .into_any_element()
     }
@@ -1158,6 +1190,52 @@ mod place_tests {
             let remote = t.rows.iter().position(|r| *r == Row::Heading(Section::Remote)).unwrap();
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
             assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
+        });
+    }
+
+    /// Searching for a group (`@code`): only folders with code files show,
+    /// each with the size of its code files, and a folder whose subfolders
+    /// hold none has nothing to open (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn search_shows_the_matches_sizes(cx: &mut TestAppContext) {
+        use platzwart_core::search::{self, Exclusions, Query, SearchOptions, type_group};
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-matched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::create_dir_all(root.join("app/docs")).unwrap();
+        std::fs::create_dir_all(root.join("fotos")).unwrap();
+        for (file, size) in [("app/main.rs", 30), ("app/src/lib.rs", 100), ("app/docs/handbuch.pdf", 5000), ("fotos/bild.jpg", 9000)] {
+            std::fs::write(root.join(file), vec![b'x'; size]).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let at = |path: &str| scanned.find_path(&root.join(path)).unwrap();
+        let (app, src, docs, fotos) = (at("app"), at("app/src"), at("app/docs"), at("fotos"));
+        let top = scanned.node(scanned.root()).first_child;
+        let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
+        let query = Query::new(&options).unwrap().unwrap();
+        let hits = search::find_by_name(&scanned, top, &query, &Exclusions::default(), usize::MAX);
+        let visible = Rc::new(search::with_ancestors(&scanned, &hits));
+        let matched = Rc::new(search::matched_below(&scanned, &hits));
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+
+        let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
+        tree.update(cx, |t, cx| {
+            t.set_tree(shared.clone(), cx);
+            let whole = t.size_shown(&shared.borrow(), app);
+            assert!(whole > 5000, "without a search: the whole size");
+            t.set_filter(Some(visible), Some(matched), cx);
+            let data = shared.borrow();
+            assert_eq!(t.size_shown(&data, app), 130, "only the code files");
+            assert_eq!(t.size_shown(&data, src), 100);
+            assert_eq!(t.size_shown(&data, top), 130);
+            let shown: Vec<_> = t.rows.iter().filter_map(|r| if let Row::Node { node, .. } = r { Some(*node) } else { None }).collect();
+            assert!(shown.contains(&app) && !shown.contains(&fotos) && !shown.contains(&docs), "{shown:?}");
+            assert!(t.has_subfolders(&data, app) && !t.has_subfolders(&data, src));
+            drop(data);
+            t.set_filter(None, None, cx);
+            assert_eq!(t.size_shown(&shared.borrow(), app), whole);
         });
     }
 }

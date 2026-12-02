@@ -1889,22 +1889,14 @@ impl Platzwart {
     fn apply_search_filter(&mut self, cx: &mut Context<Self>) {
         let (Some(tree), Some(active)) = (self.tree.clone(), &self.search) else { return };
         let visible = Rc::new(search::with_ancestors(&tree.borrow(), &active.hits));
-        // How many matching files each folder holds, for the "Files" column.
-        let counts = {
-            let tree = tree.borrow();
-            let mut counts: std::collections::HashMap<NodeId, u64> = std::collections::HashMap::new();
-            for &hit in active.hits.iter().filter(|&&h| tree.node(h).kind == platzwart_core::NodeKind::File) {
-                for ancestor in tree.ancestors_and_self(hit).skip(1) {
-                    *counts.entry(ancestor).or_default() += 1;
-                }
-            }
-            Rc::new(counts)
-        };
-        self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), cx));
+        // What of the matches each folder holds: the tree and the lists show
+        // those sizes and counts.
+        let matched = Rc::new(search::matched_below(&tree.borrow(), &active.hits));
+        self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), Some(matched.clone()), cx));
         for view in &self.views {
-            let (visible, counts) = (visible.clone(), counts.clone());
+            let (visible, matched) = (visible.clone(), matched.clone());
             view.table.update(cx, |t, cx| {
-                t.delegate_mut().set_match_counts(Some(counts));
+                t.delegate_mut().set_matched(Some(matched));
                 t.delegate_mut().set_filter(Some(visible));
                 cx.notify();
             });
@@ -1920,13 +1912,13 @@ impl Platzwart {
             self.flat = false;
         }
         let current = self.current;
-        self.folders.update(cx, |f, cx| f.set_filter(None, cx));
+        self.folders.update(cx, |f, cx| f.set_filter(None, None, cx));
         for (ix, view) in self.views.iter().enumerate() {
             let is_active = ix == self.active;
             view.table.update(cx, |t, cx| {
                 let list = t.delegate_mut();
                 list.set_filter(None);
-                list.set_match_counts(None);
+                list.set_matched(None);
                 // Other lists that showed matches flat go back to the folder.
                 if !is_active && matches!(list.mode(), ListMode::Flat(_)) {
                     list.set_mode(ListMode::Folder(current));
