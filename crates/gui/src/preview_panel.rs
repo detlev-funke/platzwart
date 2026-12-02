@@ -1,9 +1,11 @@
 //! "Preview": the file selected, as large as the panel. Text and source code
 //! in a read-only editor with line numbers and syntax highlighting (about two
-//! hundred languages, by the file's ending), images fitted into the panel.
+//! hundred languages, by the file's ending), images fitted into the panel,
+//! Markdown formatted (or, at a click, as its source).
 //! Documents (PDF, Office, Outlook messages, web pages, …) the way Explorer's
 //! preview pane shows them: through the preview handler installed for the
-//! type, in a native window placed over the panel (Windows).
+//! type, in a native window placed over the panel (Windows). Word documents
+//! without one (no Office installed) show their text, formatted.
 //! Everything else gets its name and an "Open" button.
 
 use std::cell::Cell;
@@ -14,9 +16,11 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_archive::{Block, Document};
 use platzwart_core::format;
 use platzwart_shell::{PreviewPane, PreviewStatus};
 
@@ -53,6 +57,8 @@ const NOT_TEXT: &[&str] = &[
 ];
 /// Text formats better shown rendered, where a previewer is installed.
 const RENDERED: &[&str] = &["html", "htm", "mht", "mhtml", "xps", "svg"];
+/// Endings of Markdown files, shown formatted.
+const MARKDOWN: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
 
 enum Content {
     /// Nothing selected, or a folder.
@@ -64,8 +70,11 @@ enum Content {
         language: SharedString,
         /// Left out beyond [`MAX_TEXT`].
         truncated: bool,
-        /// Made on the first render (it needs the window).
+        /// Markdown: `Some(true)` shown formatted, `Some(false)` as source.
+        formatted: Option<bool>,
+        /// Made when first shown (they need the window).
         editor: Option<Entity<EditorState>>,
+        view: Option<Entity<TextViewState>>,
     },
     /// Drawn by the installed preview handler in a native window.
     Native(PathBuf),
@@ -90,6 +99,8 @@ pub struct PreviewPanel {
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What the native pane was last told: rectangle and visibility.
     placed: Option<((i32, i32, i32, i32), bool)>,
+    /// Markdown is shown as source (the user switched to it).
+    markdown_source: bool,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
 }
@@ -106,6 +117,7 @@ impl PreviewPanel {
             start_native: false,
             area: Rc::new(Cell::new(None)),
             placed: None,
+            markdown_source: false,
             _task: None,
             _watch: None,
         }
@@ -139,38 +151,53 @@ impl PreviewPanel {
         if !matches!(self.content, Content::Text { .. }) {
             self.content = Content::Loading;
         }
+        self.load(path, true, cx);
+        cx.notify();
+    }
+
+    /// Reads the file in the background, after a moment: arrowing through a
+    /// list, only the file kept selected is read (a newer selection drops
+    /// this task). With `native` its previewer may show it.
+    fn load(&mut self, path: PathBuf, native: bool, cx: &mut Context<Self>) {
         self._task = Some(cx.spawn(async move |this, cx| {
-            // Arrowing through a list: only the file kept selected is read
-            // (a newer selection drops this task).
             cx.background_executor().timer(SETTLE).await;
             let read = cx.background_executor().spawn({
                 let path = path.clone();
-                async move {
-                    let previewer = PreviewPane::has_handler(&path);
-                    let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
-                    (as_text.then(|| read_text(&path)).flatten(), previewer)
-                }
+                async move { find(&path, native) }
             });
-            let (text, previewer) = read.await;
+            let found = read.await;
             this.update(cx, |this, cx| {
                 if this.shown.as_deref() != Some(path.as_path()) {
                     return;
                 }
-                this.content = match (text, previewer) {
-                    (Some((text, truncated)), _) => {
-                        Content::Text { text: text.into(), language: language_of(&path).into(), truncated, editor: None }
-                    }
-                    (None, true) => {
+                this.content = match found {
+                    Found::Text { text, truncated, markdown } => Content::Text {
+                        text: text.into(),
+                        language: if markdown { "markdown".into() } else { language_of(&path).into() },
+                        truncated,
+                        formatted: markdown.then_some(!this.markdown_source),
+                        editor: None,
+                        view: None,
+                    },
+                    Found::Native => {
                         this.start_native = true;
                         Content::Native(path)
                     }
-                    (None, false) => Content::Other(path),
+                    Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
             })
             .ok();
         }));
-        cx.notify();
+    }
+
+    /// Markdown: switches between formatted and source (kept for the next files).
+    fn toggle_markdown(&mut self, cx: &mut Context<Self>) {
+        if let Content::Text { formatted: Some(formatted), .. } = &mut self.content {
+            *formatted = !*formatted;
+            self.markdown_source = !*formatted;
+            cx.notify();
+        }
     }
 
     /// The native pane stops showing (another file or none).
@@ -212,9 +239,11 @@ impl PreviewPanel {
     fn keep_native_placed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Content::Native(path), Some(pane)) = (&self.content, &self.pane) else { return false };
         if pane.status() == PreviewStatus::Failed {
+            // Read without previewer: a Word document still shows its text.
             let path = path.clone();
             pane.clear();
-            self.content = Content::Other(path);
+            self.content = Content::Loading;
+            self.load(path, false, cx);
             cx.notify();
             return false;
         }
@@ -235,6 +264,143 @@ impl PreviewPanel {
 
 fn ending(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// What reading a file found.
+enum Found {
+    /// `markdown`: shown formatted (a Markdown file, a Word document's text).
+    Text { text: String, truncated: bool, markdown: bool },
+    /// Its previewer shows it.
+    Native,
+    Nothing,
+}
+
+/// Reads the file (blocking): as text, else through its previewer (if
+/// `native` and one is installed), else a Word document's text.
+fn find(path: &Path, native: bool) -> Found {
+    let ending = ending(path);
+    let previewer = native && PreviewPane::has_handler(path);
+    let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
+    if as_text && let Some((text, truncated)) = read_text(path) {
+        return Found::Text { text, truncated, markdown: MARKDOWN.contains(&ending.as_str()) };
+    }
+    if previewer {
+        return Found::Native;
+    }
+    if platzwart_archive::is_word(path)
+        && let Ok(document) = platzwart_archive::read_word(path, MAX_TEXT as usize)
+        && !document.blocks.is_empty()
+    {
+        return Found::Text { text: document_markdown(&document), truncated: document.truncated, markdown: true };
+    }
+    Found::Nothing
+}
+
+/// A Word document's text as Markdown, its text kept literally. List items
+/// keep Word's labels ("1.a)"), so they are lines of their own, indented,
+/// rather than Markdown lists.
+fn document_markdown(document: &Document) -> String {
+    let mut out = String::new();
+    let mut after_item = false;
+    for block in &document.blocks {
+        let item = matches!(block, Block::ListItem { .. });
+        if !out.is_empty() {
+            // Items of a list follow each other line by line (hard breaks).
+            out.push_str(if item && after_item { "\\\n" } else { "\n\n" });
+        }
+        after_item = item;
+        match block {
+            Block::Heading { level, text } => {
+                out.push_str(&"#".repeat(usize::from(*level)));
+                out.push(' ');
+                literal(&mut out, &text.replace('\n', " "));
+            }
+            Block::Paragraph(text) => literal(&mut out, text),
+            Block::ListItem { level, label, text } => {
+                // Wide spaces: Markdown keeps them (unlike plain ones).
+                out.extend(std::iter::repeat_n('\u{2003}', 2 * usize::from(*level)));
+                if !label.is_empty() {
+                    literal(&mut out, label);
+                    out.push(' ');
+                }
+                literal(&mut out, text);
+            }
+            Block::Table(rows) => {
+                let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+                for (ix, row) in rows.iter().enumerate() {
+                    if ix > 0 {
+                        out.push('\n');
+                    }
+                    out.push('|');
+                    for column in 0..columns {
+                        out.push(' ');
+                        literal(&mut out, row.get(column).map_or("", String::as_str));
+                        out.push_str(" |");
+                    }
+                    if ix == 0 {
+                        // The first row is the table's head.
+                        out.push_str("\n|");
+                        out.push_str(&" --- |".repeat(columns));
+                    }
+                }
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Appends `text` so that Markdown shows it as it is: punctuation escaped,
+/// line breaks as hard breaks, tabs as wide spaces.
+fn literal(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\\n"),
+            '\t' => out.push('\u{2003}'),
+            c if c.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+/// An image of a Markdown file: a path relative to the file's folder (or
+/// absolute), else a web address.
+fn image_source(uri: &SharedUri, folder: Option<&Path>) -> ImageSource {
+    let url: &str = uri.as_ref();
+    let path = url.strip_prefix("file:///").or_else(|| url.strip_prefix("file://")).unwrap_or(url);
+    if path.contains("://") || path.starts_with("data:") {
+        return ImageSource::from(uri.clone());
+    }
+    let path = percent_decoded(path.split(['#', '?']).next().unwrap_or_default());
+    let path = Path::new(&path);
+    ImageSource::from(match folder {
+        Some(folder) if path.is_relative() => folder.join(path),
+        _ => path.to_path_buf(),
+    })
+}
+
+/// `%20` and the like decoded (Markdown links to files with spaces use them).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut ix = 0;
+    while ix < bytes.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        match (bytes[ix], bytes.get(ix + 1).and_then(|&b| hex(b)), bytes.get(ix + 2).and_then(|&b| hex(b))) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                ix += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                ix += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The language name for the highlighter: the ending, or well-known names
@@ -316,21 +482,69 @@ impl Render for PreviewPanel {
                 .p_2()
                 .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
-            Content::Text { text, language, truncated, editor } => {
-                let editor = editor
-                    .get_or_insert_with(|| {
-                        let (text, language) = (text.clone(), language.clone());
-                        cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).soft_wrap(false).default_value(text))
-                    })
-                    .clone();
+            Content::Text { text, language, truncated, formatted, editor, view } => {
+                let shown: AnyElement = if *formatted == Some(true) {
+                    let view = view
+                        .get_or_insert_with(|| {
+                            let text = text.clone();
+                            cx.new(|cx| TextViewState::markdown(&text, cx))
+                        })
+                        .clone();
+                    let folder = self.shown.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .pl_3()
+                        .pr_1()
+                        .child(
+                            TextView::new(&view)
+                                .scrollable(true)
+                                .selectable(true)
+                                .size_full()
+                                .image_source(move |uri| image_source(uri, folder.as_deref())),
+                        )
+                        .into_any_element()
+                } else {
+                    let markdown = formatted.is_some();
+                    let editor = editor
+                        .get_or_insert_with(|| {
+                            let (text, language) = (text.clone(), language.clone());
+                            cx.new(|cx| {
+                                EditorState::new(window, cx)
+                                    .language(language)
+                                    .line_number(!markdown)
+                                    .soft_wrap(markdown)
+                                    .default_value(text)
+                            })
+                        })
+                        .clone();
+                    Editor::new(&editor).readonly(true).bordered(false).flex_1().min_h_0().into_any_element()
+                };
                 v_flex()
                     .size_full()
-                    .child(Editor::new(&editor).readonly(true).bordered(false).h_full())
-                    .when(*truncated, |this| {
-                        this.child(div().px_2().py_1().text_xs().text_color(muted).child(tr!(
-                            "Only the first {size} are shown.",
-                            size = format::bytes(MAX_TEXT)
-                        )))
+                    .child(shown)
+                    .when(*truncated || formatted.is_some(), |this| {
+                        this.child(
+                            h_flex()
+                                .px_2()
+                                .py_1()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(muted)
+                                .when(*truncated, |this| {
+                                    this.child(tr!("Only the first {size} are shown.", size = format::bytes(MAX_TEXT)))
+                                })
+                                .child(div().flex_1())
+                                .when_some(*formatted, |this, formatted| {
+                                    this.child(
+                                        Button::new("preview-markdown")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(if formatted { tr!("Show source") } else { tr!("Show formatted") })
+                                            .on_click(cx.listener(|this, _, _, cx| this.toggle_markdown(cx))),
+                                    )
+                                }),
+                        )
                     })
                     .into_any_element()
             }
@@ -372,9 +586,67 @@ impl Render for PreviewPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, PreviewPanel, SETTLE, decode, language_of};
+    use super::{Content, Found, PreviewPanel, SETTLE, decode, document_markdown, find, language_of, percent_decoded};
     use gpui_kit::{AppContext as _, TestAppContext};
+    use platzwart_archive::{Block, Document};
     use std::path::Path;
+
+    /// A Word document's text keeps its characters (no Markdown slips in),
+    /// list labels and line breaks; tables get a head.
+    #[test]
+    fn word_documents_as_markdown() {
+        let item = |level, label: &str, text: &str| Block::ListItem { level, label: label.into(), text: text.into() };
+        let document = Document {
+            blocks: vec![
+                Block::Heading { level: 2, text: "1. Ziele".into() },
+                Block::Paragraph("Preis: 5 * 3 = 15 <netto>\nzweite Zeile".into()),
+                item(0, "1.", "Eins"),
+                item(1, "a)", "Unter_punkt"),
+                item(0, "•", "# kein Titel"),
+                Block::Table(vec![vec!["A|1".into(), "B".into()], vec!["C".into()]]),
+            ],
+            truncated: false,
+        };
+        assert_eq!(
+            document_markdown(&document),
+            "## 1\\. Ziele\n\n\
+             Preis\\: 5 \\* 3 \\= 15 \\<netto\\>\\\nzweite Zeile\n\n\
+             1\\. Eins\\\n\u{2003}\u{2003}a\\) Unter\\_punkt\\\n• \\# kein Titel\n\n\
+             | A\\|1 | B |\n| --- | --- |\n| C |  |\n"
+        );
+        assert_eq!(percent_decoded("Bilder/mein%20Foto.png%"), "Bilder/mein Foto.png%");
+    }
+
+    /// Without Office (no previewer asked for) a Word document shows its
+    /// text as Markdown; a Markdown file is shown formatted.
+    #[test]
+    fn word_and_markdown_files() {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-docx-{}", std::process::id()));
+        let source = dir.join("quelle");
+        std::fs::create_dir_all(source.join("word")).unwrap();
+        std::fs::write(
+            source.join("word/document.xml"),
+            r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hallo Welt</w:t></w:r></w:p></w:body></w:document>"#,
+        )
+        .unwrap();
+        let zip = dir.join("bericht.zip");
+        let spec = platzwart_archive::ArchiveSpec {
+            output: zip.clone(),
+            format: platzwart_archive::Format::Zip,
+            level: platzwart_archive::Format::Zip.default_level(),
+            base: source.clone(),
+            entries: vec![source.join("word")],
+        };
+        platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
+        let docx = dir.join("Bericht.docx");
+        std::fs::rename(&zip, &docx).unwrap();
+        assert!(matches!(find(&docx, false), Found::Text { text, markdown: true, truncated: false } if text == "Hallo Welt\n"));
+
+        let readme = dir.join("README.md");
+        std::fs::write(&readme, "# Titel\n").unwrap();
+        assert!(matches!(find(&readme, false), Found::Text { markdown: true, .. }));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn text_and_languages() {
@@ -415,6 +687,38 @@ mod tests {
 
         panel.update(cx, |p, cx| p.show(Some(dir.clone()), true, cx));
         panel.read_with(cx, |p, _| assert!(matches!(p.content, Content::Hint(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Markdown comes formatted; switched to its source, the next Markdown
+    /// file comes as source too.
+    #[gpui_kit::test]
+    fn markdown_formatted_or_source(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-md-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (dir.join("a.md"), dir.join("b.markdown"));
+        std::fs::write(&first, "# A\n").unwrap();
+        std::fs::write(&second, "# B\n").unwrap();
+        let panel = cx.new(PreviewPanel::new);
+        let formatted = |panel: &PreviewPanel| match &panel.content {
+            Content::Text { formatted, language, .. } => {
+                assert_eq!(language.as_ref(), "markdown");
+                *formatted
+            }
+            _ => panic!("not shown as text"),
+        };
+
+        panel.update(cx, |p, cx| p.show(Some(first.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(true));
+        panel.update(cx, |p, cx| p.toggle_markdown(cx));
+        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
+
+        panel.update(cx, |p, cx| p.show(Some(second.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

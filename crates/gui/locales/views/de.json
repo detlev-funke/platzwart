@@ -141,5 +141,7 @@
   "Only the first {size} are shown.": "Nur die ersten {size} werden gezeigt.",
   "Preview": "Vorschau",
   "Select a file to see it here.": "Wähle eine Datei, um sie hier zu sehen.",
-  "The selected file: text and code, images, documents": "Die ausgewählte Datei: Text und Code, Bilder, Dokumente"
+  "The selected file: text and code, images, documents": "Die ausgewählte Datei: Text und Code, Bilder, Dokumente",
+  "Show source": "Quelltext zeigen",
+  "Show formatted": "Formatiert zeigen"
 }
