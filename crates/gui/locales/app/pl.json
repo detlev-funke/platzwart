@@ -107,7 +107,7 @@
   "{items} · {n} selected ({size})|one": "{items} · zaznaczono {n} ({size})",
   "{items} · {n} selected ({size})|few": "{items} · zaznaczono {n} ({size})",
   "{items} · {n} selected ({size})|many": "{items} · zaznaczono {n} ({size})",
-  "Multiple search terms, exclusions and file size": "Wiele wyszukiwanych fraz, wykluczenia i rozmiar pliku",
+  "Multiple search terms, options, exclusions and file size": "Wiele wyszukiwanych fraz, opcje, wykluczenia i rozmiar pliku",
   "Whole words only": "Tylko całe wyrazy",
   "Search file contents": "Szukaj w zawartości plików",
   "Matches as a flat list": "Wyniki jako płaska lista",

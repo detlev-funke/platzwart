@@ -181,7 +181,7 @@ impl Platzwart {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
         let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
-        let terms = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 10));
+        let terms = cx.new(|cx| TextareaState::new(window, cx).rows(4));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
         let initial_exclusions = {
             let e = exclusion_editor.read(cx).exclusions().clone();
@@ -1861,43 +1861,53 @@ impl Platzwart {
         }
     }
 
+    /// The search field: the arrow to expand (outside the text field, so it
+    /// works while the field is disabled by the expanded search), the text,
+    /// a magnifier. The options are in the expanded search.
     fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let flags = self.flags;
         let focused = self.search_line.focus_handle(cx).is_focused(window);
         let muted = cx.theme().muted_foreground;
-        let toggle = |id: &'static str, icon: IconName, tooltip: &'static str, on: bool| {
-            Button::new(id).xsmall().ghost().icon(Icon::new(icon)).tooltip(tooltip).selected(on)
-        };
-        let expand = toggle(
-            "expand",
-            if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown },
-            tr!("Multiple search terms, exclusions and file size"),
-            self.search_expanded || self.exclusions.is_some(),
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
-        let switches = h_flex()
-            .gap_0p5()
-            .child(toggle("regex", IconName::Regex, tr!("Regular expression"), flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
-            .child(toggle("case", IconName::CaseSensitive, tr!("Match case"), flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
-            .child(toggle("word", IconName::WholeWord, tr!("Whole words only"), flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
-            .child(toggle("contents", IconName::FileText, tr!("Search file contents"), flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
-            .child(toggle("flat", IconName::List, tr!("Matches as a flat list"), flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))))
-            .child(div().pl_1().child(Icon::new(IconName::Search).small().text_color(muted)));
+        let expand = Button::new("expand")
+            .xsmall()
+            .ghost()
+            .icon(Icon::new(if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown }))
+            .tooltip(if self.search_expanded {
+                tr!("Collapse")
+            } else {
+                tr!("Multiple search terms, options, exclusions and file size")
+            })
+            .selected(self.search_expanded || self.exclusions.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
+        let field = Input::new(&self.search_line).appearance(false).disabled(self.search_expanded);
 
-        let field = Input::new(&self.search_line)
-            .appearance(false)
-            .prefix(expand)
-            .suffix(switches)
-            .disabled(self.search_expanded);
-
-        field_frame(focused, cx).w(zoom::scaled(440., cx)).child(field).into_any_element()
+        field_frame(focused, cx)
+            .w(zoom::scaled(440., cx))
+            .pl_1()
+            .pr_2()
+            .child(expand)
+            .child(div().flex_1().min_w(px(0.)).child(field))
+            .child(Icon::new(IconName::Search).small().text_color(muted))
+            .into_any_element()
     }
 
     /// Expanded search: a card below the toolbar that pushes the panels
-    /// down and stays until it is folded in again.
+    /// down and stays until it is folded in again. The search terms take
+    /// the card's full height, the options sit above them.
     fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let flags = self.flags;
         let label = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let option = |id: &'static str, icon: IconName, text: &'static str, on: bool| {
+            Button::new(id).xsmall().ghost().icon(Icon::new(icon)).label(text).selected(on)
+        };
+        let options = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .child(option("regex", IconName::Regex, tr!("Regular expression"), flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
+            .child(option("case", IconName::CaseSensitive, tr!("Match case"), flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
+            .child(option("word", IconName::WholeWord, tr!("Whole words only"), flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
+            .child(option("contents", IconName::FileText, tr!("Search file contents"), flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
+            .child(option("flat", IconName::List, tr!("Matches as a flat list"), flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))));
         div()
             .px_2()
             .pb_2()
@@ -1905,7 +1915,7 @@ impl Platzwart {
             .border_color(theme.border)
             .child(
                 h_flex()
-                    .items_start()
+                    .items_stretch()
                     .gap_4()
                     .p_3()
                     .rounded_lg()
@@ -1920,7 +1930,8 @@ impl Platzwart {
                             .min_w(px(260.))
                             .gap_1()
                             .child(label(tr!("Search terms – one per line, one match is enough")))
-                            .child(Textarea::new(&self.terms)),
+                            .child(options)
+                            .child(div().flex_1().min_h(zoom::scaled(96., cx)).child(Textarea::new(&self.terms).h_full())),
                     )
                     .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone()))
                     .child(

@@ -69,7 +69,7 @@
   "{n} unreadable|one": "{n} onleesbaar",
   "{items} · {n} selected ({size})": "{items} · {n} geselecteerd ({size})",
   "{items} · {n} selected ({size})|one": "{items} · {n} geselecteerd ({size})",
-  "Multiple search terms, exclusions and file size": "Meerdere zoektermen, uitsluitingen en bestandsgrootte",
+  "Multiple search terms, options, exclusions and file size": "Meerdere zoektermen, opties, uitsluitingen en bestandsgrootte",
   "Whole words only": "Alleen hele woorden",
   "Search file contents": "Zoeken in bestandsinhoud",
   "Matches as a flat list": "Resultaten als platte lijst",

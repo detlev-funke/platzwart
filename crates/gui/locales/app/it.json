@@ -69,7 +69,7 @@
   "{n} unreadable|one": "{n} illeggibile",
   "{items} · {n} selected ({size})": "{items} · {n} selezionati ({size})",
   "{items} · {n} selected ({size})|one": "{items} · {n} selezionato ({size})",
-  "Multiple search terms, exclusions and file size": "Più termini di ricerca, esclusioni e dimensione dei file",
+  "Multiple search terms, options, exclusions and file size": "Più termini di ricerca, opzioni, esclusioni e dimensione file",
   "Whole words only": "Solo parole intere",
   "Search file contents": "Cerca nel contenuto dei file",
   "Matches as a flat list": "Risultati come elenco semplice",
