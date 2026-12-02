@@ -2123,7 +2123,8 @@ impl Platzwart {
             })
             .selected(self.search_expanded || self.exclusions.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
-        let field = Input::new(&self.search_line).appearance(false).disabled(self.search_expanded);
+        // The built-in × empties the field (and so ends the search).
+        let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded);
 
         field_frame(focused, cx)
             .w(zoom::scaled(440., cx))
