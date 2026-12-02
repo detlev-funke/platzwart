@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -794,9 +795,11 @@ impl Render for FolderTree {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
             .size_full()
+            .relative()
             .py_1()
             .text_sm()
             .child(list)
+            .vertical_scrollbar(&self.scroll)
             .context_menu(move |menu, window, cx| match this.upgrade() {
                 Some(view) => {
                     let target = view.read(cx).menu_folder();

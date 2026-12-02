@@ -1,6 +1,8 @@
 //! Light or dark: chosen in the settings, or following the system (the
-//! default). Remembered between runs.
+//! default). Remembered between runs. Scrollbars always stay (slightly)
+//! visible, also where Windows hides them until hovered.
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, Window};
 use platzwart_core::browse;
@@ -79,13 +81,15 @@ fn apply(window: &mut Window, cx: &mut App) {
         Design::Light => ThemeMode::Light,
         Design::Dark => ThemeMode::Dark,
     };
-    if cx.theme().mode == mode {
-        return;
+    if cx.theme().mode != mode {
+        Theme::change(mode, Some(window), cx);
+        // A fresh theme: put the zoom back.
+        zoom::reapply(cx);
+        window.refresh();
     }
-    Theme::change(mode, Some(window), cx);
-    // A fresh theme: put the zoom back.
-    zoom::reapply(cx);
-    window.refresh();
+    if cx.theme().scrollbar_mode != ScrollbarMode::Always {
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+    }
 }
 
 fn file() -> Option<std::path::PathBuf> {
@@ -127,6 +131,8 @@ mod tests {
             set(Design::Light, window, cx);
             assert!(!cx.theme().mode.is_dark());
             assert_eq!(cx.theme().font_size, px(20.));
+            // Scrollbars stay visible, whatever the system hides.
+            assert_eq!(cx.theme().scrollbar_mode, gpui_kit::component::scroll::ScrollbarMode::Always);
         })
         .unwrap();
     }
