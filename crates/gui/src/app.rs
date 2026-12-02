@@ -56,6 +56,9 @@ const TICK: Duration = Duration::from_millis(150);
 const APPLY_BUDGET: Duration = Duration::from_millis(30);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 const MAX_NAME_HITS: usize = 50_000;
+/// The flat list stops here (all files of a whole drive are too many to be
+/// useful).
+const MAX_FLAT: usize = 500_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelKind {
@@ -102,7 +105,6 @@ struct SearchFlags {
     case_sensitive: bool,
     whole_word: bool,
     contents: bool,
-    flat: bool,
 }
 
 struct ActiveSearch {
@@ -110,6 +112,9 @@ struct ActiveSearch {
     hits: Vec<NodeId>,
     contents: Option<ContentSearch>,
     summary: String,
+    /// A list from the details panel (files of a type …), not a typed search:
+    /// shown as a filter that can be removed.
+    from_details: bool,
 }
 
 /// One "Files" panel and its table.
@@ -162,6 +167,12 @@ pub struct Platzwart {
 
     /// The folder the active file view shows.
     current: NodeId,
+    /// "Flat": the list shows all files below the folder (while searching:
+    /// the matches below it) instead of the folder's contents.
+    flat: bool,
+    /// When the flat list was last put together (it follows a growing tree,
+    /// but not on every tick).
+    flat_built: Option<(std::time::Instant, u64)>,
     /// Folders shown before (back) and after going back (forward), like Explorer.
     back: Vec<NodeId>,
     forward: Vec<NodeId>,
@@ -350,6 +361,8 @@ impl Platzwart {
             views: Vec::new(),
             active: 0,
             current: 0,
+            flat: false,
+            flat_built: None,
             back: Vec::new(),
             forward: Vec::new(),
             message: None,
@@ -595,6 +608,13 @@ impl Platzwart {
             self.open_soon = Some(node);
             cx.notify();
         }
+        // The flat list follows a growing tree, at most every second and a half.
+        if self.flat
+            && self.search.is_none()
+            && self.flat_built.is_some_and(|(at, built)| built != tree.borrow().version() && at.elapsed() > Duration::from_millis(1500))
+        {
+            self.refresh_list(self.active, cx);
+        }
         let version = tree.borrow().version();
         if version != self.last_version {
             self.last_version = version;
@@ -634,16 +654,8 @@ impl Platzwart {
             self.forward.clear();
         }
         self.current = node;
-        let flat = self.flags.flat && self.search.is_some();
-        let table = self.views[ix].table.clone();
-        table.update(cx, |t, cx| {
-            if !flat {
-                let refresh = matches!(t.delegate().mode(), ListMode::Flat(_));
-                t.delegate_mut().set_mode(ListMode::Folder(node));
-                if refresh {
-                    t.refresh(cx);
-                }
-            }
+        self.refresh_list(ix, cx);
+        self.views[ix].table.update(cx, |t, cx| {
             t.scroll_to_row(0, cx);
             cx.notify();
         });
@@ -719,21 +731,82 @@ impl Platzwart {
         }
     }
 
-    /// `nodes` as one table, largest first (from the details panel).
+    /// `nodes` (from the details panel: the files of a type …) as a filter
+    /// on the tree and the lists, shown flat, largest first.
     fn show_files(&mut self, title: &str, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.navigation_target(window, cx);
         self.activate_view(ix, cx);
         let count = nodes.len() as u64;
+        let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
+        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true });
+        self.flat = true;
+        self.apply_search_filter(cx);
         self.views[ix].table.update(cx, |t, cx| {
             let list = t.delegate_mut();
-            list.set_mode(ListMode::Flat(nodes));
             list.sort_by_title(tr!("Size"));
             list.set_descending(true);
             t.refresh(cx);
             t.scroll_to_row(0, cx);
             cx.notify();
         });
-        self.message = Some(trn!(count, "{title}: {n} file", "{title}: {n} files", title = title).into());
+        cx.notify();
+    }
+
+    /// What list `ix` shows: the folder (restricted to the matches while
+    /// searching), or – flat – all files below it (the matches below it).
+    fn refresh_list(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let Some(view) = self.views.get(ix) else { return };
+        let mode = if self.flat {
+            let entries = self.flat_entries(&tree.borrow());
+            self.flat_built = Some((std::time::Instant::now(), tree.borrow().version()));
+            ListMode::Flat(entries)
+        } else {
+            ListMode::Folder(self.current)
+        };
+        view.table.update(cx, |t, cx| {
+            let list = t.delegate_mut();
+            let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
+            if *list.mode() != mode {
+                list.set_mode(mode);
+            }
+            if refresh {
+                t.refresh(cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// The entries of the flat list: the files below the folder shown, or
+    /// while searching the matches below it.
+    fn flat_entries(&self, tree: &FsTree) -> Vec<NodeId> {
+        let current = self.current;
+        if let Some(active) = &self.search {
+            if current == tree.root() {
+                return active.hits.clone();
+            }
+            return active.hits.iter().copied().filter(|&n| tree.ancestors_and_self(n).any(|a| a == current)).collect();
+        }
+        let mut files = Vec::new();
+        let mut stack = vec![current];
+        while let Some(id) = stack.pop() {
+            for child in tree.live_children(id) {
+                if tree.node(child).is_dir() {
+                    stack.push(child);
+                } else {
+                    files.push(child);
+                    if files.len() >= MAX_FLAT {
+                        return files;
+                    }
+                }
+            }
+        }
+        files
+    }
+
+    fn toggle_flat(&mut self, cx: &mut Context<Self>) {
+        self.flat = !self.flat;
+        self.refresh_list(self.active, cx);
         cx.notify();
     }
 
@@ -1170,7 +1243,7 @@ impl Platzwart {
             let files = search::files_below(&tree.borrow(), scope, &exclusions);
             let summary =
                 trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
-            ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary }
+            ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary, from_details: false }
         } else {
             let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, MAX_NAME_HITS);
             let summary = if hits.len() >= MAX_NAME_HITS {
@@ -1178,37 +1251,26 @@ impl Platzwart {
             } else {
                 trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name)
             };
-            ActiveSearch { scope, hits, contents: None, summary }
+            ActiveSearch { scope, hits, contents: None, summary, from_details: false }
         };
         self.search = Some(active);
         self.apply_search_filter(cx);
     }
 
-    /// Restrict tree and lists to the hits (the active list may show them flat).
+    /// Restrict the tree and the lists to the matches (search or a list from
+    /// the details panel); the active list shows them flat in "Flat" mode.
     fn apply_search_filter(&mut self, cx: &mut Context<Self>) {
         let (Some(tree), Some(active)) = (self.tree.clone(), &self.search) else { return };
         let visible = Rc::new(search::with_ancestors(&tree.borrow(), &active.hits));
-        let flat = self.flags.flat;
-        let hits = active.hits.clone();
-        let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), cx));
-        for (ix, view) in self.views.iter().enumerate() {
-            let (visible, hits) = (visible.clone(), hits.clone());
-            let is_active = ix == self.active;
+        for view in &self.views {
+            let visible = visible.clone();
             view.table.update(cx, |t, cx| {
-                let list = t.delegate_mut();
-                list.set_filter(Some(visible));
-                if is_active {
-                    let mode = if flat { ListMode::Flat(hits) } else { ListMode::Folder(current) };
-                    let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
-                    list.set_mode(mode);
-                    if refresh {
-                        t.refresh(cx);
-                    }
-                }
+                t.delegate_mut().set_filter(Some(visible));
                 cx.notify();
             });
         }
+        self.refresh_list(self.active, cx);
         cx.notify();
     }
 
@@ -1217,18 +1279,20 @@ impl Platzwart {
         self.pending_search = None;
         let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(None, cx));
-        for view in &self.views {
+        for (ix, view) in self.views.iter().enumerate() {
+            let is_active = ix == self.active;
             view.table.update(cx, |t, cx| {
                 let list = t.delegate_mut();
-                let was_flat = matches!(list.mode(), ListMode::Flat(_));
                 list.set_filter(None);
-                if was_flat {
+                // Other lists that showed matches flat go back to the folder.
+                if !is_active && matches!(list.mode(), ListMode::Flat(_)) {
                     list.set_mode(ListMode::Folder(current));
                     t.refresh(cx);
                 }
                 cx.notify();
             });
         }
+        self.refresh_list(self.active, cx);
         cx.notify();
     }
 
@@ -1907,7 +1971,7 @@ impl Platzwart {
             .child(option("case", IconName::CaseSensitive, tr!("Match case"), flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
             .child(option("word", IconName::WholeWord, tr!("Whole words only"), flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
             .child(option("contents", IconName::FileText, tr!("Search file contents"), flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
-            .child(option("flat", IconName::List, tr!("Matches as a flat list"), flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))));
+;
         div()
             .px_2()
             .pb_2()
@@ -2140,6 +2204,28 @@ impl Platzwart {
                 }
             });
 
+        // Views next to "Details", with short names.
+        let treemap_open = self.panel_open(PanelKind::Treemap, cx);
+        let treemap = Button::new("treemap")
+            .ghost()
+            .icon(Icon::new(IconName::LayoutGrid))
+            .label(PanelKind::Treemap.label())
+            .selected(treemap_open)
+            .on_click(cx.listener(move |this, _, window, cx| this.set_panel_open(PanelKind::Treemap, !treemap_open, window, cx)));
+        let groups = Button::new("groups")
+            .ghost()
+            .icon(Icon::new(IconName::CalendarDays))
+            .label(tr!("Groups"))
+            .tooltip(tr!("Group by date: today, yesterday, last week …"))
+            .selected(grouped)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_grouping(cx)));
+        let flat = Button::new("flat")
+            .ghost()
+            .icon(Icon::new(IconName::List))
+            .label(tr!("Flat"))
+            .tooltip(tr!("All files below the folder in one list (while searching: all matches below it)"))
+            .selected(self.flat)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_flat(cx)));
         let details_open = self.panel_open(PanelKind::Details, cx);
         let details = Button::new("details")
             .ghost()
@@ -2166,6 +2252,9 @@ impl Platzwart {
             .child(separator())
             .child(more)
             .child(div().flex_1())
+            .child(flat)
+            .child(groups)
+            .child(treemap)
             .child(details)
             .child(self.render_settings(window, cx))
             .into_any_element()
@@ -2242,7 +2331,10 @@ impl Render for Platzwart {
             }
             None => (String::new(), String::new()),
         };
+        // A list from the details panel is a filter that can be removed here.
+        let restriction = self.search.as_ref().filter(|s| s.from_details).map(|s| s.summary.clone());
         let middle = match (&self.search, &self.message) {
+            (Some(active), _) if active.from_details => String::new(),
             (Some(active), _) => {
                 let progress = active.contents.as_ref().map(|c| c.progress());
                 match progress {
@@ -2278,6 +2370,16 @@ impl Render for Platzwart {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.exclusion_editor.update(cx, |e, cx| e.set_active(false, cx));
                     }))
+            }))
+            .children(restriction.map(|summary| {
+                div()
+                    .id("restriction")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .child(format!("{summary} ×"))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr!("Click to remove the filter")).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
             }))
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(middle))
             .children(archive.map(|status| {

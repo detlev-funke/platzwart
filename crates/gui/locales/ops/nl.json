@@ -38,5 +38,10 @@
   "Nothing to undo": "Niets om ongedaan te maken",
   "Rename many …": "Meerdere hernoemen…",
   "Undo: {action} (Ctrl+Z)": "Ongedaan maken: {action} (Ctrl+Z)",
-  "Undone: {action}": "Ongedaan gemaakt: {action}"
+  "Undone: {action}": "Ongedaan gemaakt: {action}",
+  "All files below the folder in one list (while searching: all matches below it)": "Alle bestanden onder de map in één lijst (bij zoeken: alle resultaten eronder)",
+  "Click to remove the filter": "Klik om het filter te verwijderen",
+  "Flat": "Plat",
+  "Group by date: today, yesterday, last week …": "Groeperen op datum: vandaag, gisteren, vorige week…",
+  "Groups": "Groepen"
 }

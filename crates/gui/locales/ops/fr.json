@@ -38,5 +38,10 @@
   "Nothing to undo": "Rien à annuler",
   "Rename many …": "Renommer plusieurs…",
   "Undo: {action} (Ctrl+Z)": "Annuler : {action} (Ctrl+Z)",
-  "Undone: {action}": "Annulé : {action}"
+  "Undone: {action}": "Annulé : {action}",
+  "All files below the folder in one list (while searching: all matches below it)": "Tous les fichiers sous le dossier dans une seule liste (en recherche : tous les résultats en dessous)",
+  "Click to remove the filter": "Cliquez pour retirer le filtre",
+  "Flat": "À plat",
+  "Group by date: today, yesterday, last week …": "Regrouper par date : aujourd’hui, hier, la semaine dernière…",
+  "Groups": "Groupes"
 }

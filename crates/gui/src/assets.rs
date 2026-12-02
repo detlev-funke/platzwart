@@ -39,6 +39,7 @@ gpui_kit::assets::icon_assets!(
         HardDrive,
         House,
         Image,
+        LayoutGrid,
         LayoutList,
         List,
         Monitor,
