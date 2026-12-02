@@ -66,5 +66,6 @@
   "will be renamed": "wordt hernoemd",
   "{done} renamed, {failed} failed": "{done} hernoemd, {failed} mislukt",
   "{n} entries renamed": "{n} items hernoemd",
-  "{n} entries renamed|one": "{n} item hernoemd"
+  "{n} entries renamed|one": "{n} item hernoemd",
+  "folder/ · *.ext · name* – Enter adds": "map/ · *.ext · naam* – Enter voegt toe"
 }

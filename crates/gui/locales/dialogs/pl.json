@@ -1,6 +1,5 @@
 {
   "node_modules/, *.log, Thumbs.db…": "node_modules/, *.log, Thumbs.db…",
-  "folder/ · *.extension · file.txt or pattern* – Enter adds · a click switches on/off": "folder/ · *.rozszerzenie · plik.txt lub wzorzec* – Enter dodaje · kliknięcie włącza/wyłącza",
   "Extension": "Rozszerzenie",
   "On – click to switch off": "Włączone – kliknij, aby wyłączyć",
   "Off – click to switch on": "Wyłączone – kliknij, aby włączyć",

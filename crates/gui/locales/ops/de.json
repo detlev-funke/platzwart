@@ -66,5 +66,6 @@
   "will be renamed": "wird umbenannt",
   "{done} renamed, {failed} failed": "{done} umbenannt, {failed} fehlgeschlagen",
   "{n} entries renamed": "{n} Einträge umbenannt",
-  "{n} entries renamed|one": "{n} Eintrag umbenannt"
+  "{n} entries renamed|one": "{n} Eintrag umbenannt",
+  "folder/ · *.ext · name* – Enter adds": "ordner/ · *.endung · name* – Enter fügt hinzu"
 }

@@ -66,5 +66,6 @@
   "will be renamed": "se renombrará",
   "{done} renamed, {failed} failed": "{done} renombrados, {failed} con error",
   "{n} entries renamed": "{n} elementos renombrados",
-  "{n} entries renamed|one": "{n} elemento renombrado"
+  "{n} entries renamed|one": "{n} elemento renombrado",
+  "folder/ · *.ext · name* – Enter adds": "carpeta/ · *.ext · nombre* – Intro añade"
 }

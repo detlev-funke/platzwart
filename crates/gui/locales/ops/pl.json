@@ -80,5 +80,6 @@
   "{n} entries renamed": "Zmieniono nazwy {n} elementów",
   "{n} entries renamed|one": "Zmieniono nazwę {n} elementu",
   "{n} entries renamed|few": "Zmieniono nazwy {n} elementów",
-  "{n} entries renamed|many": "Zmieniono nazwy {n} elementów"
+  "{n} entries renamed|many": "Zmieniono nazwy {n} elementów",
+  "folder/ · *.ext · name* – Enter adds": "folder/ · *.rozszerzenie · nazwa* – Enter dodaje"
 }

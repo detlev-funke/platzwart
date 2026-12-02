@@ -66,5 +66,6 @@
   "will be renamed": "sera renommé",
   "{done} renamed, {failed} failed": "{done} renommés, {failed} en échec",
   "{n} entries renamed": "{n} éléments renommés",
-  "{n} entries renamed|one": "{n} élément renommé"
+  "{n} entries renamed|one": "{n} élément renommé",
+  "folder/ · *.ext · name* – Enter adds": "dossier/ · *.ext · nom* – Entrée ajoute"
 }

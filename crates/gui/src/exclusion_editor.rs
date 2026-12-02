@@ -409,6 +409,19 @@ impl Render for ExclusionEditor {
                                     .label(tr!("Exclusions"))
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
                             )
+                            // How to type them, short, in the same line.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .px_3()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr!("folder/ · *.ext · name* – Enter adds")),
+                            )
                             .when(self.offers_reset, |this| {
                                 this.child(
                                     Button::new("exclusions-reset")
@@ -443,14 +456,7 @@ impl Render for ExclusionEditor {
                             .children(chips)
                             .child(div().flex_1().min_w(px(160.)).child(Input::new(&self.input).small().appearance(false))),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr!(
-                                "folder/ · *.extension · file.txt or pattern* – Enter adds · a click switches on/off"
-                            )),
-                    ),
+
             )
             // Label, slider and the range in one line.
             .child(
