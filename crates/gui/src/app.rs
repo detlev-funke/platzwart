@@ -1893,6 +1893,8 @@ impl Platzwart {
         // those sizes and counts.
         let matched = Rc::new(search::matched_below(&tree.borrow(), &active.hits));
         self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), Some(matched.clone()), cx));
+        let matches = crate::treemap_view::Matches { hits: Rc::new(active.hits.iter().copied().collect()), matched: matched.clone() };
+        self.treemap.update(cx, |t, cx| t.set_matches(Some(matches), cx));
         for view in &self.views {
             let (visible, matched) = (visible.clone(), matched.clone());
             view.table.update(cx, |t, cx| {
@@ -1913,6 +1915,7 @@ impl Platzwart {
         }
         let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(None, None, cx));
+        self.treemap.update(cx, |t, cx| t.set_matches(None, cx));
         for (ix, view) in self.views.iter().enumerate() {
             let is_active = ix == self.active;
             view.table.update(cx, |t, cx| {

@@ -4,15 +4,18 @@
 //! - Hover shows path and size below the map.
 //! - Click selects the entry in the file list.
 //! - Double-click on a directory zooms into it; right-click or ↑ zooms out.
+//! - While searching only the matches are drawn, by their sizes.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use platzwart_core::tree::NO_NODE;
-use platzwart_core::treemap::{self, LayoutOptions, Rect, Tile};
+use platzwart_core::search::Matched;
+use platzwart_core::treemap::{self, LayoutOptions, Only, Rect, Tile};
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::model::SharedTree;
@@ -36,8 +39,33 @@ impl Focusable for TreemapView {
     }
 }
 
+/// The matches of a search: the hits, and what of them lies below each folder.
+#[derive(Clone)]
+pub struct Matches {
+    pub hits: Rc<HashSet<NodeId>>,
+    pub matched: Rc<HashMap<NodeId, Matched>>,
+}
+
+impl Matches {
+    fn only(&self) -> Only<'_> {
+        Only { hits: &self.hits, matched: &self.matched }
+    }
+
+    /// Tells one search's matches from another's.
+    fn key(&self) -> usize {
+        Rc::as_ptr(&self.matched) as usize
+    }
+}
+
+/// The size shown for `id`: while searching, of the matches.
+fn size_shown(tree: &FsTree, id: NodeId, matches: Option<&Matches>) -> u64 {
+    matches.map_or(tree.node(id).size, |m| m.only().size(tree, id))
+}
+
 pub struct TreemapView {
     tree: Option<SharedTree>,
+    /// While searching: only these are drawn.
+    matches: Option<Matches>,
     root: NodeId,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
@@ -49,21 +77,22 @@ pub struct TreemapView {
 /// or bounds changed.
 #[derive(Default)]
 struct LayoutCache {
-    key: Option<(usize, u64, NodeId, [i32; 4])>,
+    key: Option<(usize, u64, NodeId, [i32; 4], usize)>,
     tiles: Vec<Tile>,
 }
 
 impl LayoutCache {
-    fn ensure(&mut self, tree: &SharedTree, root: NodeId, bounds: Rect) {
+    fn ensure(&mut self, tree: &SharedTree, root: NodeId, bounds: Rect, matches: Option<&Matches>) {
         let t = tree.borrow();
         let key = (
             Rc::as_ptr(tree) as usize,
             t.version(),
             root,
             [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as i32),
+            matches.map_or(0, Matches::key),
         );
         if self.key != Some(key) {
-            self.tiles = treemap::layout(&t, root, bounds, &LayoutOptions::default());
+            self.tiles = treemap::layout_only(&t, root, bounds, &LayoutOptions::default(), matches.map(Matches::only));
             self.key = Some(key);
         }
     }
@@ -73,6 +102,7 @@ impl TreemapView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             tree: None,
+            matches: None,
             root: 0,
             hovered: None,
             selected: None,
@@ -102,6 +132,12 @@ impl TreemapView {
             self.root = n.parent;
             self.selected = Some(node);
         }
+        cx.notify();
+    }
+
+    /// While searching: draw only the matches (`None`: everything).
+    pub fn set_matches(&mut self, matches: Option<Matches>, cx: &mut Context<Self>) {
+        self.matches = matches;
         cx.notify();
     }
 
@@ -182,7 +218,7 @@ impl TreemapView {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format::bytes(root.size)),
+                    .child(format::bytes(size_shown(tree, self.root, self.matches.as_ref()))),
             )
     }
 
@@ -190,13 +226,13 @@ impl TreemapView {
         let theme = cx.theme();
         let text = match self.hovered.or(self.selected) {
             Some(node) => {
-                let n = tree.node(node);
-                let total = tree.node(self.root).size;
-                let share = if total > 0 { n.size as f64 / total as f64 } else { 0.0 };
+                let size = size_shown(tree, node, self.matches.as_ref());
+                let total = size_shown(tree, self.root, self.matches.as_ref());
+                let share = if total > 0 { size as f64 / total as f64 } else { 0.0 };
                 tr!(
                     "{path} · {size} · {share} of the view",
                     path = tree.path(node).display(),
-                    size = format::bytes(n.size),
+                    size = format::bytes(size),
                     share = format::percent(share),
                 )
             }
@@ -290,9 +326,11 @@ fn paint_label(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_tiles(
     tree: &FsTree,
     tiles: &[Tile],
+    matches: Option<&Matches>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
     palette: Palette,
@@ -316,7 +354,7 @@ fn paint_tiles(
                     let label = format!(
                         "{}  {}",
                         tree.display_name(tile.node),
-                        format::bytes(tree.node(tile.node).size)
+                        format::bytes(size_shown(tree, tile.node, matches))
                     );
                     let strip = to_bounds(&tile.rect.inset(4.0, 0.0, 4.0, 0.0));
                     let origin = point(strip.origin.x, strip.origin.y + px(1.));
@@ -381,6 +419,7 @@ impl Render for TreemapView {
         let selected = self.selected;
         let palette = Palette::from_theme(cx);
         let (prepaint_tree, paint_tree) = (shared.clone(), shared.clone());
+        let (prepaint_matches, paint_matches) = (self.matches.clone(), self.matches.clone());
 
         let map = canvas(
             move |bounds, _, _| {
@@ -390,13 +429,13 @@ impl Render for TreemapView {
                     bounds.size.width.as_f32(),
                     bounds.size.height.as_f32(),
                 );
-                layout.borrow_mut().ensure(&prepaint_tree, root, rect);
+                layout.borrow_mut().ensure(&prepaint_tree, root, rect, prepaint_matches.as_ref());
                 layout
             },
             move |_, layout, window, cx| {
                 let layout = layout.borrow();
                 let tree = paint_tree.borrow();
-                paint_tiles(&tree, &layout.tiles, hovered, selected, palette, window, cx);
+                paint_tiles(&tree, &layout.tiles, paint_matches.as_ref(), hovered, selected, palette, window, cx);
             },
         )
         .size_full();
@@ -438,5 +477,55 @@ impl Render for TreemapView {
             )
             .child(self.render_footer(&tree, cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Matches, TreemapView};
+    use gpui_kit::TestAppContext;
+    use platzwart_core::search::{self, Exclusions, Query, SearchOptions};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// While searching the map draws only the matches (drawn in a window
+    /// never shown), and everything again once the search ends.
+    #[gpui_kit::test]
+    fn draws_only_the_matches(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-map-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("filme")).unwrap();
+        std::fs::write(root.join("src/main.rs"), vec![0u8; 3000]).unwrap();
+        std::fs::write(root.join("src/logo.png"), vec![0u8; 5000]).unwrap();
+        std::fs::write(root.join("filme/urlaub.mp4"), vec![0u8; 90000]).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let top = scanned.node(scanned.root()).first_child;
+        let query = Query::new(&SearchOptions { extensions: vec!["rs".into()], ..Default::default() }).unwrap().unwrap();
+        let hits = search::find_by_name(&scanned, top, &query, &Exclusions::default(), usize::MAX);
+        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&scanned, &hits)) };
+        let shared = Rc::new(RefCell::new(scanned));
+
+        let (map, cx) = cx.add_window_view(|_, cx| TreemapView::new(cx));
+        let drawn = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let tree = shared.borrow();
+            let mut names: Vec<String> =
+                map.read_with(cx, |m, _| m.layout.borrow().tiles.iter().skip(1).map(|t| tree.name(t.node).to_string()).collect());
+            names.sort();
+            names
+        };
+        map.update(cx, |m, cx| {
+            m.set_tree(shared.clone(), cx);
+            m.show(top, cx);
+        });
+        assert_eq!(drawn(cx), ["filme", "logo.png", "main.rs", "src", "urlaub.mp4"]);
+        map.update(cx, |m, cx| m.set_matches(Some(matches), cx));
+        assert_eq!(drawn(cx), ["main.rs", "src"]);
+        map.update(cx, |m, cx| m.set_matches(None, cx));
+        assert_eq!(drawn(cx).len(), 5);
     }
 }

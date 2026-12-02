@@ -6,6 +6,9 @@
 //! tiles would become too small to see. The tile count therefore depends on
 //! the pixel area, not on how many files the tree holds.
 
+use std::collections::{HashMap, HashSet};
+
+use crate::search::Matched;
 use crate::tree::{FsTree, NodeId, NodeKind};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,20 +150,60 @@ pub struct Tile {
     pub has_header: bool,
 }
 
+/// The matches of a search, for a map of only them: the hits (a matching
+/// folder whole, with everything inside it) and what of them lies below
+/// each folder (see [`crate::search::matched_below`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Only<'a> {
+    pub hits: &'a HashSet<NodeId>,
+    pub matched: &'a HashMap<NodeId, Matched>,
+}
+
+impl Only<'_> {
+    /// The size of `id` among the matches.
+    pub fn size(&self, tree: &FsTree, id: NodeId) -> u64 {
+        let whole = tree.ancestors_and_self(id).any(|a| self.hits.contains(&a));
+        self.size_within(tree, id, whole)
+    }
+
+    /// The same, knowing whether `id` lies in a match (or is one) as a whole.
+    fn size_within(&self, tree: &FsTree, id: NodeId, whole: bool) -> u64 {
+        let node = tree.node(id);
+        if whole || self.hits.contains(&id) {
+            node.size
+        } else if node.is_dir() {
+            self.matched.get(&id).map_or(0, |m| m.bytes)
+        } else {
+            0
+        }
+    }
+}
+
 /// Lay out `root` and its descendants inside `bounds`.
 ///
 /// Tiles come parents first, so later tiles paint over earlier ones and a hit
 /// test can search from the back for the deepest tile under the pointer.
 pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -> Vec<Tile> {
+    layout_only(tree, root, bounds, opts, None)
+}
+
+/// [`layout`], with `only` just the matches of a search, by their sizes.
+pub fn layout_only(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions, only: Option<Only>) -> Vec<Tile> {
     let mut tiles = Vec::new();
     if bounds.w < opts.min_side || bounds.h < opts.min_side {
         return tiles;
     }
+    // Whether a node counts whole: always without a search, else in a match.
+    let whole_at_root = only.is_none_or(|o| tree.ancestors_and_self(root).any(|a| o.hits.contains(&a)));
+    let size = |id: NodeId, whole: bool| match only {
+        Some(o) => o.size_within(tree, id, whole),
+        None => tree.node(id).size,
+    };
 
-    let mut pending = vec![(root, bounds, 0u16)];
-    let mut children: Vec<NodeId> = Vec::new();
+    let mut pending = vec![(root, bounds, 0u16, whole_at_root)];
+    let mut children: Vec<(NodeId, u64)> = Vec::new();
     let mut weights = Vec::new();
-    while let Some((id, rect, depth)) = pending.pop() {
+    while let Some((id, rect, depth, whole)) = pending.pop() {
         if tiles.len() >= opts.max_tiles {
             break;
         }
@@ -169,7 +212,7 @@ pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -
             node.is_dir() && rect.w >= opts.header_min.0 && rect.h >= opts.header_min.1;
         tiles.push(Tile { node: id, rect, depth, kind: node.kind, has_header });
 
-        if !node.is_dir() || node.child_count == 0 || node.size == 0 {
+        if !node.is_dir() || node.child_count == 0 || size(id, whole) == 0 {
             continue;
         }
         let top = if has_header { opts.header } else { opts.padding };
@@ -180,15 +223,16 @@ pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -
 
         // squarify wants the largest first.
         children.clear();
-        children.extend(tree.live_children(id).filter(|&c| tree.node(c).size > 0));
-        children.sort_unstable_by_key(|&c| std::cmp::Reverse(tree.node(c).size));
+        children.extend(tree.live_children(id).map(|c| (c, size(c, whole))).filter(|&(_, s)| s > 0));
+        children.sort_unstable_by_key(|&(_, s)| std::cmp::Reverse(s));
         weights.clear();
-        weights.extend(children.iter().map(|&c| tree.node(c).size));
+        weights.extend(children.iter().map(|&(_, s)| s));
         let rects = squarify(&weights, inner);
         // Push in reverse so the largest child is laid out (and listed) first.
-        for (&child, child_rect) in children.iter().zip(rects).rev() {
+        for (&(child, _), child_rect) in children.iter().zip(rects).rev() {
             if child_rect.w >= opts.min_side && child_rect.h >= opts.min_side {
-                pending.push((child, child_rect, depth + 1));
+                let whole = whole || only.is_some_and(|o| o.hits.contains(&child));
+                pending.push((child, child_rect, depth + 1, whole));
             }
         }
     }
@@ -286,5 +330,55 @@ mod tests {
         // The header strip of the folder hits the folder.
         assert_eq!(hit_test(&tiles, 400.0, 5.0).map(|h| h.node), Some(top));
         assert!(hit_test(&tiles, 900.0, 5.0).is_none());
+    }
+
+    /// While searching only the matches get tiles, by their sizes; a
+    /// matching folder shows whole.
+    #[test]
+    fn only_the_matches() {
+        use crate::scan::scan;
+        use crate::search::{Exclusions, Query, SearchOptions, find_by_name, matched_below};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("platzwart-treemap-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/net")).unwrap();
+        fs::create_dir_all(root.join("filme")).unwrap();
+        fs::write(root.join("src/main.rs"), vec![0u8; 3000]).unwrap();
+        fs::write(root.join("src/net/http.rs"), vec![0u8; 1000]).unwrap();
+        fs::write(root.join("src/logo.png"), vec![0u8; 5000]).unwrap();
+        fs::write(root.join("filme/urlaub.mp4"), vec![0u8; 90000]).unwrap();
+        let tree = scan(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let top = tree.node(tree.root()).first_child;
+        let names = |tiles: &[Tile]| {
+            let mut names: Vec<String> = tiles.iter().skip(1).map(|t| tree.name(t.node).to_string()).collect();
+            names.sort();
+            names
+        };
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let find = |options: SearchOptions| {
+            let query = Query::new(&options).unwrap().unwrap();
+            let hits = find_by_name(&tree, top, &query, &Exclusions::default(), usize::MAX);
+            let matched = matched_below(&tree, &hits);
+            (hits.into_iter().collect::<HashSet<_>>(), matched)
+        };
+
+        // `*.rs`: the two files and their folders, nothing else.
+        let (hits, matched) = find(SearchOptions { extensions: vec!["rs".into()], ..Default::default() });
+        let only = Only { hits: &hits, matched: &matched };
+        let tiles = layout_only(&tree, top, bounds, &LayoutOptions::default(), Some(only));
+        assert_eq!(names(&tiles), ["http.rs", "main.rs", "net", "src"]);
+        assert_eq!(only.size(&tree, top), 4000);
+        assert_eq!(only.size(&tree, tree.find_path(&root.join("filme")).unwrap()), 0);
+        // main.rs takes three quarters of the matches.
+        let main = tiles.iter().find(|t| tree.name(t.node) == "main.rs").unwrap();
+        let src = tiles.iter().find(|t| tree.name(t.node) == "src").unwrap();
+        assert!(main.rect.area() > src.rect.area() * 0.5, "{main:?} in {src:?}");
+
+        // A matching folder ("src") shows whole, the png too.
+        let (hits, matched) = find(SearchOptions { terms: vec!["src".into()], ..Default::default() });
+        let tiles = layout_only(&tree, top, bounds, &LayoutOptions::default(), Some(Only { hits: &hits, matched: &matched }));
+        assert_eq!(names(&tiles), ["http.rs", "logo.png", "main.rs", "net", "src"]);
     }
 }
