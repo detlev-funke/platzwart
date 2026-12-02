@@ -796,10 +796,12 @@ impl TableDelegate for FileList {
         if matches!(col, Col::Size | Col::Files) {
             column = column.text_right();
         }
+        // Only the sorted column shows an arrow (clicking any title sorts, see
+        // render_th) – less noise in the head.
         if col == self.sort.col {
             if self.sort.descending { column.descending() } else { column.ascending() }
         } else {
-            column.sortable()
+            column
         }
     }
 
@@ -856,6 +858,9 @@ impl TableDelegate for FileList {
             None => return div().id(("row", row_ix)),
         };
         let row = div().id(("row", row_ix));
+        // Without separator lines the rows draw theirs invisible (the head keeps
+        // its lines, which share the colour).
+        let row = row.when(!crate::lines::enabled(cx), |row| row.border_color(gpui_kit::transparent_black()));
         let Some(tree) = self.tree.clone() else { return row };
         let tree = tree.borrow();
         let theme = cx.theme();

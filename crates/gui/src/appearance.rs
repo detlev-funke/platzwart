@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, Window};
 use platzwart_core::browse;
 
-use crate::{lines, zoom};
+use crate::zoom;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Design {
@@ -83,9 +83,8 @@ fn apply(window: &mut Window, cx: &mut App) {
         return;
     }
     Theme::change(mode, Some(window), cx);
-    // A fresh theme: put the zoom and the row lines back.
+    // A fresh theme: put the zoom back.
     zoom::reapply(cx);
-    lines::reapply(cx);
     window.refresh();
 }
 
@@ -96,11 +95,11 @@ fn file() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{Design, design, set};
-    use crate::{lines, zoom};
+    use crate::zoom;
     use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::{
         AppContext as _, Bounds, Context, IntoElement, Render, TestAppContext, Window, WindowBounds, WindowOptions,
-        div, point, px, size, transparent_black,
+        div, point, px, size,
     };
 
     struct Blank;
@@ -112,7 +111,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn switching_the_design_keeps_zoom_and_lines(cx: &mut TestAppContext) {
+    fn switching_the_design_keeps_the_zoom(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let window = cx.update(|cx| {
             let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(200.), px(100.)) };
@@ -121,17 +120,13 @@ mod tests {
         });
         cx.update_window(window, |_, window, cx| {
             zoom::set(1.25, window, cx);
-            lines::set(false, cx);
             set(Design::Dark, window, cx);
             assert_eq!(design(cx), Design::Dark);
             assert!(cx.theme().mode.is_dark());
             assert_eq!(cx.theme().font_size, px(20.));
-            assert_eq!(cx.theme().table_row_border, transparent_black());
             set(Design::Light, window, cx);
             assert!(!cx.theme().mode.is_dark());
             assert_eq!(cx.theme().font_size, px(20.));
-            lines::set(true, cx);
-            assert_ne!(cx.theme().table_row_border, transparent_black());
         })
         .unwrap();
     }
