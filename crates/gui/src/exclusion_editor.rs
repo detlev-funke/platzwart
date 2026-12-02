@@ -434,17 +434,15 @@ impl Render for ExclusionEditor {
                             )),
                     ),
             )
+            // Label, slider and the range in one line.
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .text_xs()
-                            .child(div().text_color(theme.muted_foreground).child(tr!("File size")))
-                            .child(div().child(range)),
-                    )
-                    .child(Slider::new(&self.slider)),
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .text_xs()
+                    .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(tr!("File size")))
+                    .child(div().flex_1().min_w(px(80.)).child(Slider::new(&self.slider)))
+                    .child(div().flex_shrink_0().min_w(px(120.)).text_right().child(range)),
             )
     }
 }
