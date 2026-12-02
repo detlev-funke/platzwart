@@ -396,8 +396,11 @@ impl Platzwart {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&terms, window, |this, _, event: &InputEvent, window, cx| {
+            cx.subscribe_in(&terms, window, |this, terms, event: &InputEvent, window, cx| {
                 if let InputEvent::Change = event {
+                    // `@code`, `*.pdf` and `folder/` there become chips too.
+                    let chips = search_chips::take_from_terms(terms, window, cx);
+                    this.put_chips(chips, cx);
                     this.schedule_search(window, cx);
                 }
             }),
@@ -1950,22 +1953,27 @@ impl Platzwart {
         if chips.is_empty() {
             return;
         }
+        self.put_chips(chips, cx);
+        self.search_line.update(cx, |input, cx| input.set_value(rest, window, cx));
+    }
+
+    /// Typed chips join the field – switched on, if they are there already.
+    fn put_chips(&mut self, chips: Vec<ChipKind>, cx: &mut Context<Self>) {
+        if chips.is_empty() {
+            return;
+        }
         for kind in chips {
-            if !self.search_chips.iter().any(|c| c.kind == kind) {
-                self.search_chips.push(Chip { kind, on: true });
+            match self.search_chips.iter_mut().find(|c| c.kind == kind) {
+                Some(chip) => chip.on = true,
+                None => self.search_chips.push(Chip { kind, on: true }),
             }
         }
-        self.search_line.update(cx, |input, cx| input.set_value(rest, window, cx));
         cx.notify();
     }
 
     fn add_chip(&mut self, kind: ChipKind, cx: &mut Context<Self>) {
-        match self.search_chips.iter_mut().find(|c| c.kind == kind) {
-            Some(chip) => chip.on = true,
-            None => self.search_chips.push(Chip { kind, on: true }),
-        }
+        self.put_chips(vec![kind], cx);
         self.run_search(cx);
-        cx.notify();
     }
 
     /// Asks for a name, then saves the switched-on chips as a group of one's
