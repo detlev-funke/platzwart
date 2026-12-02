@@ -197,17 +197,28 @@ impl RenamePanel {
         };
         let folder = item.from.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
         let cell = |text: String| div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
+        // As wide as the list: a row on its own only takes its content's
+        // width, and its columns would not line up with the head.
         h_flex()
             .id(("rename-row", row))
+            .w_full()
             .h(crate::zoom::scaled(26., cx))
             .px_2()
             .gap_3()
             .text_sm()
             .when(crate::lines::enabled(cx), |this| this.border_b_1().border_color(theme.table_row_border))
-            .child(cell(item.old_text.clone()).text_color(theme.muted_foreground))
-            .child(cell(item.new_text.clone()).text_color(color))
-            .child(cell(folder).text_color(theme.muted_foreground))
-            .child(div().w(px(140.)).flex_shrink_0().text_xs().text_color(color).child(status))
+            .child(cell(item.old_text.clone()).text_color(theme.muted_foreground).debug_selector(|| format!("rename-cell-{row}-0")))
+            .child(cell(item.new_text.clone()).text_color(color).debug_selector(|| format!("rename-cell-{row}-1")))
+            .child(cell(folder).text_color(theme.muted_foreground).debug_selector(|| format!("rename-cell-{row}-2")))
+            .child(
+                div()
+                    .w(px(140.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(color)
+                    .child(status)
+                    .debug_selector(|| format!("rename-cell-{row}-3")),
+            )
             .into_any_element()
     }
 
@@ -223,10 +234,10 @@ impl RenamePanel {
             .bg(theme.table_head)
             .border_b_1()
             .border_color(theme.border)
-            .child(title(tr!("Current name")))
-            .child(title(tr!("New name")))
-            .child(title(tr!("Folder")))
-            .child(div().w(px(140.)).flex_shrink_0().child(tr!("Status")))
+            .child(title(tr!("Current name")).debug_selector(|| "rename-head-0".into()))
+            .child(title(tr!("New name")).debug_selector(|| "rename-head-1".into()))
+            .child(title(tr!("Folder")).debug_selector(|| "rename-head-2".into()))
+            .child(div().w(px(140.)).flex_shrink_0().child(tr!("Status")).debug_selector(|| "rename-head-3".into()))
             .into_any_element()
     }
 }
@@ -405,5 +416,42 @@ impl Render for RenamePanel {
                     .children(buttons),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenamePanel;
+    use gpui_kit::{TestAppContext, px, size};
+
+    /// The cells of every row start and end where their column's head does,
+    /// however long the names are (rendered in a window that is never shown).
+    #[gpui_kit::test]
+    fn columns_line_up(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-columns-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Unterordner")).unwrap();
+        let entries = vec![
+            dir.join("a.txt"),
+            dir.join("Unterordner").join("ein ziemlich langer Dateiname mit sehr vielen Wörtern darin.txt"),
+            dir.join("mittel lang.txt"),
+        ];
+        for entry in &entries {
+            std::fs::write(entry, "").unwrap();
+        }
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| panel.set_entries(entries.clone(), window, cx));
+        cx.simulate_resize(size(px(900.), px(600.)));
+        cx.run_until_parked();
+
+        for column in 0..4 {
+            let head = cx.debug_bounds(["rename-head-0", "rename-head-1", "rename-head-2", "rename-head-3"][column]).expect("head drawn");
+            for row in 0..entries.len() {
+                let selector: &'static str = Box::leak(format!("rename-cell-{row}-{column}").into_boxed_str());
+                let cell = cx.debug_bounds(selector).expect("cell drawn");
+                assert_eq!((cell.origin.x, cell.size.width), (head.origin.x, head.size.width), "row {row}, column {column}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
