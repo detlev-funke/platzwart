@@ -52,27 +52,37 @@ mod windows {
     use std::os::windows::ffi::OsStrExt as _;
     use std::path::Path;
 
-    use windows_sys::Win32::UI::Shell::{SHOP_FILEPATH, SHObjectProperties, ShellExecuteW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{
+        OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog,
+    };
 
     fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain([0]).collect()
     }
 
+    /// The system's "Open with" chooser; it opens the file with the program
+    /// picked. (The verb "openas" for ShellExecute does nothing on current
+    /// Windows for files that have a program already.) The dialog is modal,
+    /// so it runs on a thread of its own and the window stays responsive.
     pub fn open_with(path: &Path) {
-        let (verb, file) = (wide("openas"), wide(path));
-        // SAFETY: NUL-terminated UTF-16 strings that outlive the call; null
-        // window, parameters and directory are allowed.
-        unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            );
-        }
+        let file = wide(path);
+        let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
+            let info = OPENASINFO {
+                pcszFile: file.as_ptr(),
+                pcszClass: std::ptr::null(),
+                oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
+            };
+            // SAFETY: the dialog needs a single-threaded apartment on this
+            // thread; `file` (NUL-terminated UTF-16) outlives the call.
+            unsafe {
+                let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+                SHOpenWithDialog(std::ptr::null_mut(), &info);
+                if initialized {
+                    CoUninitialize();
+                }
+            }
+        });
     }
 
     pub fn properties(path: &Path) {
