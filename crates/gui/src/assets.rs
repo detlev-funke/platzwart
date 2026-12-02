@@ -23,6 +23,7 @@ gpui_kit::assets::icon_assets!(
         ClipboardPaste,
         Copy,
         Ellipsis,
+        Eye,
         Cloud,
         ExternalLink,
         Clock,

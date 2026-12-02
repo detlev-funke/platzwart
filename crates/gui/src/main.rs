@@ -21,6 +21,7 @@ mod favorites;
 mod icons;
 mod layout;
 mod lines;
+mod preview_panel;
 mod explorer_menu;
 mod content_memory;
 mod file_list;

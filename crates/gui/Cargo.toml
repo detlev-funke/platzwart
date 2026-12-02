@@ -8,7 +8,8 @@ license.workspace = true
 serde_json = "1"
 sys-locale = "0.3"
 platzwart-core.workspace = true
-gpui-kit.workspace = true
+# syntect: syntax highlighting for the preview (pure Rust, ~200 languages).
+gpui-kit = { workspace = true, features = ["syntect"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 trash = "5"
 platzwart-archive.workspace = true

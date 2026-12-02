@@ -135,5 +135,12 @@
   "Light": "Clair",
   "Dark": "Sombre",
   "More options (Explorer)": "Plus d’options (Explorateur)",
-  "Explorer menu is still loading …": "Le menu de l’Explorateur se charge encore …"
+  "Explorer menu is still loading …": "Le menu de l’Explorateur se charge encore …",
+  "Folders have no preview – select a file.": "Les dossiers n’ont pas d’aperçu – choisissez un fichier.",
+  "Loading …": "Chargement …",
+  "No preview for this kind of file.": "Pas d’aperçu pour ce type de fichier.",
+  "Only the first {size} are shown.": "Seuls les premiers {size} sont affichés.",
+  "Preview": "Aperçu",
+  "Select a file to see it here.": "Choisissez un fichier pour le voir ici.",
+  "The selected file: text and code, images, documents": "Le fichier sélectionné : texte et code, images, documents"
 }

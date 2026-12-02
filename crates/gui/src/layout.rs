@@ -18,13 +18,14 @@ pub struct Layout {
     pub folders: bool,
     pub treemap: bool,
     pub details: bool,
+    pub preview: bool,
     /// Sizes of the parts of the right dock, top to bottom (if split).
     pub right_split: Vec<f32>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, right_split: Vec::new() }
+        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, preview: false, right_split: Vec::new() }
     }
 }
 
@@ -50,13 +51,14 @@ impl Layout {
         let flag = |b: bool| if b { "1" } else { "0" };
         let split: Vec<String> = self.right_split.iter().map(|v| format!("{v:.0}")).collect();
         format!(
-            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\nright_split={}\n",
+            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\npreview={}\nright_split={}\n",
             size(self.left),
             size(self.right),
             size(self.bottom),
             flag(self.folders),
             flag(self.treemap),
             flag(self.details),
+            flag(self.preview),
             split.join(","),
         )
     }
@@ -76,6 +78,7 @@ impl Layout {
                 "folders" => layout.folders = flag,
                 "treemap" => layout.treemap = flag,
                 "details" => layout.details = flag,
+                "preview" => layout.preview = flag,
                 "right_split" => {
                     layout.right_split = value.split(',').filter_map(|v| v.trim().parse::<f32>().ok()).collect();
                 }
@@ -106,6 +109,7 @@ mod tests {
             folders: true,
             treemap: false,
             details: true,
+            preview: true,
             right_split: vec![400.0, 260.0],
         };
         assert_eq!(Layout::parse(&layout.to_text()), layout);

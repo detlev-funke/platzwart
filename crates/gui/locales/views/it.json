@@ -135,5 +135,12 @@
   "Light": "Chiaro",
   "Dark": "Scuro",
   "More options (Explorer)": "Altre opzioni (Esplora file)",
-  "Explorer menu is still loading …": "Il menu di Esplora file è ancora in caricamento …"
+  "Explorer menu is still loading …": "Il menu di Esplora file è ancora in caricamento …",
+  "Folders have no preview – select a file.": "Le cartelle non hanno anteprima: scegli un file.",
+  "Loading …": "Caricamento …",
+  "No preview for this kind of file.": "Nessuna anteprima per questo tipo di file.",
+  "Only the first {size} are shown.": "Vengono mostrati solo i primi {size}.",
+  "Preview": "Anteprima",
+  "Select a file to see it here.": "Scegli un file per vederlo qui.",
+  "The selected file: text and code, images, documents": "Il file selezionato: testo e codice, immagini, documenti"
 }

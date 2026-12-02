@@ -135,5 +135,12 @@
   "Light": "Hell",
   "Dark": "Dunkel",
   "More options (Explorer)": "Weitere Optionen (Explorer)",
-  "Explorer menu is still loading …": "Explorer-Menü lädt noch …"
+  "Explorer menu is still loading …": "Explorer-Menü lädt noch …",
+  "Folders have no preview – select a file.": "Ordner haben keine Vorschau – wähle eine Datei.",
+  "Loading …": "Lädt …",
+  "No preview for this kind of file.": "Für diese Art Datei gibt es keine Vorschau.",
+  "Only the first {size} are shown.": "Nur die ersten {size} werden gezeigt.",
+  "Preview": "Vorschau",
+  "Select a file to see it here.": "Wähle eine Datei, um sie hier zu sehen.",
+  "The selected file: text and code, images, documents": "Die ausgewählte Datei: Text und Code, Bilder, Dokumente"
 }
