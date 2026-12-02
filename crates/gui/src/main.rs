@@ -37,6 +37,7 @@ mod hosts;
 mod model;
 mod nearby;
 mod zoom;
+mod chip_help;
 mod search_chips;
 mod shell;
 mod tiles;

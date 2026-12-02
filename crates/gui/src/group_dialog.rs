@@ -10,11 +10,14 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::chip_help::{self, ChipHelp};
 use crate::search_chips::{self, OwnGroup};
 
 struct Row {
     name: Entity<InputState>,
     members: Entity<InputState>,
+    /// Suggestions while the members are typed.
+    help: Entity<ChipHelp>,
 }
 
 pub struct GroupEditor {
@@ -36,7 +39,8 @@ impl GroupEditor {
         let members = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("e.g. *.h *.cpp src/ @code")).default_value(members));
         // Typing shows at once which words are no chips.
         cx.observe(&members, |_, _, cx| cx.notify()).detach();
-        Row { name, members }
+        let help = cx.new(|cx| ChipHelp::new(&members, chip_help::Field::Members, 420., window, cx));
+        Row { name, members, help }
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,7 +86,10 @@ impl Render for GroupEditor {
                         h_flex()
                             .gap_2()
                             .child(div().w(px(170.)).flex_shrink_0().child(Input::new(&row.name).small()))
-                            .child(div().flex_1().min_w(px(0.)).child(Input::new(&row.members).small()))
+                            .child(chip_help::keys(
+                                div().flex_1().min_w(px(0.)).relative().child(Input::new(&row.members).small()).child(row.help.clone()),
+                                &row.help,
+                            ))
                             .child(
                                 Button::new(("group-remove", ix))
                                     .xsmall()
@@ -117,7 +124,10 @@ impl Render for GroupEditor {
                         "Chips narrow a search to file types and folders: type *.pdf for an ending, Projects/ for everything inside folders of that name, @code for a group of types – a space or Enter turns the word into a chip."
                     ))
                     .child(tr!(
-                        "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Search groups” menu. Type @Name in the search field – or pick it in that menu – to use it."
+                        "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” under “Search groups”. To use it, switch it on there or in the expanded search, or type @ in the search field and pick it from the list."
+                    ))
+                    .child(tr!(
+                        "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them."
                     )),
             )
             .child(

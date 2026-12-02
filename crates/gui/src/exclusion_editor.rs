@@ -7,12 +7,14 @@
 //! one's own, which leaves out what it holds (as it is when applied).
 //! Enter, comma or semicolon turn the text into a chip; Backspace in the
 //! empty field removes the last one. Clicking a chip switches it on or off,
-//! its symbol switches the kind, × removes it.
+//! its symbol switches the kind, × removes it. While typing, a list below
+//! suggests groups and what is often left out (see `chip_help`); all search
+//! groups are also chips below the field, to switch on and off.
 
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
@@ -21,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::{ExclusionKind, Exclusions, type_group};
 
+use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
 use crate::search_chips::{self, ChipKind};
 use platzwart_core::{browse, format};
 
@@ -28,6 +31,8 @@ pub enum ExclusionEditorEvent {
     Changed,
     /// "Reset" was clicked (only offered where `set_offers_reset` asked for it).
     Reset,
+    /// "Manage groups …" was clicked.
+    ManageGroups,
 }
 
 impl EventEmitter<ExclusionEditorEvent> for ExclusionEditor {}
@@ -153,6 +158,8 @@ pub struct ExclusionEditor {
     /// The active exclusions: enabled chips and the size range.
     exclusions: Exclusions,
     input: Entity<InputState>,
+    /// The typing help below the field.
+    help: Entity<ChipHelp>,
     slider: Entity<SliderState>,
     /// Main switch; off means no exclusions apply, whatever the chips say.
     active: bool,
@@ -190,7 +197,15 @@ impl ExclusionEditor {
             saved.max_size.map_or(STEPS, position_of),
         );
         let slider = cx.new(|_| SliderState::new().min(0.).max(STEPS).step(1.).default_value(range));
+        let help = cx.new(|cx| ChipHelp::new(&input, chip_help::Field::Exclusions, 380., window, cx));
         let subscriptions = vec![
+            cx.subscribe(&help, |this, _, event: &ChipHelpEvent, cx| {
+                let ChipHelpEvent::Pick(pick) = event;
+                if this.add_typed(&pick.typed) {
+                    this.active = true;
+                    this.changed(cx);
+                }
+            }),
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.commit(window, cx),
                 InputEvent::Change if input.read(cx).value().contains([',', ';']) => this.commit(window, cx),
@@ -217,7 +232,7 @@ impl ExclusionEditor {
             }),
         ];
         let mut this =
-            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, offers_reset: false, _subscriptions: subscriptions };
+            Self { saved, exclusions: Exclusions::default(), input, help, slider, active: true, last_live: None, offers_reset: false, _subscriptions: subscriptions };
         this.update_exclusions();
         this
     }
@@ -291,27 +306,63 @@ impl ExclusionEditor {
         let text = self.input.read(cx).value().to_string();
         let mut added = false;
         for part in text.split([',', ';']) {
-            let (kind, value) = match search_chips::ChipKind::parse(part.trim()) {
-                // `@code`, `@name`: by key or name, as the search field takes them.
-                Some(ChipKind::Group(key)) => (Kind::Group, key.to_string()),
-                Some(ChipKind::Own(name)) => (Kind::Group, name),
-                _ if part.trim().starts_with('@') => continue,
-                _ => match Exclusions::classify(part) {
-                    Some((kind, value)) => (Kind::Plain(kind), value),
-                    None => continue,
-                },
-            };
-            match self.saved.chips.iter_mut().find(|c| c.kind == kind && c.value.eq_ignore_ascii_case(&value)) {
-                Some(existing) => existing.enabled = true,
-                None => self.saved.chips.push(Chip { kind, value, enabled: true }),
-            }
-            added = true;
+            added |= self.add_typed(part);
         }
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
         if added {
             self.active = true;
             self.changed(cx);
         }
+    }
+
+    /// One typed entry as a chip (switched on if it is there already);
+    /// whether it was one.
+    fn add_typed(&mut self, part: &str) -> bool {
+        let (kind, value) = match search_chips::ChipKind::parse(part.trim()) {
+            // `@code`, `@name`: by key or name, as the search field takes them.
+            Some(ChipKind::Group(key)) => (Kind::Group, key.to_string()),
+            Some(ChipKind::Own(name)) => (Kind::Group, name),
+            _ if part.trim().starts_with('@') => return false,
+            _ => match Exclusions::classify(part) {
+                Some((kind, value)) => (Kind::Plain(kind), value),
+                None => return false,
+            },
+        };
+        match self.saved.chips.iter_mut().find(|c| c.kind == kind && c.value.eq_ignore_ascii_case(&value)) {
+            Some(existing) => existing.enabled = true,
+            None => self.saved.chips.push(Chip { kind, value, enabled: true }),
+        }
+        true
+    }
+
+    /// The search groups switched on among the chips.
+    fn groups_in_use(&self) -> Vec<ChipKind> {
+        self.saved.chips.iter().filter(|c| c.kind == Kind::Group && c.enabled).filter_map(Chip::group).collect()
+    }
+
+    /// A group clicked among all groups: in use, its chip goes; otherwise
+    /// it is added (or switched on).
+    fn toggle_group(&mut self, group: ChipKind, cx: &mut Context<Self>) {
+        let found = self.saved.chips.iter().position(|c| c.kind == Kind::Group && c.group().as_ref() == Some(&group));
+        match found {
+            Some(ix) if self.saved.chips[ix].enabled => {
+                self.saved.chips.remove(ix);
+            }
+            Some(ix) => {
+                self.saved.chips[ix].enabled = true;
+                self.active = true;
+            }
+            None => {
+                let value = match &group {
+                    ChipKind::Group(key) => key.to_string(),
+                    ChipKind::Own(name) => name.clone(),
+                    _ => return,
+                };
+                self.saved.chips.push(Chip { kind: Kind::Group, value, enabled: true });
+                self.active = true;
+            }
+        }
+        self.changed(cx);
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -440,6 +491,36 @@ impl Render for ExclusionEditor {
             (Some(min), Some(max)) => format!("{} – {}", format::bytes(min), format::bytes(max)),
         };
         let input_empty = self.input.read(cx).value().is_empty();
+        let weak = cx.entity().downgrade();
+        let toggle: chip_help::Toggle = std::rc::Rc::new(move |group, _, cx| {
+            weak.update(cx, |this, cx| this.toggle_group(group, cx)).ok();
+        });
+        let groups = chip_help::group_toggles("exclusion-group", &chip_help::all_groups(), &self.groups_in_use(), toggle, cx);
+        let field = h_flex()
+            .id("exclusion-field")
+            .relative()
+            .flex_wrap()
+            .items_start()
+            .content_start()
+            .gap_1()
+            .p_1p5()
+            .min_h(px(84.))
+            .rounded_md()
+            .border_1()
+            .border_color(theme.input)
+            .bg(theme.background)
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "backspace" && input_empty && !this.saved.chips.is_empty() {
+                    let last = this.saved.chips.len() - 1;
+                    this.remove(last, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(chips)
+            .child(div().flex_1().min_w(px(160.)).child(Input::new(&self.input).small().appearance(false)))
+            .child(self.help.clone());
+        // Up, Down, Enter, Tab and Escape reach the list below first.
+        let field = chip_help::keys(field, &self.help);
 
         v_flex()
             .gap_3()
@@ -468,7 +549,7 @@ impl Render for ExclusionEditor {
                                     .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr!("folder/ · *.ext · name* – Enter adds")),
+                                    .child(tr!("folder/ · *.ext · name* · @group – ↓ lists suggestions")),
                             )
                             .when(self.offers_reset, |this| {
                                 this.child(
@@ -479,28 +560,22 @@ impl Render for ExclusionEditor {
                                 )
                             }),
                     )
+                    .child(field)
+                    // All search groups, to switch on and off.
                     .child(
                         h_flex()
-                            .id("exclusion-field")
-                            .flex_wrap()
+                            .gap_2()
                             .items_start()
-                            .content_start()
-                            .gap_1()
-                            .p_1p5()
-                            .min_h(px(84.))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.input)
-                            .bg(theme.background)
-                            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "backspace" && input_empty && !this.saved.chips.is_empty() {
-                                    let last = this.saved.chips.len() - 1;
-                                    this.remove(last, cx);
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            .children(chips)
-                            .child(div().flex_1().min_w(px(160.)).child(Input::new(&self.input).small().appearance(false))),
+                            .child(div().flex_shrink_0().pt_0p5().text_xs().text_color(theme.muted_foreground).child(tr!("Search groups")))
+                            .child(groups.flex_1())
+                            .child(
+                                Button::new("exclusion-groups-manage")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Settings)
+                                    .tooltip(tr!("Manage groups …"))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ExclusionEditorEvent::ManageGroups))),
+                            ),
                     )
 
             )
@@ -557,6 +632,43 @@ mod group_tests {
             assert!(ex.extensions.iter().any(|x| x == "rs") && ex.extensions.iter().any(|x| x == "obj"), "{ex:?}");
             assert!(ex.folders.iter().any(|f| f == "build"));
             assert!(ex.excludes("main.rs", false, 10) && ex.excludes("build", true, 0) && !ex.excludes("notiz.txt", false, 10));
+        });
+    }
+
+    /// A click on a group below the field switches it on (a group chip
+    /// leaves out what it holds), another click off again; a suggestion
+    /// taken with Tab in the field becomes a chip.
+    #[gpui_kit::test]
+    fn group_chips_and_suggestions(cx: &mut TestAppContext) {
+        use gpui_kit::{Focusable as _, Modifiers, MouseButton};
+        cx.update(gpui_kit::init);
+        let (editor, cx) = cx.add_window_view(|window, cx| ExclusionEditor::with(Saved::default(), window, cx));
+        cx.run_until_parked();
+        // The fourth built-in group: images.
+        assert_eq!(crate::chip_help::all_groups()[3], ChipKind::Group("images"));
+        let click = |cx: &mut gpui_kit::VisualTestContext| {
+            let chip = cx.debug_bounds("exclusion-group-3").expect("group chips drawn");
+            cx.simulate_mouse_down(chip.center(), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(chip.center(), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        click(cx);
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.groups_in_use(), [ChipKind::Group("images")]);
+            assert!(e.exclusions().excludes("foto.png", false, 10));
+        });
+        click(cx);
+        editor.read_with(cx, |e, _| assert!(e.saved.chips.is_empty() && !e.exclusions().excludes("foto.png", false, 10)));
+
+        let input = editor.read_with(cx, |e, _| e.input.clone());
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
+        cx.simulate_input("node");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        editor.read_with(cx, |e, cx| {
+            assert!(e.exclusions().folders.iter().any(|f| f == "node_modules"), "{:?}", e.exclusions());
+            assert_eq!(e.input.read(cx).value(), "");
         });
     }
 }
