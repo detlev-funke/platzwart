@@ -1171,7 +1171,19 @@ impl TableDelegate for FileList {
             .item(item(tr!("Copy"), Command::Copy))
             .separator()
             .item(item(tr!("Copy as path"), Command::CopyPath))
-            .item(item(tr!("Compress to archive…"), Command::Archive))
+            .item(item(tr!("Compress to archive…"), Command::Archive));
+        // Archives (and ZIP containers like docx) can be unpacked.
+        let path = tree.path(node);
+        if platzwart_archive::ExtractKind::of(&path).is_some() {
+            let folder = platzwart_archive::ExtractKind::stem(&path);
+            let to_folder = {
+                let handler = handler.clone();
+                PopupMenuItem::new(tr!("Extract to “{name}”", name = folder))
+                    .on_click(move |_, window, cx| handler(Command::Extract { into_folder: true }, node, window, cx))
+            };
+            menu = menu.item(item(tr!("Extract here"), Command::Extract { into_folder: false })).item(to_folder);
+        }
+        menu = menu
             .separator()
             .item(item(tr!("Rename"), Command::Rename))
             .item(item(tr!("Rename many …"), Command::RenameMany))

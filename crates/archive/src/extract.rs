@@ -1,0 +1,451 @@
+//! Extracting archives (ZIP, 7z, tar, tar.gz, tar.zst) into a folder – also
+//! the many formats that are ZIP inside: Office (docx, xlsx, pptx),
+//! OpenDocument, EPUB, Java and Android packages, NuGet, VSIX, wheels, MSIX.
+//!
+//! Safe by construction: entry paths that would leave the target folder
+//! (absolute paths, `..`, drive letters) are skipped, links are not created,
+//! and existing files are never overwritten (they are reported as skipped).
+//! On an error or on cancellation everything this call created is removed
+//! again, so a half-extracted archive never stays behind.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::{ArchiveError, Phase, Progress};
+
+/// The kinds of archive [`extract`] reads, by file name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Zip,
+    SevenZ,
+    Tar,
+    TarGz,
+    TarZst,
+}
+
+/// Endings and what is inside; the longer ones first (`.tar.gz` before `.gz`).
+const ENDINGS: &[(&str, Kind)] = &[
+    (".tar.gz", Kind::TarGz),
+    (".tgz", Kind::TarGz),
+    (".tar.zst", Kind::TarZst),
+    (".tzst", Kind::TarZst),
+    (".tar", Kind::Tar),
+    (".7z", Kind::SevenZ),
+    (".zip", Kind::Zip),
+    // ZIP containers: Office Open XML, OpenDocument, e-books, packages.
+    (".docx", Kind::Zip),
+    (".docm", Kind::Zip),
+    (".dotx", Kind::Zip),
+    (".xlsx", Kind::Zip),
+    (".xlsm", Kind::Zip),
+    (".xltx", Kind::Zip),
+    (".pptx", Kind::Zip),
+    (".pptm", Kind::Zip),
+    (".potx", Kind::Zip),
+    (".vsdx", Kind::Zip),
+    (".odt", Kind::Zip),
+    (".ods", Kind::Zip),
+    (".odp", Kind::Zip),
+    (".odg", Kind::Zip),
+    (".epub", Kind::Zip),
+    (".jar", Kind::Zip),
+    (".war", Kind::Zip),
+    (".ear", Kind::Zip),
+    (".apk", Kind::Zip),
+    (".aab", Kind::Zip),
+    (".aar", Kind::Zip),
+    (".nupkg", Kind::Zip),
+    (".vsix", Kind::Zip),
+    (".whl", Kind::Zip),
+    (".xpi", Kind::Zip),
+    (".msix", Kind::Zip),
+    (".appx", Kind::Zip),
+    (".kmz", Kind::Zip),
+    (".3mf", Kind::Zip),
+    (".sketch", Kind::Zip),
+];
+
+impl Kind {
+    /// The kind of `path` by its name, or `None` if it cannot be extracted.
+    pub fn of(path: &Path) -> Option<Kind> {
+        ending(path).map(|(_, kind)| kind)
+    }
+
+    /// The folder name to extract into: `name.tar.gz` → `name`, but
+    /// `Bericht.docx` → `Bericht (docx)`, so the folder does not look like
+    /// the document itself.
+    pub fn stem(path: &Path) -> String {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match ending(path) {
+            Some((ext, _)) if is_plain_archive(ext) => name[..name.len() - ext.len()].to_string(),
+            Some((ext, _)) => format!("{} ({})", &name[..name.len() - ext.len()], &name[name.len() - ext.len() + 1..]),
+            None => name,
+        }
+    }
+}
+
+fn ending(path: &Path) -> Option<(&'static str, Kind)> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    ENDINGS.iter().copied().find(|(ext, _)| name.ends_with(ext) && name.len() > ext.len())
+}
+
+/// Archives as such (not documents or packages that are ZIP inside).
+fn is_plain_archive(ext: &str) -> bool {
+    matches!(ext, ".tar.gz" | ".tgz" | ".tar.zst" | ".tzst" | ".tar" | ".7z" | ".zip")
+}
+
+/// Result of a successful [`extract`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extracted {
+    /// Files written (folders not counted).
+    pub files: u64,
+    /// Their size.
+    pub bytes: u64,
+    /// What this call created directly in the target folder (for undo).
+    pub created: Vec<PathBuf>,
+    /// Entries left out, with the reason (exists already, unsafe path, link).
+    pub skipped: Vec<(PathBuf, String)>,
+}
+
+/// Extracts `archive` into the folder `dest` (created if missing).
+///
+/// Blocking; run it on a background thread and watch `progress`: its bytes
+/// are those read from the archive file, against the archive's size.
+pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, ArchiveError> {
+    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
+    let io_err = |path: &Path| {
+        let path = path.to_path_buf();
+        move |err: io::Error| ArchiveError::Io(path, err)
+    };
+    let file = File::open(archive).map_err(io_err(archive))?;
+    let size = file.metadata().map_err(io_err(archive))?.len();
+    progress.add_total(0, size);
+    progress.set_phase(Phase::Writing);
+    let dest_existed = dest.exists();
+    fs::create_dir_all(dest).map_err(io_err(dest))?;
+
+    let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default() };
+    let source = Counting { inner: file, progress };
+    let result = match kind {
+        Kind::Zip => read_zip(source, &mut out),
+        Kind::SevenZ => read_7z(source, &mut out),
+        Kind::Tar => read_tar(source, &mut out),
+        Kind::TarGz => read_tar(flate2::read::MultiGzDecoder::new(source), &mut out),
+        Kind::TarZst => match zstd::stream::read::Decoder::new(source) {
+            Ok(decoder) => read_tar(decoder, &mut out),
+            Err(err) => Err(ArchiveError::Io(archive.to_path_buf(), err)),
+        },
+    };
+    match result {
+        Ok(()) => {
+            progress.set_current(String::new());
+            progress.set_phase(Phase::Finished);
+            let mut done = out.done;
+            if !dest_existed {
+                done.created = vec![dest.to_path_buf()];
+            }
+            Ok(done)
+        }
+        Err(err) => {
+            // Leave nothing half-done behind.
+            for path in out.done.created.iter().rev() {
+                let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+            }
+            if !dest_existed {
+                let _ = fs::remove_dir_all(dest);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Counts what is read from the archive file into the progress.
+struct Counting<'a> {
+    inner: File,
+    progress: &'a Progress,
+}
+
+impl Read for Counting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.progress.add_bytes(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for Counting<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// Writes the entries below `dest`.
+struct Output<'a> {
+    dest: PathBuf,
+    progress: &'a Progress,
+    done: Extracted,
+}
+
+impl Output<'_> {
+    /// Where an entry named `name` goes, or `None` (skipped) if the name
+    /// would leave the target folder.
+    fn target(&mut self, name: &str) -> Option<PathBuf> {
+        match safe_relative(name) {
+            Some(relative) => Some(self.dest.join(relative)),
+            None => {
+                if !name.trim_matches(['/', '\\', '.']).is_empty() {
+                    self.done.skipped.push((PathBuf::from(name), "unsafe path".into()));
+                }
+                None
+            }
+        }
+    }
+
+    /// Remembers `path` if it is the first thing made directly in `dest`.
+    fn note_created(&mut self, path: &Path) {
+        if let Ok(relative) = path.strip_prefix(&self.dest)
+            && let Some(Component::Normal(first)) = relative.components().next()
+        {
+            let top = self.dest.join(first);
+            if !self.done.created.contains(&top) {
+                self.done.created.push(top);
+            }
+        }
+    }
+
+    fn dir(&mut self, name: &str) -> Result<(), ArchiveError> {
+        let Some(path) = self.target(name) else { return Ok(()) };
+        self.make_parents(&path, true)
+    }
+
+    /// Creates the missing folders up to `path` (including it if `itself`).
+    fn make_parents(&mut self, path: &Path, itself: bool) -> Result<(), ArchiveError> {
+        let dir = if itself { Some(path) } else { path.parent() };
+        let Some(dir) = dir else { return Ok(()) };
+        if dir.is_dir() {
+            return Ok(());
+        }
+        // The topmost missing folder is what this call creates.
+        let mut top = dir;
+        while let Some(parent) = top.parent() {
+            if parent.exists() || parent == self.dest {
+                break;
+            }
+            top = parent;
+        }
+        let created_top = !top.exists();
+        fs::create_dir_all(dir).map_err(|e| ArchiveError::Io(dir.to_path_buf(), e))?;
+        if created_top {
+            self.note_created(top);
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, name: &str, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<(), ArchiveError> {
+        self.progress.check_cancel()?;
+        let Some(path) = self.target(name) else { return Ok(()) };
+        if path.exists() {
+            self.done.skipped.push((path, "exists already".into()));
+            return Ok(());
+        }
+        self.make_parents(&path, false)?;
+        self.progress.set_current(name.to_string());
+        let io_err = |e: io::Error| ArchiveError::Io(path.clone(), e);
+        let mut file = File::create_new(&path).map_err(io_err)?;
+        self.note_created(&path);
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut written = 0u64;
+        loop {
+            self.progress.check_cancel()?;
+            let n = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(ArchiveError::Archive(format!("{name}: {err}"))),
+            };
+            file.write_all(&buffer[..n]).map_err(io_err)?;
+            written += n as u64;
+        }
+        if let Some(modified) = modified {
+            let _ = file.set_modified(modified);
+        }
+        self.done.files += 1;
+        self.done.bytes += written;
+        Ok(())
+    }
+
+    fn link(&mut self, name: &str) {
+        self.done.skipped.push((PathBuf::from(name), "link".into()));
+    }
+}
+
+/// `name` as a path below the target folder: only plain components, any of
+/// `/` and `\` as separator; `None` for absolute paths, `..`, drive letters
+/// or an empty name.
+fn safe_relative(name: &str) -> Option<PathBuf> {
+    let mut path = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            part if part.contains(':') || part.contains('\0') => return None,
+            part => path.push(part),
+        }
+    }
+    if name.starts_with(['/', '\\']) || path.as_os_str().is_empty() {
+        return None;
+    }
+    Some(path)
+}
+
+fn read_zip<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
+    let mut zip = zip::ZipArchive::new(source).map_err(|e| ArchiveError::Archive(e.to_string()))?;
+    for ix in 0..zip.len() {
+        out.progress.check_cancel()?;
+        let mut entry = zip.by_index(ix).map_err(|e| ArchiveError::Archive(e.to_string()))?;
+        let name = entry.name().map_err(|e| ArchiveError::Archive(e.to_string()))?.into_owned();
+        if entry.is_dir() {
+            out.dir(&name)?;
+        } else if entry.is_symlink() {
+            out.link(&name);
+        } else {
+            let modified = entry
+                .last_modified()
+                .and_then(|t| chrono::NaiveDateTime::try_from(t).ok())
+                .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+                .map(SystemTime::from);
+            out.file(&name, &mut entry, modified)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
+    let mut reader = sevenz_rust2::ArchiveReader::new(source, sevenz_rust2::Password::empty())
+        .map_err(|e| ArchiveError::Archive(e.to_string()))?;
+    let mut failure = None;
+    let result = reader.for_each_entries(|entry, data| {
+        let step = if entry.is_directory() {
+            out.dir(entry.name())
+        } else {
+            let modified = entry.has_last_modified_date.then(|| SystemTime::from(entry.last_modified_date));
+            out.file(entry.name(), data, modified)
+        };
+        match step {
+            Ok(()) => Ok(true),
+            Err(err) => {
+                failure = Some(err);
+                Ok(false)
+            }
+        }
+    });
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    result.map_err(|e| ArchiveError::Archive(e.to_string()))
+}
+
+fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
+    let mut tar = tar::Archive::new(source);
+    let entries = tar.entries().map_err(|e| ArchiveError::Archive(e.to_string()))?;
+    for entry in entries {
+        out.progress.check_cancel()?;
+        let mut entry = entry.map_err(|e| ArchiveError::Archive(e.to_string()))?;
+        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            out.dir(&name)?;
+        } else if kind.is_file() || kind.is_contiguous() {
+            let modified = entry.header().mtime().ok().map(|s| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s));
+            out.file(&name, &mut entry, modified)?;
+        } else if kind.is_symlink() || kind.is_hard_link() {
+            out.link(&name);
+        }
+        // Other entries (GNU long-name records, pax headers) are metadata.
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, extract, safe_relative};
+    use crate::{ArchiveSpec, Format, Progress, create};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn names_and_paths() {
+        assert_eq!(Kind::of(Path::new("a.TAR.gz")), Some(Kind::TarGz));
+        assert_eq!(Kind::of(Path::new("x.7z")), Some(Kind::SevenZ));
+        assert_eq!(Kind::of(Path::new("notes.txt")), None);
+        assert_eq!(Kind::of(Path::new(".zip")), None);
+        assert_eq!(Kind::stem(Path::new("Fotos 2024.tar.zst")), "Fotos 2024");
+        assert_eq!(Kind::of(Path::new("Bericht.DOCX")), Some(Kind::Zip));
+        assert_eq!(Kind::stem(Path::new("Bericht.DOCX")), "Bericht (DOCX)");
+        assert_eq!(safe_relative("a/b\\c.txt"), Some(PathBuf::from("a").join("b").join("c.txt")));
+        assert_eq!(safe_relative("./a//b"), Some(PathBuf::from("a").join("b")));
+        for bad in ["../x", "a/../../x", "/etc/passwd", "\\x", "C:\\x", "c:x", "", "./"] {
+            assert_eq!(safe_relative(bad), None, "{bad}");
+        }
+    }
+
+    /// Everything [`create`] writes comes out the same, in every format;
+    /// nothing existing is overwritten.
+    #[test]
+    fn round_trip_in_every_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Projekt");
+        fs::create_dir_all(src.join("sub/leer")).unwrap();
+        fs::write(src.join("a.txt"), "Hallo").unwrap();
+        fs::write(src.join("sub/b.bin"), vec![7u8; 300_000]).unwrap();
+        for format in Format::ALL {
+            let archive = dir.path().join(format!("p.{}", format.extension()));
+            let spec = ArchiveSpec {
+                output: archive.clone(),
+                format,
+                level: format.default_level(),
+                base: dir.path().to_path_buf(),
+                entries: vec![src.clone()],
+            };
+            create(&spec, None, &Progress::new()).unwrap();
+
+            let dest = dir.path().join(format!("out-{}", format.extension()));
+            let done = extract(&archive, &dest, &Progress::new()).unwrap();
+            assert_eq!((done.files, done.bytes), (2, 300_005), "{format:?}");
+            assert_eq!(done.created, std::slice::from_ref(&dest));
+            assert_eq!(fs::read_to_string(dest.join("Projekt/a.txt")).unwrap(), "Hallo");
+            assert_eq!(fs::read(dest.join("Projekt/sub/b.bin")).unwrap().len(), 300_000);
+            assert!(dest.join("Projekt/sub/leer").is_dir(), "{format:?}: empty folder");
+
+            // Again into the same place: nothing is overwritten.
+            fs::write(dest.join("Projekt/a.txt"), "geändert").unwrap();
+            let again = extract(&archive, &dest, &Progress::new()).unwrap();
+            assert_eq!(again.files, 0);
+            assert_eq!(again.skipped.len(), 2);
+            assert!(again.created.is_empty());
+            assert_eq!(fs::read_to_string(dest.join("Projekt/a.txt")).unwrap(), "geändert");
+        }
+    }
+
+    #[test]
+    fn cancelling_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let archive = dir.path().join("a.zip");
+        let spec = ArchiveSpec {
+            output: archive.clone(),
+            format: Format::Zip,
+            level: Format::Zip.default_level(),
+            base: dir.path().to_path_buf(),
+            entries: vec![dir.path().join("a.txt")],
+        };
+        create(&spec, None, &Progress::new()).unwrap();
+        let progress = Progress::new();
+        progress.cancel();
+        let dest = dir.path().join("out");
+        assert!(extract(&archive, &dest, &progress).is_err());
+        assert!(!dest.exists());
+    }
+}

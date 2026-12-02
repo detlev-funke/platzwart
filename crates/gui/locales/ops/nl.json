@@ -80,5 +80,13 @@
   "Save as group": "Opslaan als groep",
   "Delete group": "Groep verwijderen",
   "Name of the group": "Naam van de groep",
-  "Save": "Opslaan"
+  "Save": "Opslaan",
+  "Extract to “{name}”": "Uitpakken naar “{name}”",
+  "Extract here": "Hier uitpakken",
+  "Extracting {name}: {percent}%": "{name} uitpakken: {percent}%",
+  "{name} extracted: {n} files, {size}": "{name} uitgepakt: {n} bestanden, {size}",
+  "{name} extracted: {n} files, {size}|one": "{name} uitgepakt: {n} bestand, {size}",
+  "{n} skipped (exist already, links or unsafe paths)": "{n} overgeslagen (bestaan al, koppelingen of onveilige paden)",
+  "{n} skipped (exist already, links or unsafe paths)|one": "{n} overgeslagen (bestaat al, koppeling of onveilig pad)",
+  "Extract {name}": "{name} uitpakken"
 }

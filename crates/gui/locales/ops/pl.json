@@ -94,5 +94,17 @@
   "Save as group": "Zapisz jako grupę",
   "Delete group": "Usuń grupę",
   "Name of the group": "Nazwa grupy",
-  "Save": "Zapisz"
+  "Save": "Zapisz",
+  "Extract to “{name}”": "Wypakuj do „{name}”",
+  "Extract here": "Wypakuj tutaj",
+  "Extracting {name}: {percent}%": "Wypakowywanie {name}: {percent}%",
+  "{name} extracted: {n} files, {size}": "Wypakowano {name}: {n} plików, {size}",
+  "{name} extracted: {n} files, {size}|one": "Wypakowano {name}: {n} plik, {size}",
+  "{name} extracted: {n} files, {size}|few": "Wypakowano {name}: {n} pliki, {size}",
+  "{name} extracted: {n} files, {size}|many": "Wypakowano {name}: {n} plików, {size}",
+  "{n} skipped (exist already, links or unsafe paths)": "{n} pominiętych (już istnieją, łącza lub niebezpieczne ścieżki)",
+  "{n} skipped (exist already, links or unsafe paths)|one": "{n} pominięty (już istnieje, łącze lub niebezpieczna ścieżka)",
+  "{n} skipped (exist already, links or unsafe paths)|few": "{n} pominięte (już istnieją, łącza lub niebezpieczne ścieżki)",
+  "{n} skipped (exist already, links or unsafe paths)|many": "{n} pominiętych (już istnieją, łącza lub niebezpieczne ścieżki)",
+  "Extract {name}": "Wypakuj {name}"
 }

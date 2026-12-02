@@ -80,5 +80,13 @@
   "Save as group": "Als Gruppe speichern",
   "Delete group": "Gruppe löschen",
   "Name of the group": "Name der Gruppe",
-  "Save": "Speichern"
+  "Save": "Speichern",
+  "Extract to “{name}”": "Entpacken nach „{name}“",
+  "Extract here": "Hier entpacken",
+  "Extracting {name}: {percent}%": "Entpacke {name}: {percent} %",
+  "{name} extracted: {n} files, {size}": "{name} entpackt: {n} Dateien, {size}",
+  "{name} extracted: {n} files, {size}|one": "{name} entpackt: {n} Datei, {size}",
+  "{n} skipped (exist already, links or unsafe paths)": "{n} übersprungen (schon vorhanden, Verknüpfungen oder unsichere Pfade)",
+  "{n} skipped (exist already, links or unsafe paths)|one": "{n} übersprungen (schon vorhanden, Verknüpfung oder unsicherer Pfad)",
+  "Extract {name}": "{name} entpacken"
 }

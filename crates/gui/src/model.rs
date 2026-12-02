@@ -39,6 +39,9 @@ pub enum Command {
     Rescan,
     /// Pack the selection into an archive.
     Archive,
+    /// Unpack the archives among the selection: next to them, or each into
+    /// a new folder named after it.
+    Extract { into_folder: bool },
     /// Create a folder or file in the given folder (in the folder a file sits in).
     New(NewKind),
 }

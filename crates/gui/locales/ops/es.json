@@ -80,5 +80,13 @@
   "Save as group": "Guardar como grupo",
   "Delete group": "Eliminar grupo",
   "Name of the group": "Nombre del grupo",
-  "Save": "Guardar"
+  "Save": "Guardar",
+  "Extract to “{name}”": "Extraer en “{name}”",
+  "Extract here": "Extraer aquí",
+  "Extracting {name}: {percent}%": "Extrayendo {name}: {percent} %",
+  "{name} extracted: {n} files, {size}": "{name} extraído: {n} archivos, {size}",
+  "{name} extracted: {n} files, {size}|one": "{name} extraído: {n} archivo, {size}",
+  "{n} skipped (exist already, links or unsafe paths)": "{n} omitidos (ya existen, vínculos o rutas inseguras)",
+  "{n} skipped (exist already, links or unsafe paths)|one": "{n} omitido (ya existe, vínculo o ruta insegura)",
+  "Extract {name}": "Extraer {name}"
 }

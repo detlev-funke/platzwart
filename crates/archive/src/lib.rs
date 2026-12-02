@@ -1,4 +1,5 @@
-//! Creates archives (ZIP, 7z, tar.gz, tar.zst) from a selection of files and folders.
+//! Creates archives (ZIP, 7z, tar.gz, tar.zst) from a selection of files and folders, and
+//! extracts them again ([`extract`], also ZIP containers like docx or epub).
 //!
 //! The entry point is [`create`]. It is blocking and meant to run on a background thread; a UI
 //! watches the shared [`Progress`] and may cancel through it.
@@ -16,6 +17,7 @@
 //! after the scan) are skipped and reported in [`Summary::skipped`]. Errors while writing the
 //! archive abort the whole operation.
 
+mod extract;
 mod format;
 mod paths;
 mod progress;
@@ -27,6 +29,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+pub use extract::{Extracted, Kind as ExtractKind, extract};
 pub use paths::common_base;
 pub use progress::{Phase, Progress};
 

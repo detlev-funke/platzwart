@@ -1080,6 +1080,7 @@ impl Platzwart {
                 }
             }
             Command::Archive => self.open_archive_dialog(&targets, window, cx),
+            Command::Extract { into_folder } => self.extract_archives(&targets, into_folder, cx),
             Command::New(kind) => {
                 let folder = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
                 self.new_entry_in(kind, folder, window, cx);
@@ -1823,7 +1824,84 @@ impl Platzwart {
                 this.update(cx, |this, cx| this.finish_archive(&output, result, cx)).ok();
             }
         });
-        self.archive_jobs.push(ArchiveJob { output, progress, _task: task });
+        self.archive_jobs.push(ArchiveJob { output, extracting: None, progress, _task: task });
+        cx.notify();
+    }
+
+    /// Unpacks the archives among `targets` next to them, or each into a new
+    /// folder named after it (with a free name).
+    fn extract_archives(&mut self, targets: &[NodeId], into_folder: bool, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let archives: Vec<PathBuf> = targets
+            .iter()
+            .map(|&n| tree.borrow().path(n))
+            .filter(|p| platzwart_archive::ExtractKind::of(p).is_some())
+            .collect();
+        for archive in archives {
+            let Some(dir) = archive.parent().map(PathBuf::from) else { continue };
+            let dest = if into_folder { dir.join(free_name(&dir, &platzwart_archive::ExtractKind::stem(&archive))) } else { dir };
+            let progress = Arc::new(ArchiveProgress::new());
+            let work = cx.background_executor().spawn({
+                let (progress, archive, dest) = (progress.clone(), archive.clone(), dest.clone());
+                async move { platzwart_archive::extract(&archive, &dest, &progress) }
+            });
+            let task = cx.spawn({
+                let (archive, dest) = (archive.clone(), dest.clone());
+                async move |this, cx| {
+                    let result = work.await;
+                    this.update(cx, |this, cx| this.finish_extract(&archive, &dest, into_folder, result, cx)).ok();
+                }
+            });
+            self.archive_jobs.push(ArchiveJob { output: dest, extracting: Some(archive), progress, _task: task });
+        }
+        cx.notify();
+    }
+
+    fn finish_extract(
+        &mut self,
+        archive: &std::path::Path,
+        dest: &std::path::Path,
+        into_folder: bool,
+        result: Result<platzwart_archive::Extracted, platzwart_archive::ArchiveError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_jobs.retain(|job| job.extracting.as_deref() != Some(archive));
+        let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.message = Some(match result {
+            Ok(done) => {
+                let mut text = trn!(
+                    done.files,
+                    "{name} extracted: {n} file, {size}",
+                    "{name} extracted: {n} files, {size}",
+                    name = name,
+                    size = format::bytes(done.bytes)
+                );
+                if !done.skipped.is_empty() {
+                    text.push_str(" · ");
+                    text.push_str(&trn!(
+                        done.skipped.len(),
+                        "{n} skipped (exists already, link or unsafe path)",
+                        "{n} skipped (exist already, links or unsafe paths)"
+                    ));
+                }
+                if !done.created.is_empty() {
+                    self.history.push(tr!("Extract {name}", name = name), undo::Entry::Created(done.created.clone()));
+                }
+                // The new folder is what one wants to see next.
+                if into_folder {
+                    self.pending_select = Some(dest.to_path_buf());
+                }
+                text
+            }
+            Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
+            Err(err) => format!("{name}: {err}"),
+        }
+        .into());
+        let parent = if into_folder { dest.parent() } else { Some(dest) };
+        let folder = self.tree.as_ref().and_then(|t| parent.and_then(|p| t.borrow().find_path(p)));
+        if let Some(folder) = folder {
+            self.rescan(&[folder], cx);
+        }
         cx.notify();
     }
 

@@ -224,9 +224,12 @@ impl Render for ArchiveForm {
     }
 }
 
-/// A running archive job, shown in the status bar.
+/// A running archive job (packing or unpacking), shown in the status bar.
 pub struct ArchiveJob {
+    /// The archive being written, or the folder being extracted into.
     pub output: PathBuf,
+    /// Unpacking `output`'s archive (else packing into `output`).
+    pub extracting: Option<PathBuf>,
     pub progress: Arc<Progress>,
     pub _task: Task<()>,
 }
@@ -241,6 +244,13 @@ impl ArchiveJob {
     pub fn status(&self) -> String {
         let p = &self.progress;
         let (bytes_done, total_bytes) = (p.bytes_done(), p.total_bytes().max(1));
+        if let Some(archive) = &self.extracting {
+            return tr!(
+                "Extracting {name}: {percent}%",
+                name = archive.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                percent = (bytes_done * 100 / total_bytes).min(99)
+            );
+        }
         trn!(
             p.total_files(),
             "Compressing {name}: {percent}% ({done} / {n} file)",
