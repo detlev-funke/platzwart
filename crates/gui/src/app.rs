@@ -2034,6 +2034,17 @@ impl Render for Platzwart {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
                 let ctrl = k.modifiers.control || k.modifiers.platform;
+                // F5 reads the folder shown again (on "Dieser PC": everything).
+                if k.key == "f5" && !ctrl {
+                    let current = this.current;
+                    if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {
+                        this.start_scan(window, cx);
+                    } else {
+                        this.rescan(&[current], cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if k.modifiers.alt && !ctrl && matches!(k.key.as_str(), "left" | "right" | "up") {
                     match k.key.as_str() {
                         "left" => this.go_history(false, window, cx),
