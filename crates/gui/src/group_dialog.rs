@@ -117,7 +117,7 @@ impl Render for GroupEditor {
                         "Chips narrow a search to file types and folders: type *.pdf for an ending, Projects/ for everything inside folders of that name, @code for a group of types – a space or Enter turns the word into a chip."
                     ))
                     .child(tr!(
-                        "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Groups” menu. Type @Name in the search field – or pick it in that menu – to use it."
+                        "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Search groups” menu. Type @Name in the search field – or pick it in that menu – to use it."
                     )),
             )
             .child(

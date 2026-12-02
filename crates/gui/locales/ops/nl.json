@@ -91,7 +91,7 @@
   "e.g. *.h *.cpp src/ @code": "bijv. *.h *.cpp src/ @code",
   "Not a chip, left out: {words}": "Geen chip, weggelaten: {words}",
   "Chips narrow a search to file types and folders: type *.pdf for an ending, Projects/ for everything inside folders of that name, @code for a group of types – a space or Enter turns the word into a chip.": "Chips beperken een zoekopdracht tot bestandstypen en mappen: typ *.pdf voor een extensie, Projecten/ voor alles in mappen met die naam, @code voor een groep typen – een spatie of Enter maakt van het woord een chip.",
-  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Groups” menu. Type @Name in the search field – or pick it in that menu – to use it.": "Een eigen groep bundelt chips onder één naam. Maak hem hier aan, of zet chips aan in het zoekveld en kies ‘Opslaan als groep …’ in het menu ‘Groepen’. Typ @Naam in het zoekveld – of kies hem in dat menu – om hem te gebruiken.",
+  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Search groups” menu. Type @Name in the search field – or pick it in that menu – to use it.": "Een eigen groep bundelt chips onder één naam. Maak hem hier aan, of zet chips aan in het zoekveld en kies ‘Opslaan als groep …’ in het menu ‘Zoekgroepen’. Typ @Naam in het zoekveld – of kies hem in dat menu – om hem te gebruiken.",
   "Chips, separated by spaces": "Chips, gescheiden door spaties",
   "No groups of your own yet.": "Nog geen eigen groepen.",
   "New group": "Nieuwe groep",

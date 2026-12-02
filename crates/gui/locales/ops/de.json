@@ -91,7 +91,7 @@
   "e.g. *.h *.cpp src/ @code": "z. B. *.h *.cpp src/ @code",
   "Not a chip, left out: {words}": "Kein Chip, bleibt weg: {words}",
   "Chips narrow a search to file types and folders: type *.pdf for an ending, Projects/ for everything inside folders of that name, @code for a group of types – a space or Enter turns the word into a chip.": "Chips grenzen eine Suche auf Dateitypen und Ordner ein: *.pdf für eine Endung, Projekte/ für alles in Ordnern dieses Namens, @code für eine Gruppe von Typen – ein Leerzeichen oder Enter macht das Wort zum Chip.",
-  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Groups” menu. Type @Name in the search field – or pick it in that menu – to use it.": "Eine eigene Gruppe fasst Chips unter einem Namen zusammen. Leg sie hier an – oder schalte Chips im Suchfeld ein und wähle „Als Gruppe speichern …“ im Menü „Gruppen“. Zum Benutzen @Name ins Suchfeld tippen oder sie in diesem Menü wählen.",
+  "A group of your own bundles chips under one name. Add it here, or switch on chips in the search field and choose “Save as group …” in the “Search groups” menu. Type @Name in the search field – or pick it in that menu – to use it.": "Eine eigene Gruppe fasst Chips unter einem Namen zusammen. Leg sie hier an – oder schalte Chips im Suchfeld ein und wähle „Als Gruppe speichern …“ im Menü „Suchgruppen“. Zum Benutzen @Name ins Suchfeld tippen oder sie in diesem Menü wählen.",
   "Chips, separated by spaces": "Chips, durch Leerzeichen getrennt",
   "No groups of your own yet.": "Noch keine eigenen Gruppen.",
   "New group": "Neue Gruppe",

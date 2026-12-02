@@ -2612,7 +2612,7 @@ impl Platzwart {
             .xsmall()
             .ghost()
             .icon(Icon::new(IconName::FileType))
-            .label(tr!("Groups"))
+            .label(tr!("Search groups"))
             .tooltip(tr!("File types and your own search groups – or type *.pdf, folder/ or @group"))
             .dropdown_menu(move |menu, _, cx| {
                 let menu = platzwart_core::search::TYPE_GROUPS.iter().fold(menu.label(tr!("File types")), |menu, (key, _)| {
