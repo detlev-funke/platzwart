@@ -196,7 +196,7 @@ impl Platzwart {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
         let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
-        let terms = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        let terms = cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(tr!("Search terms – one per line, one match is enough")));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
         let initial_exclusions = {
             let e = exclusion_editor.read(cx).exclusions().clone();
@@ -2066,7 +2066,6 @@ impl Platzwart {
     fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let flags = self.flags;
-        let label = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
         let option = |id: &'static str, icon: IconName, text: &'static str, on: bool| {
             Button::new(id).xsmall().ghost().icon(Icon::new(icon)).label(text).selected(on)
         };
@@ -2099,7 +2098,6 @@ impl Platzwart {
                             .flex_1()
                             .min_w(px(260.))
                             .gap_1()
-                            .child(label(tr!("Search terms – one per line, one match is enough")))
                             .child(options)
                             .child(div().flex_1().min_h(zoom::scaled(96., cx)).child(Textarea::new(&self.terms).h_full())),
                     )
