@@ -25,7 +25,7 @@ impl PartFile {
         let Some(file_name) = output.file_name() else {
             return Err(ArchiveError::Io(
                 output.to_owned(),
-                io::Error::new(io::ErrorKind::InvalidInput, "Kein Dateiname angegeben"),
+                io::Error::new(io::ErrorKind::InvalidInput, "No file name given"),
             ));
         };
         let dir = output
@@ -86,7 +86,7 @@ impl Source {
         let file = File::open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
-            return Err(io::Error::other("Keine reguläre Datei mehr"));
+            return Err(io::Error::other("No longer a regular file"));
         }
         let mut reader = BufReader::with_capacity(CHUNK, file);
         loop {
@@ -189,7 +189,7 @@ impl<'a, R: Read> Tracked<'a, R> {
 impl<R: Read> Read for Tracked<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.progress.is_cancelled() {
-            return Err(io::Error::other("Archivierung abgebrochen"));
+            return Err(io::Error::other("Archiving cancelled"));
         }
         if !self.started {
             self.started = true;

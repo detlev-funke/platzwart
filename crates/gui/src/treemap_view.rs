@@ -28,7 +28,7 @@ pub enum TreemapEvent {
 }
 
 impl EventEmitter<TreemapEvent> for TreemapView {}
-dock_panel!(TreemapView, "treemap", "Treemap");
+dock_panel!(TreemapView, "treemap", tr!("Treemap"));
 
 impl Focusable for TreemapView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -151,7 +151,7 @@ impl TreemapView {
         let theme = cx.theme();
         let root = tree.node(self.root);
         let title = if self.root == tree.root() {
-            tree.display_name(self.root).to_string()
+            crate::model::display_name(tree, self.root).to_string()
         } else {
             tree.path(self.root).display().to_string()
         };
@@ -193,14 +193,14 @@ impl TreemapView {
                 let n = tree.node(node);
                 let total = tree.node(self.root).size;
                 let share = if total > 0 { n.size as f64 / total as f64 } else { 0.0 };
-                format!(
-                    "{} · {} · {} der Ansicht",
-                    tree.path(node).display(),
-                    format::bytes(n.size),
-                    format::percent(share)
+                tr!(
+                    "{path} · {size} · {share} of the view",
+                    path = tree.path(node).display(),
+                    size = format::bytes(n.size),
+                    share = format::percent(share),
                 )
             }
-            None => "Doppelklick: hineinzoomen · Rechtsklick: herauszoomen".to_string(),
+            None => tr!("Double-click: zoom in · Right-click: zoom out").to_string(),
         };
         div()
             .px_2()
@@ -371,7 +371,7 @@ impl Render for TreemapView {
                 .items_center()
                 .justify_center()
                 .text_color(theme.muted_foreground)
-                .child("Hier erscheint die Treemap des gewählten Ordners.")
+                .child(tr!("The treemap of the selected folder appears here."))
                 .into_any_element();
         };
 

@@ -10,7 +10,7 @@ pub const HAS_OPEN_WITH: bool = cfg!(windows);
 pub const HAS_PROPERTIES: bool = cfg!(windows);
 
 pub fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") { "Im Finder zeigen" } else { "Im Explorer anzeigen" }
+    if cfg!(target_os = "macos") { tr!("Show in Finder") } else { tr!("Show in Explorer") }
 }
 
 /// Open with the program the desktop associates with the file.
@@ -32,11 +32,11 @@ pub fn trash(path: &Path) -> Result<(), String> {
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     let new_name = new_name.trim();
     if new_name.is_empty() || new_name.contains(['/', '\\']) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ungültiger Name"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, tr!("Invalid name")));
     }
     let target = path.with_file_name(new_name);
     if target.exists() && !same_file_name_ignoring_case(path, &target) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Name existiert bereits"));
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, tr!("Name already exists")));
     }
     std::fs::rename(path, &target)?;
     Ok(target)

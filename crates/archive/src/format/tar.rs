@@ -128,8 +128,8 @@ fn write_tar<W: Write>(writer: W, items: &[Item], ctx: &mut Ctx<'_>) -> Result<W
                     write_zeros(out, size - read).map_err(|e| ctx.output_error(e))?;
                     ctx.note(
                         item,
-                        "Datei wurde während des Archivierens kürzer; der Rest ist mit Nullen \
-                         aufgefüllt"
+                        "The file got shorter while it was archived; the rest is filled \
+                         with zeros"
                             .to_owned(),
                     );
                 }

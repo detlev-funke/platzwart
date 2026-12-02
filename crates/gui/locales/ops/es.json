@@ -1,0 +1,23 @@
+{
+  "Find": "Buscar",
+  "Replace with": "Reemplazar por",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Patrón, p. ej. [Artista] - [Título].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Nuevo nombre, p. ej. [Título] ([Artista]).mp3",
+  "Regular expression": "Expresión regular",
+  "Replacement, $1 for the first group": "Reemplazo, $1 para el primer grupo",
+  "exists already": "ya existe",
+  "not a valid name": "nombre no válido",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Selecciona archivos o carpetas y elige «Cambiar nombre de varios…» en el menú contextual.",
+  "Replaces the text everywhere in the names.": "Reemplaza el texto en todas partes de los nombres.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Nombre] coincide con cualquier texto, * también, ? con un carácter; usa los nombres de nuevo en el nombre nuevo. [#] numera los elementos, [###] con ceros a la izquierda.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Expresión regular; en el reemplazo, $1, $2… o ${name} insertan grupos.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "Se cambiará el nombre de {renamed} de {total} · {problems} no es posible",
+  "{renamed} of {total} will be renamed": "Se cambiará el nombre de {renamed} de {total}",
+  "Replace text": "Reemplazar texto",
+  "Template": "Plantilla",
+  "Match case": "Coincidir mayúsculas y minúsculas",
+  "Include the path below {root}": "Incluir la ruta bajo {root}",
+  "Rename": "Cambiar nombre",
+  "“{name}” is no longer in the Recycle Bin": "«{name}» ya no está en la Papelera de reciclaje",
+  "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera"
+}

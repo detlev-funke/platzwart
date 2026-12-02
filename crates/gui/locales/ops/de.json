@@ -1,0 +1,23 @@
+{
+  "Find": "Suchen",
+  "Replace with": "Ersetzen durch",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Muster, z. B. [Interpret] - [Titel].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Neuer Name, z. B. [Titel] ([Interpret]).mp3",
+  "Regular expression": "Regulärer Ausdruck",
+  "Replacement, $1 for the first group": "Ersetzung, $1 für die erste Gruppe",
+  "exists already": "gibt es schon",
+  "not a valid name": "kein gültiger Name",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Dateien oder Ordner auswählen und im Kontextmenü „Mehrere umbenennen …“ wählen.",
+  "Replaces the text everywhere in the names.": "Ersetzt den Text überall in den Namen.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Name] passt auf beliebigen Text, * ebenso, ? auf ein Zeichen; im neuen Namen die Namen wieder verwenden. [#] nummeriert die Einträge, [###] mit führenden Nullen.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Regulärer Ausdruck; in der Ersetzung fügen $1, $2 … oder ${name} Gruppen ein.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "{renamed} von {total} werden umbenannt · {problems} nicht möglich",
+  "{renamed} of {total} will be renamed": "{renamed} von {total} werden umbenannt",
+  "Replace text": "Text ersetzen",
+  "Template": "Schablone",
+  "Match case": "Groß-/Kleinschreibung beachten",
+  "Include the path below {root}": "Pfad unterhalb von {root} einbeziehen",
+  "Rename": "Umbenennen",
+  "“{name}” is no longer in the Recycle Bin": "„{name}“ ist nicht mehr im Papierkorb",
+  "Restoring from the Trash is not supported on this system": "Wiederherstellen aus dem Papierkorb geht auf diesem System nicht"
+}

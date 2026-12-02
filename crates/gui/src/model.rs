@@ -31,7 +31,7 @@ pub enum Command {
     Cut,
     /// Paste into the given folder.
     Paste,
-    /// Pin the folder to Schnellzugriff.
+    /// Pin the folder to Quick access.
     Pin,
     /// Scan the folder again.
     Rescan,
@@ -45,7 +45,7 @@ pub enum Command {
 pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
 
 /// Files or folders dragged inside the app. Dropped on a folder they are
-/// copied or moved there; dropped on Schnellzugriff, folders are pinned.
+/// copied or moved there; dropped on Quick access, folders are pinned.
 #[derive(Clone)]
 pub struct DragEntries {
     pub nodes: Vec<NodeId>,
@@ -65,7 +65,7 @@ impl DragEntries {
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            paths => format!("{} Elemente", paths.len()),
+            paths => trn!(paths.len(), "{n} item", "{n} items"),
         }
     }
 }
@@ -99,6 +99,18 @@ pub enum DropTarget {
 /// Copies or moves dropped paths; set by the app on the drop targets.
 pub type DropHandler = Rc<dyn Fn(DropTarget, Vec<PathBuf>, &mut Window, &mut App)>;
 
+/// The name to show for an entry: the tree's display name, with the
+/// virtual root ("This PC") in the UI language.
+pub fn display_name(tree: &FsTree, id: NodeId) -> &str {
+    if id != tree.root() {
+        tree.display_name(id)
+    } else if cfg!(windows) {
+        tr!("This PC")
+    } else {
+        tr!("Computer")
+    }
+}
+
 /// Explorer-style type description.
 pub fn type_name(tree: &FsTree, id: NodeId) -> String {
     let node = tree.node(id);
@@ -106,28 +118,28 @@ pub fn type_name(tree: &FsTree, id: NodeId) -> String {
         return String::new();
     }
     if node.parent == tree.root() {
-        return "Laufwerk".into();
+        return tr!("Drive").into();
     }
     match node.kind {
-        NodeKind::Dir => "Dateiordner".into(),
-        NodeKind::Link => "Verknüpfung".into(),
+        NodeKind::Dir => tr!("File folder").into(),
+        NodeKind::Link => tr!("Shortcut").into(),
         NodeKind::File => {
-            let Some(ext) = extension(tree.name(id)) else { return "Datei".into() };
+            let Some(ext) = extension(tree.name(id)) else { return tr!("File").into() };
             let known = match ext.as_str() {
-                "txt" | "log" => "Textdokument",
-                "pdf" => "PDF-Dokument",
-                "exe" => "Anwendung",
-                "dll" => "Anwendungserweiterung",
-                "zip" => "ZIP-komprimierter Ordner",
-                "lnk" => "Verknüpfung",
-                "doc" | "docx" => "Word-Dokument",
-                "xls" | "xlsx" => "Excel-Arbeitsblatt",
-                "ppt" | "pptx" => "PowerPoint-Präsentation",
-                "md" => "Markdown-Dokument",
-                "html" | "htm" => "HTML-Dokument",
-                _ => "",
+                "txt" | "log" => tr!("Text Document"),
+                "pdf" => tr!("PDF Document"),
+                "exe" => tr!("Application"),
+                "dll" => tr!("Application extension"),
+                "zip" => tr!("Compressed (zipped) Folder"),
+                "lnk" => tr!("Shortcut"),
+                "doc" | "docx" => tr!("Word Document"),
+                "xls" | "xlsx" => tr!("Excel Worksheet"),
+                "ppt" | "pptx" => tr!("PowerPoint Presentation"),
+                "md" => tr!("Markdown Document"),
+                "html" | "htm" => tr!("HTML Document"),
+                _ => return tr!("{ext} File", ext = ext.to_uppercase()),
             };
-            if known.is_empty() { format!("{}-Datei", ext.to_uppercase()) } else { known.into() }
+            known.into()
         }
     }
 }
@@ -171,17 +183,18 @@ pub fn icon_for(tree: &FsTree, id: NodeId, expanded: bool) -> IconName {
     }
 }
 
-/// `TT.MM.JJJJ HH:MM` in local time, empty if unknown.
+/// Date and time in local time, written the UI language's way (see
+/// `i18n::date_format`); empty if unknown.
 pub fn format_date(unix_seconds: i64) -> String {
     if unix_seconds <= 0 {
         return String::new();
     }
     chrono::DateTime::from_timestamp(unix_seconds, 0)
-        .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
+        .map(|t| t.with_timezone(&chrono::Local).format(crate::i18n::date_format()).to_string())
         .unwrap_or_default()
 }
 
-/// Explorer's date groups ("Heute", "Gestern", …), newest first.
+/// Explorer's date groups ("Today", "Yesterday", …), newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DateGroup {
     Future,
@@ -199,16 +212,16 @@ pub enum DateGroup {
 impl DateGroup {
     pub fn label(self) -> &'static str {
         match self {
-            DateGroup::Future => "Zukünftig",
-            DateGroup::Today => "Heute",
-            DateGroup::Yesterday => "Gestern",
-            DateGroup::EarlierThisWeek => "Anfang dieser Woche",
-            DateGroup::LastWeek => "Letzte Woche",
-            DateGroup::EarlierThisMonth => "Anfang dieses Monats",
-            DateGroup::LastMonth => "Letzter Monat",
-            DateGroup::EarlierThisYear => "Anfang dieses Jahres",
-            DateGroup::LongAgo => "Vor langer Zeit",
-            DateGroup::Unknown => "Unbekannt",
+            DateGroup::Future => tr!("In the future"),
+            DateGroup::Today => tr!("Today"),
+            DateGroup::Yesterday => tr!("Yesterday"),
+            DateGroup::EarlierThisWeek => tr!("Earlier this week"),
+            DateGroup::LastWeek => tr!("Last week"),
+            DateGroup::EarlierThisMonth => tr!("Earlier this month"),
+            DateGroup::LastMonth => tr!("Last month"),
+            DateGroup::EarlierThisYear => tr!("Earlier this year"),
+            DateGroup::LongAgo => tr!("A long time ago"),
+            DateGroup::Unknown => tr!("Unknown"),
         }
     }
 
@@ -248,8 +261,8 @@ impl DateGroup {
     }
 }
 
-/// When an entry last changed for "Aktualität": a file's own date, a
-/// folder's newest change anywhere below it.
+/// When an entry last changed, for grouping by recency: a file's own date,
+/// a folder's newest change anywhere below it.
 pub fn recency(tree: &FsTree, id: NodeId) -> i64 {
     let node = tree.node(id);
     if node.is_dir() { node.newest } else { node.modified }
@@ -277,7 +290,7 @@ mod tests {
         assert_eq!(DateGroup::of(at(2025, 12, 31), today), DateGroup::LongAgo);
         assert_eq!(DateGroup::of(at(2027, 1, 1), today), DateGroup::Future);
         assert_eq!(DateGroup::of(0, today), DateGroup::Unknown);
-        // On a Monday, yesterday (Sunday) is still "Gestern", not last week.
+        // On a Monday, yesterday (Sunday) is still "Yesterday", not last week.
         let monday = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         assert_eq!(DateGroup::of(at(2026, 12, 13), monday), DateGroup::Yesterday);
     }
@@ -290,7 +303,7 @@ mod tests {
     }
 }
 
-/// What "Neu" can create.
+/// What "New" can create.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NewKind {
     Folder,
@@ -303,30 +316,32 @@ pub enum NewKind {
 impl NewKind {
     pub const ALL: [NewKind; 5] = [NewKind::Folder, NewKind::Text, NewKind::Markdown, NewKind::Json, NewKind::Empty];
 
+    /// The entry in the "New" menu; the spaces line up the shortcuts.
     pub fn menu_label(self) -> &'static str {
         match self {
-            NewKind::Folder => "Ordner                    Strg+Umschalt+N",
-            NewKind::Text => "Textdokument            Strg+Alt+N",
-            NewKind::Markdown => "Markdown-Dokument",
-            NewKind::Json => "JSON-Datei",
-            NewKind::Empty => "Leere Datei",
+            NewKind::Folder => tr!("Folder                    Ctrl+Shift+N"),
+            NewKind::Text => tr!("Text Document           Ctrl+Alt+N"),
+            NewKind::Markdown => tr!("Markdown Document"),
+            NewKind::Json => tr!("JSON File"),
+            NewKind::Empty => tr!("Empty File"),
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            NewKind::Folder => "Neuer Ordner",
-            _ => "Neue Datei",
+            NewKind::Folder => tr!("New folder"),
+            _ => tr!("New file"),
         }
     }
 
+    /// The name suggested for the new entry (Explorer's, in the UI language).
     pub fn default_name(self) -> &'static str {
         match self {
-            NewKind::Folder => "Neuer Ordner",
-            NewKind::Text => "Neues Textdokument.txt",
-            NewKind::Markdown => "Neues Dokument.md",
-            NewKind::Json => "Neue Datei.json",
-            NewKind::Empty => "Neue Datei",
+            NewKind::Folder => tr!("New folder"),
+            NewKind::Text => tr!("New Text Document.txt"),
+            NewKind::Markdown => tr!("New document.md"),
+            NewKind::Json => tr!("New file.json"),
+            NewKind::Empty => tr!("New file"),
         }
     }
 
@@ -338,7 +353,7 @@ impl NewKind {
     }
 }
 
-/// "Neu ▸" for a context menu: creates in `folder`.
+/// "New ▸" for a context menu: creates in `folder`.
 pub fn new_submenu(handler: CommandHandler, folder: NodeId, window: &mut Window, cx: &mut App) -> PopupMenuItem {
     let menu = PopupMenu::build(window, cx, move |menu, _, _| {
         NewKind::ALL.iter().fold(menu, |menu, &kind| {
@@ -348,5 +363,5 @@ pub fn new_submenu(handler: CommandHandler, folder: NodeId, window: &mut Window,
             }))
         })
     });
-    PopupMenuItem::submenu("Neu", menu)
+    PopupMenuItem::submenu(tr!("New"), menu)
 }

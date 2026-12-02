@@ -1,9 +1,9 @@
-//! Explorer-style folder tree: Schnellzugriff on top, then "Dieser PC" with
-//! the drives and their folders, each with its size so far.
+//! Explorer-style folder tree: Quick access on top, then "This PC" with the
+//! drives and their folders, each with its size so far.
 //!
 //! Mouse: click selects, ▸ or double-click expands, right-click opens the
 //! context menu, folders can be dragged onto other folders (copy/move) or
-//! onto Schnellzugriff (pin). Keyboard: ↑ ↓ Pos1 Ende Bild↑ Bild↓ move, →
+//! onto Quick access (pin). Keyboard: ↑ ↓ Home End PgUp PgDn move, →
 //! expands or enters, ← collapses or goes to the parent.
 
 use std::collections::HashSet;
@@ -34,12 +34,12 @@ pub enum FolderEvent {
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
-dock_panel!(FolderTree, "folders", "Ordner");
+dock_panel!(FolderTree, "folders", tr!("Folders"));
 
 /// Visited folders shown per section.
 const VISITS_SHOWN: usize = 4;
 
-/// The parts above "Dieser PC".
+/// The parts above "This PC".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
     Favorites,
@@ -133,7 +133,7 @@ impl FolderTree {
         self.refresh(cx);
     }
 
-    // --- Schnellzugriff -------------------------------------------------------
+    // --- Quick access ----------------------------------------------------------
 
     pub fn pin(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if self.favorites.iter().any(|f| f.path == path) {
@@ -163,7 +163,7 @@ impl FolderTree {
 
     // --- visited folders ------------------------------------------------------
 
-    /// The app opened `node`: count it for "Häufig" and "Zuletzt besucht".
+    /// The app opened `node`: count it for "Frequent folders" and "Recent folders".
     pub fn record_visit(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
         let path = {
@@ -386,7 +386,7 @@ impl FolderTree {
             .text_xs()
             .text_color(muted)
             .child(Icon::new(IconName::Star).xsmall())
-            .child("Schnellzugriff — Ordner hierher ziehen zum Anheften")
+            .child(tr!("Quick access — drag folders here to pin them"))
             .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
             .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
@@ -399,11 +399,11 @@ impl FolderTree {
             .into_any_element()
     }
 
-    /// "Häufig besucht" or "Zuletzt besucht".
+    /// "Frequent folders" or "Recent folders".
     fn render_heading(&self, ix: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
         let (icon, label) = match section {
-            Section::Frequent => (IconName::TrendingUp, "Häufig besucht"),
-            _ => (IconName::Clock, "Zuletzt besucht"),
+            Section::Frequent => (IconName::TrendingUp, tr!("Frequent folders")),
+            _ => (IconName::Clock, tr!("Recent folders")),
         };
         let muted = cx.theme().muted_foreground;
         self.row_base(ix, false, cx)
@@ -575,7 +575,7 @@ impl FolderTree {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(fg)
-                    .child(tree.display_name(node_id).to_string()),
+                    .child(model::display_name(tree, node_id).to_string()),
             )
             .child(
                 div()
@@ -595,7 +595,7 @@ impl FolderTree {
         }
     }
 
-    /// The folder "Neu" creates in for the row right-clicked, and the handler.
+    /// The folder "New" creates in for the row right-clicked, and the handler.
     fn menu_folder(&self) -> Option<(NodeId, CommandHandler)> {
         let handler = self.on_command.clone()?;
         let node = match self.menu_target? {
@@ -615,12 +615,12 @@ impl FolderTree {
                 if let Some(Some(node)) = self.resolved.get(ix) {
                     menu = folder_menu(menu, *node, handler, false, new_item).separator();
                 }
-                menu.item(PopupMenuItem::new("Vom Schnellzugriff lösen").on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(tr!("Unpin from Quick access")).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
                 }))
             }
             Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item).separator().item(
-                PopupMenuItem::new("Aus der Liste entfernen").on_click(move |_, _, cx| {
+                PopupMenuItem::new(tr!("Remove from list")).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.forget_visit(node, cx)).ok();
                 }),
             ),
@@ -687,7 +687,7 @@ impl Render for FolderTree {
 }
 
 /// The context menu for a folder (also used by the file list).
-/// `new_item` ("Neu ▸") goes before the properties.
+/// `new_item` ("New ▸") goes before the properties.
 pub fn folder_menu(
     menu: PopupMenu,
     node: NodeId,
@@ -700,28 +700,28 @@ pub fn folder_menu(
         PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
     };
     let mut menu = menu
-        .item(item("Öffnen", Command::Open))
+        .item(item(tr!("Open"), Command::Open))
         .item(item(shell::reveal_label(), Command::Reveal));
     if can_pin {
-        menu = menu.item(item("An Schnellzugriff anheften", Command::Pin));
+        menu = menu.item(item(tr!("Pin to Quick access"), Command::Pin));
     }
     menu = menu
         .separator()
-        .item(item("Ausschneiden", Command::Cut))
-        .item(item("Kopieren", Command::Copy))
-        .item(item("Einfügen", Command::Paste))
+        .item(item(tr!("Cut"), Command::Cut))
+        .item(item(tr!("Copy"), Command::Copy))
+        .item(item(tr!("Paste"), Command::Paste))
         .separator()
-        .item(item("Pfad kopieren", Command::CopyPath))
-        .item(item("Als Archiv packen …", Command::Archive))
-        .item(item("Neu einlesen", Command::Rescan))
+        .item(item(tr!("Copy as path"), Command::CopyPath))
+        .item(item(tr!("Compress to archive…"), Command::Archive))
+        .item(item(tr!("Rescan"), Command::Rescan))
         .separator()
-        .item(item("Umbenennen", Command::Rename))
-        .item(item("Löschen", Command::Trash));
+        .item(item(tr!("Rename"), Command::Rename))
+        .item(item(tr!("Delete"), Command::Trash));
     if let Some(new_item) = new_item {
         menu = menu.separator().item(new_item);
     }
     if shell::HAS_PROPERTIES {
-        menu = menu.separator().item(item("Eigenschaften", Command::Properties));
+        menu = menu.separator().item(item(tr!("Properties"), Command::Properties));
     }
     menu
 }

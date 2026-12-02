@@ -56,7 +56,7 @@ struct Output<'a> {
 impl Write for Output<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.progress.is_cancelled() {
-            return Err(io::Error::other("Archivierung abgebrochen"));
+            return Err(io::Error::other("Archiving cancelled"));
         }
         self.inner.write(buf)
     }
@@ -126,7 +126,7 @@ pub(crate) fn write(
                             let reader = Cursor::new(data).chain(src.reader);
                             push_large(&mut writer, item, reader, src.len, level, ctx, &failure)?;
                         }
-                        Err(err) => ctx.skip_file(item, 0, format!("Lesefehler: {err}")),
+                        Err(err) => ctx.skip_file(item, 0, format!("Read error: {err}")),
                     }
                 } else {
                     let len = src.len;

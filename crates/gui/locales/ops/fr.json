@@ -1,0 +1,23 @@
+{
+  "Find": "Rechercher",
+  "Replace with": "Remplacer par",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Modèle, p. ex. [Artiste] - [Titre].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Nouveau nom, p. ex. [Titre] ([Artiste]).mp3",
+  "Regular expression": "Expression régulière",
+  "Replacement, $1 for the first group": "Remplacement, $1 pour le premier groupe",
+  "exists already": "existe déjà",
+  "not a valid name": "nom non valide",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Sélectionnez des fichiers ou des dossiers et choisissez « Renommer plusieurs… » dans le menu contextuel.",
+  "Replaces the text everywhere in the names.": "Remplace le texte partout dans les noms.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Nom] correspond à n’importe quel texte, * aussi, ? à un caractère ; réutilisez les noms dans le nouveau nom. [#] numérote les éléments, [###] avec des zéros initiaux.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Expression régulière ; dans le remplacement, $1, $2… ou ${name} insèrent des groupes.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "{renamed} sur {total} seront renommés · {problems} impossible",
+  "{renamed} of {total} will be renamed": "{renamed} sur {total} seront renommés",
+  "Replace text": "Remplacer le texte",
+  "Template": "Modèle",
+  "Match case": "Respecter la casse",
+  "Include the path below {root}": "Inclure le chemin sous {root}",
+  "Rename": "Renommer",
+  "“{name}” is no longer in the Recycle Bin": "« {name} » n’est plus dans la Corbeille",
+  "Restoring from the Trash is not supported on this system": "La restauration depuis la Corbeille n’est pas prise en charge sur ce système"
+}

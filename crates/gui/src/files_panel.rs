@@ -1,8 +1,8 @@
-//! The "Dateien" panel: the file table, or for "Dieser PC" an overview of
-//! the drives with their used and free space.
+//! The "Files" panel: the file table, or for "This PC" an overview of the
+//! drives with their used and free space.
 //!
-//! Keys (Explorer): ↑ ↓ Pos1 Ende (with ⇧ to extend), Strg+A, Enter opens,
-//! Entf to the recycle bin, F2 renames, ⌫ goes up, Strg+C/X/V clipboard.
+//! Keys (Explorer): ↑ ↓ Home End (with ⇧ to extend), Ctrl+A, Enter opens,
+//! Del to the recycle bin, F2 renames, ⌫ goes up, Ctrl+C/X/V clipboard.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::table::{DataTable, TableState};
@@ -161,20 +161,27 @@ impl FilesPanel {
             };
             let bar_color = if used_share > 0.9 { theme.danger } else { theme.primary };
             let space = match (drive.total, drive.free) {
-                (Some(total), Some(free)) => format!("{} frei von {}", format::bytes(free), format::bytes(total)),
+                (Some(total), Some(free)) => {
+                    tr!("{free} free of {total}", free = format::bytes(free), total = format::bytes(total))
+                }
                 _ => String::new(),
             };
             let note = if let Some(target) = &drive.subst_of {
-                format!("Verweist auf {}", target.display())
+                tr!("Points to {path}", path = target.display())
             } else if let Some(same) = &drive.same_volume_as {
-                format!("Gleiches Laufwerk wie {}", same.display())
+                tr!("Same drive as {drive}", drive = same.display())
             } else if drive.kind == DriveKind::Network {
-                "Netzlaufwerk – nicht gescannt".to_string()
+                tr!("Network drive – not scanned").to_string()
             } else if let Some(node) = node.filter(|_| drive.scanned()) {
-                let n = tree.node(node);
-                format!("Gescannt: {} in {} Dateien", format::bytes(n.size), format::count(n.files))
+                let scanned = tree.node(node);
+                trn!(
+                    scanned.files,
+                    "Scanned: {size} in {n} file",
+                    "Scanned: {size} in {n} files",
+                    size = format::bytes(scanned.size)
+                )
             } else {
-                "Nicht gescannt".to_string()
+                tr!("Not scanned").to_string()
             };
             let icon = match drive.kind {
                 DriveKind::Network => IconName::Cloud,
@@ -228,7 +235,7 @@ impl FilesPanel {
                 div()
                     .text_sm()
                     .text_color(theme.primary)
-                    .child(format!("Geräte und Laufwerke ({})", self.drives.len())),
+                    .child(tr!("Devices and drives ({n})", n = self.drives.len())),
             )
             .child(h_flex().flex_wrap().gap_3().children(tiles))
             .into_any_element()
@@ -311,15 +318,15 @@ impl FilesPanel {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::Columns3))
-                    .tooltip("Spalten ein- und ausblenden")
+                    .tooltip(tr!("Show or hide columns"))
                     .dropdown_menu(move |menu, _, cx| {
                         let choices = table.read(cx).delegate().column_choices();
-                        choices.into_iter().fold(menu, |menu, (title, shown)| {
+                        choices.into_iter().fold(menu, |menu, (id, title, shown)| {
                             let table = table.clone();
-                            menu.item(PopupMenuItem::new(title).checked(shown).disabled(title == "Name").on_click(
+                            menu.item(PopupMenuItem::new(title).checked(shown).disabled(id == "Name").on_click(
                                 move |_, _, cx| {
                                     table.update(cx, |t, cx| {
-                                        t.delegate_mut().toggle_column(title);
+                                        t.delegate_mut().toggle_column(id);
                                         t.refresh(cx);
                                         cx.notify();
                                     });
@@ -345,9 +352,11 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         let list = self.table.read(cx).delegate();
         let name = match (list.mode(), &self.tree) {
-            (crate::file_list::ListMode::Folder(id), Some(tree)) => tree.borrow().display_name(*id).to_string(),
-            (crate::file_list::ListMode::Flat(_), _) => "Suchtreffer".to_string(),
-            _ => "Dateien".to_string(),
+            (crate::file_list::ListMode::Folder(id), Some(tree)) => {
+                crate::model::display_name(&tree.borrow(), *id).to_string()
+            }
+            (crate::file_list::ListMode::Flat(_), _) => tr!("Search results").to_string(),
+            _ => tr!("Files").to_string(),
         };
         Some(if self.pinned { format!("📌 {name}") } else { name }.into())
     }
@@ -366,9 +375,9 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
             .icon(Icon::new(if self.pinned { IconName::PinOff } else { IconName::Pin }))
             .selected(self.pinned)
             .tooltip(if self.pinned {
-                "Angepinnt – Klicks im Baum öffnen ein neues Dateien-Panel"
+                tr!("Pinned – clicks in the tree open a new Files panel")
             } else {
-                "Anpinnen: dieses Panel behält seinen Ordner"
+                tr!("Pin: this panel keeps its folder")
             })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.pinned = !this.pinned;

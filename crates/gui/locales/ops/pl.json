@@ -1,0 +1,23 @@
+{
+  "Find": "Znajdź",
+  "Replace with": "Zamień na",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Wzorzec, np. [Wykonawca] - [Tytuł].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Nowa nazwa, np. [Tytuł] ([Wykonawca]).mp3",
+  "Regular expression": "Wyrażenie regularne",
+  "Replacement, $1 for the first group": "Zamiennik, $1 dla pierwszej grupy",
+  "exists already": "już istnieje",
+  "not a valid name": "nieprawidłowa nazwa",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Zaznacz pliki lub foldery i wybierz „Zmień nazwy wielu…” w menu kontekstowym.",
+  "Replaces the text everywhere in the names.": "Zastępuje tekst we wszystkich miejscach nazw.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Nazwa] pasuje do dowolnego tekstu, * również, ? do jednego znaku; użyj nazw ponownie w nowej nazwie. [#] numeruje elementy, [###] z zerami wiodącymi.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Wyrażenie regularne; w zamienniku $1, $2… lub ${name} wstawiają grupy.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "Zmiana nazwy: {renamed} z {total} · {problems} niemożliwe",
+  "{renamed} of {total} will be renamed": "Zmiana nazwy: {renamed} z {total}",
+  "Replace text": "Zamień tekst",
+  "Template": "Szablon",
+  "Match case": "Uwzględniaj wielkość liter",
+  "Include the path below {root}": "Uwzględnij ścieżkę poniżej {root}",
+  "Rename": "Zmień nazwę",
+  "“{name}” is no longer in the Recycle Bin": "„{name}” nie ma już w Koszu",
+  "Restoring from the Trash is not supported on this system": "Przywracanie z Kosza nie jest obsługiwane w tym systemie"
+}

@@ -171,7 +171,7 @@ impl Walker<'_> {
         if !root.valid_name {
             self.skip(
                 &root.path,
-                "Der Name ist kein gültiges Unicode und wird übersprungen",
+                "The name is not valid Unicode and is skipped",
             );
             return Ok(());
         }
@@ -201,7 +201,7 @@ impl Walker<'_> {
             self.push(root.path.clone(), root.name.clone(), Kind::File, &meta);
             Ok(())
         } else {
-            self.skip(&root.path, "Keine reguläre Datei und kein Ordner");
+            self.skip(&root.path, "Neither a regular file nor a folder");
             Ok(())
         }
     }
@@ -217,7 +217,7 @@ impl Walker<'_> {
                 Err(err) => {
                     self.skip(
                         &dir.path,
-                        format!("Ordner kann nicht gelesen werden: {err}"),
+                        format!("Cannot read the folder: {err}"),
                     );
                     continue;
                 }
@@ -229,7 +229,7 @@ impl Walker<'_> {
                     Err(err) => {
                         self.skip(
                             &dir.path,
-                            format!("Ordner kann nicht gelesen werden: {err}"),
+                            format!("Cannot read the folder: {err}"),
                         );
                         break;
                     }
@@ -245,7 +245,7 @@ impl Walker<'_> {
                 let Some(file_name) = file_name.to_str() else {
                     self.skip(
                         &path,
-                        "Der Name ist kein gültiges Unicode und wird übersprungen",
+                        "The name is not valid Unicode and is skipped",
                     );
                     continue;
                 };
@@ -269,12 +269,12 @@ impl Walker<'_> {
                     // (and junctions) are not followed: that avoids cycles and duplicates.
                     match fs::metadata(&path) {
                         Ok(meta) if meta.is_dir() => {
-                            self.skip(&path, "Verknüpfung auf einen Ordner wird nicht verfolgt");
+                            self.skip(&path, "A link to a folder is not followed");
                             continue;
                         }
                         Ok(meta) => meta,
                         Err(err) => {
-                            self.skip(&path, format!("Verknüpfungsziel nicht lesbar: {err}"));
+                            self.skip(&path, format!("Cannot read the link target: {err}"));
                             continue;
                         }
                     }
@@ -296,7 +296,7 @@ impl Walker<'_> {
                 } else if meta.is_file() {
                     self.push(path, name, Kind::File, &meta);
                 } else {
-                    self.skip(&path, "Keine reguläre Datei und kein Ordner");
+                    self.skip(&path, "Neither a regular file nor a folder");
                 }
             }
             // Reverse so that the stack pops the subfolders in name order. Their own entries

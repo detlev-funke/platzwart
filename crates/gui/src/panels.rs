@@ -8,8 +8,10 @@ use std::rc::Rc;
 use gpui_kit::component::dock::PanelId;
 use gpui_kit::{App, EntityId, Window};
 
+/// `dock_panel!(Type, "id", title)`: the id is stable; the title, usually a
+/// `tr!` call, is shown (and evaluated each time, so it follows the language).
 macro_rules! dock_panel {
-    ($ty:ty, $name:literal, $title:literal) => {
+    ($ty:ty, $name:literal, $title:expr) => {
         impl gpui_kit::EventEmitter<gpui_kit::component::dock::PanelEvent> for $ty {}
 
         impl gpui_kit::component::dock::BasePanel for $ty {
@@ -28,7 +30,7 @@ macro_rules! dock_panel {
                 _: &mut gpui_kit::Window,
                 _: &mut gpui_kit::Context<Self>,
             ) -> impl gpui_kit::IntoElement {
-                $title
+                gpui_kit::SharedString::from($title)
             }
 
             fn inner_padding(&self, _: &gpui_kit::App) -> bool {

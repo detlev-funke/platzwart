@@ -1,8 +1,8 @@
 //! Exclusions as colored chips in one large field, plus a file size range
 //! slider. Everything is remembered between runs.
 //!
-//! Typing `ordner/` makes a folder chip, `*.log` an extension chip,
-//! `name.txt` or `bericht*.pdf` a file chip (see `Exclusions::classify`).
+//! Typing `folder/` makes a folder chip, `*.log` an extension chip,
+//! `name.txt` or `report*.pdf` a file chip (see `Exclusions::classify`).
 //! Enter, comma or semicolon turn the text into a chip; Backspace in the
 //! empty field removes the last one. Clicking a chip switches it on or off,
 //! its symbol switches the kind, × removes it.
@@ -61,7 +61,9 @@ impl Saved {
         browse::config_dir().map(|d| d.join("ausschluesse.txt"))
     }
 
-    /// `kind<TAB>on|off<TAB>value` lines, plus `size<TAB>min<TAB>max`.
+    /// `kind<TAB>an|aus<TAB>value` lines (kind `ordner`, `datei` or
+    /// `endung`), plus `groesse<TAB>min<TAB>max`. The German words are the
+    /// file format, not UI texts.
     fn load() -> Self {
         let mut saved = Self::default();
         let Some(text) = Self::file().and_then(|f| std::fs::read_to_string(f).ok()) else { return saved };
@@ -154,7 +156,7 @@ impl ExclusionEditor {
     }
 
     fn with(saved: Saved, persist: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("node_modules/, *.log, Thumbs.db …"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("node_modules/, *.log, Thumbs.db…")));
         let range = SliderValue::Range(
             saved.min_size.map_or(0.0, position_of),
             saved.max_size.map_or(STEPS, position_of),
@@ -196,7 +198,7 @@ impl ExclusionEditor {
         &self.exclusions
     }
 
-    /// "Zurücksetzen": switch the exclusions off as a whole; the chips and
+    /// "Reset": switch the exclusions off as a whole; the chips and
     /// their own state stay for next time.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -292,9 +294,11 @@ impl ExclusionEditor {
 
     fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
         let (color, icon, label, what) = match chip.kind {
-            ExclusionKind::Folder => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{}/", chip.value), "Ordner"),
-            ExclusionKind::File => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), "Datei"),
-            ExclusionKind::Extension => (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), "Endung"),
+            ExclusionKind::Folder => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{}/", chip.value), tr!("Folder")),
+            ExclusionKind::File => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), tr!("File")),
+            ExclusionKind::Extension => {
+                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), tr!("Extension"))
+            }
         };
         let muted = cx.theme().muted_foreground;
         let enabled = chip.enabled;
@@ -315,7 +319,7 @@ impl ExclusionEditor {
                 }
             })
             .tooltip(move |window, cx| {
-                let text = if enabled { "Aktiv – klicken zum Ausschalten" } else { "Aus – klicken zum Einschalten" };
+                let text = if enabled { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
                 gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
@@ -323,7 +327,7 @@ impl ExclusionEditor {
                 div()
                     .id(("chip-kind", ix))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!("{what} – klicken, um den Typ zu wechseln"))
+                        gpui_kit::component::tooltip::Tooltip::new(tr!("{kind} – click to change the type", kind = what))
                             .build(window, cx)
                     })
                     .child(Icon::new(icon).xsmall().text_color(if enabled { color } else { muted }))
@@ -361,9 +365,9 @@ impl Render for ExclusionEditor {
             .map(|(ix, chip)| self.render_chip(ix, chip, cx))
             .collect();
         let range = match (self.saved.min_size, self.saved.max_size) {
-            (None, None) => "alle Größen".to_string(),
-            (Some(min), None) => format!("ab {}", format::bytes(min)),
-            (None, Some(max)) => format!("bis {}", format::bytes(max)),
+            (None, None) => tr!("all sizes").to_string(),
+            (Some(min), None) => tr!("from {size}", size = format::bytes(min)),
+            (None, Some(max)) => tr!("up to {size}", size = format::bytes(max)),
             (Some(min), Some(max)) => format!("{} – {}", format::bytes(min), format::bytes(max)),
         };
         let input_empty = self.input.read(cx).value().is_empty();
@@ -376,12 +380,12 @@ impl Render for ExclusionEditor {
                     .child(
                         h_flex()
                             .justify_between()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("Ausschließen"))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("Exclude")))
                             .child(
                                 Switch::new("exclusions-active")
                                     .small()
                                     .checked(self.active)
-                                    .label("Ausschlüsse aktiv")
+                                    .label(tr!("Exclusions on"))
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
                             ),
                     )
@@ -412,7 +416,9 @@ impl Render for ExclusionEditor {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("ordner/ · *.endung · datei.txt oder muster* – Enter fügt hinzu · Klick schaltet an/aus"),
+                            .child(tr!(
+                                "folder/ · *.extension · file.txt or pattern* – Enter adds · a click switches on/off"
+                            )),
                     ),
             )
             .child(
@@ -422,7 +428,7 @@ impl Render for ExclusionEditor {
                         h_flex()
                             .justify_between()
                             .text_xs()
-                            .child(div().text_color(theme.muted_foreground).child("Dateigröße"))
+                            .child(div().text_color(theme.muted_foreground).child(tr!("File size")))
                             .child(div().child(range)),
                     )
                     .child(Slider::new(&self.slider)),

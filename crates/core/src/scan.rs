@@ -212,7 +212,7 @@ pub enum ScanError {
 impl fmt::Display for ScanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotADirectory(path) => write!(f, "{} ist kein Ordner", path.display()),
+            Self::NotADirectory(path) => write!(f, "{} is not a folder", path.display()),
             Self::Io(path, err) => write!(f, "{}: {err}", path.display()),
         }
     }

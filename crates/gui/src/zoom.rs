@@ -1,4 +1,4 @@
-//! Zoom: scales fonts and row heights. Set with Strg + mouse wheel, a touchpad
+//! Zoom: scales fonts and row heights. Set with Ctrl + mouse wheel, a touchpad
 //! pinch or the slider in the settings card; remembered between runs.
 
 use std::cell::Cell;
@@ -16,7 +16,7 @@ pub const MIN: f32 = 0.7;
 pub const MAX: f32 = 2.0;
 /// One zoom step.
 const STEP: f32 = 0.05;
-/// Touchpad scrolling with Strg held: pixels per zoom step.
+/// Touchpad scrolling with Ctrl held: pixels per zoom step.
 const PIXELS_PER_STEP: f32 = 40.0;
 /// Touchpad pinch: change of scale per zoom step.
 const PINCH_PER_STEP: f32 = 0.05;
@@ -72,7 +72,7 @@ fn file() -> Option<std::path::PathBuf> {
     browse::config_dir().map(|d| d.join("zoom.txt"))
 }
 
-/// An invisible element that turns Strg + mouse wheel and touchpad pinches
+/// An invisible element that turns Ctrl + mouse wheel and touchpad pinches
 /// into zoom steps, wherever the pointer is. Paint it before everything
 /// else: capture listeners run in the order they were registered, and a
 /// list would otherwise claim the wheel for scrolling first.
@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn strg_wheel_zooms_even_over_a_list_that_claims_the_wheel(cx: &mut TestAppContext) {
+    fn ctrl_wheel_zooms_even_over_a_list_that_claims_the_wheel(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let window = cx.update(|cx| {
             let bounds = gpui_kit::Bounds { origin: point(px(0.), px(0.)), size: size(px(400.), px(300.)) };
@@ -175,7 +175,7 @@ mod tests {
             assert!((factor(cx) - (before + 0.05)).abs() < 1e-4, "zoomed in one step");
             window.scroll("list", ScrollDelta::Lines(point(0., -3.)), cx);
             assert!((factor(cx) - before).abs() < 1e-4, "and back out");
-            // Without Strg the wheel belongs to the list.
+            // Without Ctrl the wheel belongs to the list.
             window.change_modifiers(Modifiers::none(), cx);
             window.scroll("list", ScrollDelta::Lines(point(0., 3.)), cx);
             assert!((factor(cx) - before).abs() < 1e-4, "plain wheel does not zoom");

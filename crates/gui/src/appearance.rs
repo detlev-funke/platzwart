@@ -21,12 +21,13 @@ impl Design {
 
     pub fn label(self) -> &'static str {
         match self {
-            Design::System => "Wie System",
-            Design::Light => "Hell",
-            Design::Dark => "Dunkel",
+            Design::System => tr!("Same as system"),
+            Design::Light => tr!("Light"),
+            Design::Dark => tr!("Dark"),
         }
     }
 
+    /// How the choice is stored in `design.txt` (kept as it was).
     fn key(self) -> &'static str {
         match self {
             Design::System => "system",

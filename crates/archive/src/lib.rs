@@ -145,14 +145,14 @@ pub enum ArchiveError {
 impl fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ArchiveError::Cancelled => f.write_str("Archivierung abgebrochen"),
+            ArchiveError::Cancelled => f.write_str("Archiving cancelled"),
             ArchiveError::Io(path, err) => {
-                write!(f, "Ein-/Ausgabefehler bei „{}“: {err}", path.display())
+                write!(f, "I/O error on \"{}\": {err}", path.display())
             }
             ArchiveError::InvalidBase(path) => {
                 write!(
                     f,
-                    "„{}“ liegt nicht im Basisordner des Archivs",
+                    "\"{}\" is not inside the archive's base folder",
                     path.display()
                 )
             }
@@ -160,12 +160,12 @@ impl fmt::Display for ArchiveError {
                 let range = format.level_range();
                 write!(
                     f,
-                    "Kompressionsstufe {level} ist für {format} ungültig (erlaubt: {}–{})",
+                    "Compression level {level} is not valid for {format} (allowed: {}–{})",
                     range.start(),
                     range.end()
                 )
             }
-            ArchiveError::Archive(msg) => write!(f, "Fehler beim Schreiben des Archivs: {msg}"),
+            ArchiveError::Archive(msg) => write!(f, "Error writing the archive: {msg}"),
         }
     }
 }

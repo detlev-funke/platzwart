@@ -2,7 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
+mod i18n;
+#[macro_use]
 mod panels;
+
+mod rename_panel;
+mod undo;
+mod default_explorer;
 
 mod app;
 mod appearance;
@@ -28,6 +34,7 @@ use gpui_kit::*;
 fn main() {
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
+        i18n::init();
 
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

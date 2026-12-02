@@ -1,0 +1,23 @@
+{
+  "Find": "Trova",
+  "Replace with": "Sostituisci con",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Modello, ad es. [Artista] - [Titolo].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Nuovo nome, ad es. [Titolo] ([Artista]).mp3",
+  "Regular expression": "Espressione regolare",
+  "Replacement, $1 for the first group": "Sostituzione, $1 per il primo gruppo",
+  "exists already": "esiste già",
+  "not a valid name": "nome non valido",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Seleziona file o cartelle e scegli «Rinomina più elementi…» nel menu contestuale.",
+  "Replaces the text everywhere in the names.": "Sostituisce il testo ovunque nei nomi.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Nome] corrisponde a qualsiasi testo, anche *, ? a un carattere; riusa i nomi nel nuovo nome. [#] numera gli elementi, [###] con zeri iniziali.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Espressione regolare; nella sostituzione $1, $2… o ${name} inseriscono i gruppi.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "{renamed} di {total} verranno rinominati · {problems} non possibile",
+  "{renamed} of {total} will be renamed": "{renamed} di {total} verranno rinominati",
+  "Replace text": "Sostituisci testo",
+  "Template": "Modello",
+  "Match case": "Maiuscole/minuscole",
+  "Include the path below {root}": "Includi il percorso sotto {root}",
+  "Rename": "Rinomina",
+  "“{name}” is no longer in the Recycle Bin": "«{name}» non è più nel Cestino",
+  "Restoring from the Trash is not supported on this system": "Il ripristino dal Cestino non è supportato su questo sistema"
+}

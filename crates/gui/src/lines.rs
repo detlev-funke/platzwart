@@ -1,5 +1,5 @@
 //! Separator lines between the rows of the file table and the folder tree.
-//! Off by default; switched in "Ansicht" or the settings, remembered.
+//! Off by default; switched in "View" or the settings, remembered.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{App, Global, Hsla, transparent_black};

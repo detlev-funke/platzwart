@@ -1,5 +1,6 @@
-//! Schnellzugriff: pinned folders, stored as `label<TAB>path` lines in the
-//! config folder. The first start seeds it with Desktop, Dokumente, Downloads …
+//! Quick access: pinned folders, stored as `label<TAB>path` lines in the
+//! config folder. The first start seeds it with Desktop, Documents,
+//! Downloads … (named in the UI language).
 
 use std::path::{Path, PathBuf};
 
@@ -25,10 +26,27 @@ pub fn load() -> Vec<Favorite> {
                 Some(Favorite { label: label.to_string(), path: PathBuf::from(path) })
             })
             .collect(),
-        None => browse::known_folders()
-            .into_iter()
-            .map(|(label, path)| Favorite { label, path })
-            .collect(),
+        None => known_folders().into_iter().map(|(label, path)| Favorite { label, path }).collect(),
+    }
+}
+
+/// The user's standard folders (see `browse::known_folders`), named in the
+/// UI language.
+pub fn known_folders() -> Vec<(String, PathBuf)> {
+    browse::known_folders().into_iter().map(|(label, path)| (known_folder_name(&label).to_string(), path)).collect()
+}
+
+/// The UI name for one of the English names `browse::known_folders` gives.
+fn known_folder_name(label: &str) -> &str {
+    match label {
+        "Desktop" => tr!("Desktop"),
+        "Documents" => tr!("Documents"),
+        "Downloads" => tr!("Downloads"),
+        "Pictures" => tr!("Pictures"),
+        "Music" => tr!("Music"),
+        "Videos" => tr!("Videos"),
+        "Movies" => tr!("Movies"),
+        other => other,
     }
 }
 

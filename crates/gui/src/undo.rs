@@ -1,0 +1,141 @@
+//! Undo for file operations: the app records what each operation did, and
+//! "Undo" (Ctrl+Z) reverses the most recent one – renamed and moved entries
+//! go back (folders that were removed come back, folders that were created
+//! go), copies and newly created entries go to the Recycle Bin, and
+//! entries moved to the Recycle Bin are restored from it.
+
+use std::path::{Path, PathBuf};
+
+use platzwart_core::rename::{self, Applied};
+
+/// How many operations can be undone.
+const KEEP: usize = 100;
+
+pub enum Entry {
+    /// Renamed or moved, one entry or many.
+    Moved(Applied),
+    /// Copies that were made.
+    Copied(Vec<PathBuf>),
+    /// Folders or files that were created.
+    Created(Vec<PathBuf>),
+    /// Entries moved to the Recycle Bin, and when (seconds since 1970).
+    Trashed { paths: Vec<PathBuf>, at: i64 },
+}
+
+#[derive(Default)]
+pub struct History {
+    done: Vec<(String, Entry)>,
+}
+
+impl History {
+    /// Records an operation, described for the "Undo …" tooltip.
+    pub fn push(&mut self, label: String, entry: Entry) {
+        self.done.push((label, entry));
+        if self.done.len() > KEEP {
+            self.done.remove(0);
+        }
+    }
+
+    /// What "Undo" would undo.
+    pub fn last_label(&self) -> Option<&str> {
+        self.done.last().map(|(label, _)| label.as_str())
+    }
+
+    pub fn pop(&mut self) -> Option<(String, Entry)> {
+        self.done.pop()
+    }
+}
+
+/// Moved pairs, as if renamed one by one (for moves through the shell).
+pub fn moved(pairs: Vec<(PathBuf, PathBuf)>) -> Entry {
+    Entry::Moved(Applied { moved: pairs, ..Default::default() })
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Reverses `entry`. Returns the folders whose contents changed, to read
+/// them again, or what went wrong.
+pub fn reverse(entry: &Entry) -> Result<Vec<PathBuf>, String> {
+    let parents = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = paths.filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    };
+    match entry {
+        Entry::Moved(applied) => {
+            let undone = rename::undo(applied);
+            let dirs = parents(&mut applied.moved.iter().flat_map(|(from, to)| [from, to]));
+            match undone.errors.first() {
+                None => Ok(dirs),
+                Some((path, err)) => Err(format!("{}: {err}", path.display())),
+            }
+        }
+        Entry::Copied(paths) | Entry::Created(paths) => {
+            let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+            if !existing.is_empty() {
+                trash::delete_all(&existing).map_err(|e| e.to_string())?;
+            }
+            Ok(parents(&mut paths.iter()))
+        }
+        Entry::Trashed { paths, at } => {
+            restore(paths, *at)?;
+            Ok(parents(&mut paths.iter()))
+        }
+    }
+}
+
+/// Restores `paths` from the Recycle Bin: for each, the item deleted from
+/// there last, not before `at`.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn restore(paths: &[PathBuf], at: i64) -> Result<(), String> {
+    let mut items = trash::os_limited::list().map_err(|e| e.to_string())?;
+    items.sort_by_key(|item| std::cmp::Reverse(item.time_deleted));
+    let mut chosen = Vec::new();
+    for path in paths {
+        let found = items.iter().position(|item| item.original_path() == *path && item.time_deleted >= at - 5);
+        match found {
+            Some(ix) => chosen.push(items.remove(ix)),
+            None => return Err(tr!("“{name}” is no longer in the Recycle Bin", name = path.display())),
+        }
+    }
+    trash::os_limited::restore_all(chosen).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+fn restore(_: &[PathBuf], _: i64) -> Result<(), String> {
+    Err(tr!("Restoring from the Trash is not supported on this system").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, History, moved, reverse};
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_move_is_undone() {
+        let dir = std::env::temp_dir().join(format!("platzwart-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::rename(dir.join("a.txt"), dir.join("b/a.txt")).unwrap();
+
+        let mut history = History::default();
+        history.push("Move".into(), moved(vec![(dir.join("a.txt"), dir.join("b/a.txt"))]));
+        assert_eq!(history.last_label(), Some("Move"));
+        let (_, entry) = history.pop().unwrap();
+        let dirs = reverse(&entry).unwrap();
+        assert!(dir.join("a.txt").exists() && !dir.join("b/a.txt").exists());
+        assert!(dirs.contains(&dir) && dirs.contains(&dir.join("b")));
+        assert!(history.pop().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_to_trash_is_fine() {
+        let gone = PathBuf::from("Z:/does/not/exist.txt");
+        assert!(reverse(&Entry::Created(vec![gone])).is_ok());
+    }
+}

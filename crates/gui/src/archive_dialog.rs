@@ -1,4 +1,4 @@
-//! "Als Archiv packen": the form shown in a dialog, and the running jobs.
+//! "Compress to archive…": the form shown in a dialog, and the running jobs.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,10 +24,18 @@ enum Strength {
     Max,
 }
 
-const STRENGTHS: [(Strength, &str); 4] =
-    [(Strength::Store, "Keine"), (Strength::Fast, "Schnell"), (Strength::Normal, "Normal"), (Strength::Max, "Maximal")];
+const STRENGTHS: [Strength; 4] = [Strength::Store, Strength::Fast, Strength::Normal, Strength::Max];
 
 impl Strength {
+    fn label(self) -> &'static str {
+        match self {
+            Strength::Store => tr!("None"),
+            Strength::Fast => tr!("Fast"),
+            Strength::Normal => tr!("Normal"),
+            Strength::Max => tr!("Maximum"),
+        }
+    }
+
     fn level(self, format: Format) -> u32 {
         let range = format.level_range();
         let (lo, hi) = (*range.start(), *range.end());
@@ -67,15 +75,15 @@ impl ArchiveForm {
             [single] => single.file_stem().map(|s| s.to_string_lossy().into_owned()),
             _ => base.file_name().map(|s| s.to_string_lossy().into_owned()),
         }
-        .unwrap_or_else(|| "Archiv".into());
+        .unwrap_or_else(|| tr!("Archive").into());
         let format = Format::Zip;
         let output = base.join(format!("{name}.{}", format.extension()));
         let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
         Self {
-            output: input(output.display().to_string(), "Zieldatei", window, cx),
-            base: input(base.display().to_string(), "Basisordner", window, cx),
+            output: input(output.display().to_string(), tr!("Destination file"), window, cx),
+            base: input(base.display().to_string(), tr!("Base folder"), window, cx),
             exclusions: cx.new(|cx| ExclusionEditor::new(exclusions, window, cx)),
             entries,
             total_size,
@@ -104,13 +112,13 @@ impl ArchiveForm {
         let output = PathBuf::from(self.output.read(cx).value().trim());
         let base = PathBuf::from(self.base.read(cx).value().trim());
         if output.as_os_str().is_empty() || output.parent().is_none_or(|p| !p.is_dir()) {
-            return Err("Der Zielordner existiert nicht.".into());
+            return Err(tr!("The destination folder does not exist.").into());
         }
         if output.exists() {
-            return Err("Die Zieldatei existiert bereits.".into());
+            return Err(tr!("The destination file already exists.").into());
         }
         if !base.is_dir() || !self.entries.iter().all(|e| e.starts_with(&base)) {
-            return Err("Alle Elemente müssen im Basisordner liegen.".into());
+            return Err(tr!("All items must be inside the base folder.").into());
         }
         let exclusions = self.exclusions.read(cx).exclusions().clone();
         let spec = ArchiveSpec {
@@ -135,33 +143,33 @@ impl Render for ArchiveForm {
         let label = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
         let summary = match self.entries.as_slice() {
             [single] => format!("{} ({})", single.display(), format::bytes(self.total_size)),
-            entries => format!("{} Elemente ({})", entries.len(), format::bytes(self.total_size)),
+            entries => trn!(entries.len(), "{n} item ({size})", "{n} items ({size})", size = format::bytes(self.total_size)),
         };
 
         v_flex()
             .gap_3()
             .child(div().text_sm().child(summary))
-            .child(v_flex().gap_1().child(label("Format")).child(h_flex().gap_1().children(FORMATS.iter().map(|&(format, name)| {
+            .child(v_flex().gap_1().child(label(tr!("Format"))).child(h_flex().gap_1().children(FORMATS.iter().map(|&(format, name)| {
                 Button::new(name)
                     .small()
                     .label(name)
                     .selected(self.format == format)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_format(format, window, cx)))
             }))))
-            .child(v_flex().gap_1().child(label("Kompression")).child(h_flex().gap_1().children(STRENGTHS.iter().map(
-                |&(strength, name)| {
-                    Button::new(name)
+            .child(v_flex().gap_1().child(label(tr!("Compression"))).child(h_flex().gap_1().children(
+                STRENGTHS.iter().enumerate().map(|(ix, &strength)| {
+                    Button::new(("strength", ix))
                         .small()
-                        .label(name)
+                        .label(strength.label())
                         .selected(self.strength == strength)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.strength = strength;
                             cx.notify();
                         }))
-                },
-            ))))
-            .child(v_flex().gap_1().child(label("Zieldatei")).child(Input::new(&self.output).small()))
-            .child(v_flex().gap_1().child(label("Pfade im Archiv relativ zu")).child(Input::new(&self.base).small()))
+                }),
+            )))
+            .child(v_flex().gap_1().child(label(tr!("Destination file"))).child(Input::new(&self.output).small()))
+            .child(v_flex().gap_1().child(label(tr!("Paths in the archive relative to"))).child(Input::new(&self.base).small()))
             .child(self.exclusions.clone())
             .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
     }
@@ -177,13 +185,14 @@ pub struct ArchiveJob {
 impl ArchiveJob {
     pub fn status(&self) -> String {
         let p = &self.progress;
-        let (done, total) = (p.bytes_done(), p.total_bytes().max(1));
-        format!(
-            "Packe {}: {} % ({} / {} Dateien)",
-            self.output.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-            done * 100 / total,
-            format::count(p.files_done()),
-            format::count(p.total_files()),
+        let (bytes_done, total_bytes) = (p.bytes_done(), p.total_bytes().max(1));
+        trn!(
+            p.total_files(),
+            "Compressing {name}: {percent}% ({done} / {n} file)",
+            "Compressing {name}: {percent}% ({done} / {n} files)",
+            name = self.output.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+            percent = bytes_done * 100 / total_bytes,
+            done = format::count(p.files_done()),
         )
     }
 }

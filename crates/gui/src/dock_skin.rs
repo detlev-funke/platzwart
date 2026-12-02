@@ -148,7 +148,7 @@ impl TabGroupRenderer for Tabs {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Schließen – über das Zahnrad wieder einblenden")
+                    .tooltip(tr!("Close – show it again from the gear menu"))
                     .on_click(move |_, window, cx| (frame.on_close)(window, cx)),
             )
         });
@@ -179,7 +179,7 @@ impl TabGroupRenderer for Tabs {
 fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let panel = &group.panels()[ix];
-    let title = panels::frame(panel.panel_id(cx)).map(|f| f.title).unwrap_or("Panel");
+    let title = panels::frame(panel.panel_id(cx)).map_or(tr!("Panel"), |f| f.title);
     let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
     h_flex()
         .id("panel-grip")
@@ -188,7 +188,9 @@ fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
         .px_2()
         .cursor_grab()
         .hover(|s| s.bg(theme.list_hover))
-        .tooltip(move |window, cx| Tooltip::new(format!("{title} – ziehen, um es anders anzudocken")).build(window, cx))
+        .tooltip(move |window, cx| {
+            Tooltip::new(tr!("{title} – drag to dock it elsewhere", title = title)).build(window, cx)
+        })
         .child(Icon::new(IconName::GripHorizontal).xsmall())
         .when_some(drag, |this, drag| {
             this.on_drag(drag, move |drag, offset, _, cx| {
@@ -257,12 +259,12 @@ fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component
         .context_menu(move |menu, _, _| {
             let close = panels::frame(id);
             let closable_others: Vec<_> = others.iter().filter_map(|&p| panels::frame(p)).collect();
-            menu.item(PopupMenuItem::new("Schließen").disabled(close.is_none()).on_click(move |_, window, cx| {
+            menu.item(PopupMenuItem::new(tr!("Close")).disabled(close.is_none()).on_click(move |_, window, cx| {
                 if let Some(frame) = &close {
                     (frame.on_close)(window, cx);
                 }
             }))
-            .item(PopupMenuItem::new("Andere schließen").disabled(closable_others.is_empty()).on_click(
+            .item(PopupMenuItem::new(tr!("Close others")).disabled(closable_others.is_empty()).on_click(
                 move |_, window, cx| {
                     for frame in &closable_others {
                         (frame.on_close)(window, cx);

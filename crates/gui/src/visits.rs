@@ -1,5 +1,5 @@
-//! The folders visited: offered as "Zuletzt besucht" and "Häufig besucht"
-//! in the address field's list. Remembered between runs.
+//! The folders visited: offered as "Recent folders" and "Frequent folders"
+//! in the folder tree. Remembered between runs.
 
 use std::path::{Path, PathBuf};
 

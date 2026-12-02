@@ -44,7 +44,7 @@ pub(crate) fn write(
                     Err(CopyError::Read(err)) => {
                         // Nothing else depends on the entry yet, so it can be dropped cleanly.
                         zip.abort_file().map_err(|e| zip_error(ctx, e))?;
-                        ctx.skip_file(item, read, format!("Lesefehler: {err}"));
+                        ctx.skip_file(item, read, format!("Read error: {err}"));
                     }
                     Err(CopyError::Write(err)) => return Err(ctx.output_error(err)),
                     Err(CopyError::Cancelled) => return Err(ArchiveError::Cancelled),

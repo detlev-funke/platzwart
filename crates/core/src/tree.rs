@@ -10,7 +10,7 @@
 //! entries and adds their sizes to every ancestor. So the tree can be shown at
 //! any moment, with sizes that grow until each directory is complete.
 //!
-//! Node 0 is a virtual root ("Dieser PC") whose children are the scanned
+//! Node 0 is a virtual root ("This PC") whose children are the scanned
 //! drives or folders.
 
 use std::ops::Range;
@@ -467,7 +467,7 @@ impl FsTree {
     /// The name to show: drive labels for top-level entries.
     pub fn display_name(&self, id: NodeId) -> &str {
         if id == 0 {
-            return if cfg!(windows) { "Dieser PC" } else { "Computer" };
+            return if cfg!(windows) { "This PC" } else { "Computer" };
         }
         let top = self.nodes[0].first_child;
         match id.checked_sub(top) {

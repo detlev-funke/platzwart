@@ -16,7 +16,7 @@ use platzwart_core::{FsTree, NodeId, NodeKind, format};
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{self, SharedTree};
 
-dock_panel!(DetailsPanel, "details", "Details");
+dock_panel!(DetailsPanel, "details", tr!("Details"));
 
 pub enum DetailsEvent {
     /// Go to this file in its folder.
@@ -157,12 +157,12 @@ impl DetailsPanel {
             let file_ext = model::extension(name).unwrap_or_default();
             if ext == "…" { !listed.contains(&file_ext) } else { file_ext == ext }
         });
-        let label = match ext.as_str() {
-            "" => "Dateien ohne Endung".to_string(),
-            "…" => "Dateien weiterer Typen".to_string(),
-            _ => format!(".{ext}-Dateien"),
+        let what = match ext.as_str() {
+            "" => tr!("Files without an extension").to_string(),
+            "…" => tr!("Files of other types").to_string(),
+            _ => tr!(".{ext} files", ext = ext),
         };
-        let title = format!("{label} in {}", self.subject_name(&tree));
+        let title = tr!("{what} in {place}", what = what, place = self.subject_name(&tree));
         cx.emit(DetailsEvent::ShowFiles { title, nodes });
     }
 
@@ -170,15 +170,17 @@ impl DetailsPanel {
         let Some(tree) = self.tree.clone() else { return };
         let tree = tree.borrow();
         let nodes = files_below(&tree, &self.subject(), |_| true);
-        let title = format!("Alle Dateien in {}", self.subject_name(&tree));
+        let title = tr!("{what} in {place}", what = tr!("All files"), place = self.subject_name(&tree));
         cx.emit(DetailsEvent::ShowFiles { title, nodes });
     }
 
+    /// What the statistics are about, to follow "in": the quoted name, or
+    /// the number of selected items.
     fn subject_name(&self, tree: &FsTree) -> String {
         match self.nodes.as_slice() {
-            [] => format!("„{}“", tree.display_name(self.folder)),
-            [node] => format!("„{}“", tree.display_name(*node)),
-            nodes => format!("{} ausgewählten Elementen", format::count(nodes.len() as u64)),
+            [] => tr!("\"{name}\"", name = model::display_name(tree, self.folder)),
+            [node] => tr!("\"{name}\"", name = model::display_name(tree, *node)),
+            nodes => trn!(nodes.len(), "{n} selected item", "{n} selected items"),
         }
     }
 
@@ -201,14 +203,14 @@ impl DetailsPanel {
                     .child(
                         v_flex()
                             .min_w(px(0.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_ellipsis().overflow_hidden().whitespace_nowrap().child(tree.display_name(node).to_string()))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_ellipsis().overflow_hidden().whitespace_nowrap().child(model::display_name(tree, node).to_string()))
                             .child(div().text_xs().text_color(muted).text_ellipsis().overflow_hidden().whitespace_nowrap().child(tree.path(node).display().to_string())),
                     )
                     .into_any_element()
             }
             None => div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{} Elemente ausgewählt", format::count(self.nodes.len() as u64)))
+                .child(trn!(self.nodes.len(), "{n} item selected", "{n} items selected"))
                 .into_any_element(),
         };
 
@@ -221,30 +223,30 @@ impl DetailsPanel {
                 .child(div().text_right().child(value))
         };
         let single_file = single.is_some_and(|n| tree.node(n).kind == NodeKind::File);
-        let mut facts = v_flex().gap_1().child(fact("Größe", format::bytes(s.size)));
+        let mut facts = v_flex().gap_1().child(fact(tr!("Size"), format::bytes(s.size)));
         if single_file {
             let node = single.unwrap_or_default();
             facts = facts
-                .child(fact("Typ", model::type_name(tree, node)))
-                .child(fact("Geändert", model::format_date(tree.node(node).modified)));
+                .child(fact(tr!("Type"), model::type_name(tree, node)))
+                .child(fact(tr!("Modified"), model::format_date(tree.node(node).modified)));
         } else {
             facts = facts
-                .child(fact("Dateien", format::count(s.files)))
-                .child(fact("Ordner", format::count(s.dirs)))
-                .child(fact("Neueste Änderung", model::format_date(s.newest)))
-                .child(fact("Älteste Änderung", model::format_date(s.oldest)));
+                .child(fact(tr!("Files"), format::count(s.files)))
+                .child(fact(tr!("Folders"), format::count(s.dirs)))
+                .child(fact(tr!("Newest change"), model::format_date(s.newest)))
+                .child(fact(tr!("Oldest change"), model::format_date(s.oldest)));
         }
 
         let types = (!single_file && !s.by_type.is_empty()).then(|| {
             let total = s.size.max(1);
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child("Nach Dateityp – anklicken für eine Tabelle"))
+                .child(div().text_xs().text_color(muted).child(tr!("By file type – click for a table")))
                 .children(s.by_type.iter().enumerate().map(|(ix, (ext, count, bytes))| {
                     let share = *bytes as f32 / total as f32;
                     let label = match ext.as_str() {
-                        "" => "ohne Endung".to_string(),
-                        "…" => "weitere Typen".to_string(),
+                        "" => tr!("no extension").to_string(),
+                        "…" => tr!("other types").to_string(),
                         _ => format!(".{ext}"),
                     };
                     let ext = ext.clone();
@@ -278,7 +280,7 @@ impl DetailsPanel {
         let largest = (!single_file && s.largest.len() > 1).then(|| {
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child("Größte Dateien – anklicken, um hinzuspringen"))
+                .child(div().text_xs().text_color(muted).child(tr!("Largest files – click to go there")))
                 .children(s.largest.iter().enumerate().map(|(ix, &n)| {
                     let path = tree.path(n).display().to_string();
                     h_flex()
@@ -304,13 +306,13 @@ impl DetailsPanel {
                         .cursor_pointer()
                         .hover(|s| s.underline())
                         .on_click(cx.listener(|this, _, _, cx| this.show_all_files(cx)))
-                        .child(format!("Alle {} Dateien als Tabelle", format::count(s.files))),
+                        .child(trn!(s.files, "{n} file as a table", "All {n} files as a table")),
                 )
         });
 
         let preview = match &self.preview {
             Preview::None => None,
-            Preview::Loading => Some(div().text_xs().text_color(muted).child("Lade Vorschau …").into_any_element()),
+            Preview::Loading => Some(div().text_xs().text_color(muted).child(tr!("Loading preview…")).into_any_element()),
             Preview::Image(path) => Some(
                 div()
                     .w_full()
@@ -345,7 +347,7 @@ impl DetailsPanel {
             .children(types)
             .children(largest)
             .when(s.truncated, |this| {
-                this.child(div().text_xs().text_color(muted).child("Sehr viele Einträge – Statistik gekürzt."))
+                this.child(div().text_xs().text_color(muted).child(tr!("Very many entries – statistics truncated.")))
             })
             .into_any_element()
     }

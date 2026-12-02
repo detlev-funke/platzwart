@@ -1,0 +1,23 @@
+{
+  "Find": "Zoeken",
+  "Replace with": "Vervangen door",
+  "Pattern, e.g. [Artist] - [Title].mp3": "Patroon, bijv. [Artiest] - [Titel].mp3",
+  "New name, e.g. [Title] ([Artist]).mp3": "Nieuwe naam, bijv. [Titel] ([Artiest]).mp3",
+  "Regular expression": "Reguliere expressie",
+  "Replacement, $1 for the first group": "Vervanging, $1 voor de eerste groep",
+  "exists already": "bestaat al",
+  "not a valid name": "geen geldige naam",
+  "Select files or folders and choose “Rename many …” in the context menu.": "Selecteer bestanden of mappen en kies ‘Meerdere hernoemen…’ in het contextmenu.",
+  "Replaces the text everywhere in the names.": "Vervangt de tekst overal in de namen.",
+  "[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros.": "[Naam] past op elke tekst, * ook, ? op één teken; gebruik de namen opnieuw in de nieuwe naam. [#] nummert de items, [###] met voorloopnullen.",
+  "Regular expression; in the replacement $1, $2 … or ${name} insert groups.": "Reguliere expressie; in de vervanging voegen $1, $2… of ${name} groepen in.",
+  "{renamed} of {total} will be renamed · {problems} cannot be": "{renamed} van {total} worden hernoemd · {problems} niet mogelijk",
+  "{renamed} of {total} will be renamed": "{renamed} van {total} worden hernoemd",
+  "Replace text": "Tekst vervangen",
+  "Template": "Sjabloon",
+  "Match case": "Hoofdlettergevoelig",
+  "Include the path below {root}": "Pad onder {root} meenemen",
+  "Rename": "Naam wijzigen",
+  "“{name}” is no longer in the Recycle Bin": "‘{name}’ staat niet meer in de Prullenbak",
+  "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund"
+}

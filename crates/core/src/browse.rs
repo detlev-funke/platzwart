@@ -24,11 +24,11 @@ pub enum DriveKind {
     Other,
 }
 
-/// A drive or volume as shown in "Dieser PC".
+/// A drive or volume as shown in "This PC".
 #[derive(Clone, Debug)]
 pub struct DriveInfo {
     pub root: PathBuf,
-    /// Explorer style: `(C:) Lokaler Datenträger`, `(D:) Daten`.
+    /// Explorer style: `(C:) Local Disk`, `(D:) Data`.
     pub label: String,
     pub kind: DriveKind,
     pub total: Option<u64>,
@@ -66,8 +66,10 @@ pub fn scan_roots() -> (Vec<ScanRoot>, Vec<PathBuf>) {
     (roots, platform::excluded())
 }
 
-/// The user's standard folders (Desktop, Dokumente, Downloads, Bilder, Musik,
-/// Videos) where they exist, following redirections such as OneDrive.
+/// The user's standard folders where they exist, following redirections
+/// such as OneDrive. The labels are fixed English names (Desktop,
+/// Documents, Downloads, Pictures, Music, Videos; Movies on macOS) for the
+/// UI to translate.
 pub fn known_folders() -> Vec<(String, PathBuf)> {
     platform::known_folders().into_iter().filter(|(_, path)| path.is_dir()).collect()
 }
@@ -139,10 +141,10 @@ mod platform {
         };
         let folders = [
             ("Desktop", FOLDERID_Desktop),
-            ("Dokumente", FOLDERID_Documents),
+            ("Documents", FOLDERID_Documents),
             ("Downloads", FOLDERID_Downloads),
-            ("Bilder", FOLDERID_Pictures),
-            ("Musik", FOLDERID_Music),
+            ("Pictures", FOLDERID_Pictures),
+            ("Music", FOLDERID_Music),
             ("Videos", FOLDERID_Videos),
         ];
         folders
@@ -214,10 +216,10 @@ mod platform {
                 _ => None,
             };
             let default_name = match kind {
-                DriveKind::Removable => "Wechseldatenträger",
-                DriveKind::Network => "Netzlaufwerk",
-                DriveKind::Optical => "DVD-Laufwerk",
-                _ => "Lokaler Datenträger",
+                DriveKind::Removable => "Removable Disk",
+                DriveKind::Network => "Network Drive",
+                DriveKind::Optical => "DVD Drive",
+                _ => "Local Disk",
             };
             let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| default_name.into());
             drives.push(DriveInfo {
@@ -285,17 +287,10 @@ mod platform {
 
     pub fn known_folders() -> Vec<(String, PathBuf)> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
-        [
-            ("Schreibtisch", "Desktop"),
-            ("Dokumente", "Documents"),
-            ("Downloads", "Downloads"),
-            ("Bilder", "Pictures"),
-            ("Musik", "Music"),
-            ("Filme", "Movies"),
-        ]
-        .into_iter()
-        .map(|(label, dir)| (label.to_string(), home.join(dir)))
-        .collect()
+        ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies"]
+            .into_iter()
+            .map(|dir| (dir.to_string(), home.join(dir)))
+            .collect()
     }
 
     // TODO: verify on a Mac. The boot volume's data lives on a second APFS
@@ -361,7 +356,7 @@ mod tests {
         let folders = known_folders();
         assert!(folders.iter().all(|(label, path)| !label.is_empty() && path.is_dir()));
         if cfg!(windows) {
-            assert!(folders.iter().any(|(label, _)| label == "Dokumente"), "{folders:?}");
+            assert!(folders.iter().any(|(label, _)| label == "Documents"), "{folders:?}");
         }
     }
 

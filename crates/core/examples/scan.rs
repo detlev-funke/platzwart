@@ -15,7 +15,7 @@ fn main() {
         None => browse::scan_roots(),
     };
     for root in &roots {
-        println!("Scanne {} ({})", root.label, root.path.display());
+        println!("Scanning {} ({})", root.label, root.path.display());
     }
 
     let (mut tree, mut scanner) = scan::start(roots, excluded);
@@ -25,7 +25,7 @@ fn main() {
 
     let r = tree.node(tree.root());
     println!(
-        "{} · {} Dateien · {} Ordner · {} nicht lesbar · {} · {} Einträge im Index",
+        "{} · {} files · {} folders · {} unreadable · {} · {} entries in the index",
         format::bytes(r.size),
         format::count(r.files),
         format::count(r.dirs),
@@ -53,7 +53,7 @@ fn main() {
     let started = std::time::Instant::now();
     tree.set_exclusions(Some(&exclusions));
     println!(
-        "Ohne node_modules, .git, target, *.log, *.tmp: {} · {} Dateien (neu berechnet in {:.1} ms)",
+        "Without node_modules, .git, target, *.log, *.tmp: {} · {} files (recounted in {:.1} ms)",
         format::bytes(tree.node(tree.root()).size),
         format::count(tree.node(tree.root()).files),
         started.elapsed().as_secs_f64() * 1000.0
@@ -64,7 +64,7 @@ fn main() {
     let bounds = Rect::new(0.0, 0.0, 1200.0, 800.0);
     let tiles = treemap::layout(&tree, tree.root(), bounds, &LayoutOptions::default());
     println!(
-        "Treemap 1200×800: {} Kacheln in {:.1} ms",
+        "Treemap 1200×800: {} tiles in {:.1} ms",
         format::count(tiles.len() as u64),
         started.elapsed().as_secs_f64() * 1000.0
     );

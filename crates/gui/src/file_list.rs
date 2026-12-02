@@ -50,7 +50,7 @@ struct SortOrder {
 /// Marking a range by dragging from outside the names.
 struct Marquee {
     anchor: NodeId,
-    /// What was selected before (kept with Strg).
+    /// What was selected before (kept with Ctrl).
     base: HashSet<NodeId>,
     last: Option<NodeId>,
 }
@@ -232,7 +232,7 @@ impl FileList {
             // Stable: keeps the sort order inside each group.
             self.entries.sort_by_key(|n| groups[n]);
             if self.sort.col == Col::Modified && !self.sort.descending {
-                // Oldest first: groups in reverse, "Unbekannt" stays last.
+                // Oldest first: groups in reverse, "Unknown" stays last.
                 self.entries.sort_by_key(|n| std::cmp::Reverse(groups[n] as u8 % DateGroup::Unknown as u8));
             }
             let mut start = 0;
@@ -269,10 +269,10 @@ impl FileList {
         self.cursor
     }
 
-    /// Mouse down outside the name: clear (or with Strg keep) the selection
+    /// Mouse down outside the name: clear (or with Ctrl keep) the selection
     /// and start marking a range by dragging.
     fn start_marquee(&mut self, node: NodeId, modifiers: Modifiers) {
-        // Without Strg the range replaces the selection; with Strg it is
+        // Without Ctrl the range replaces the selection; with Ctrl it is
         // added to what was selected before this press.
         let additive = modifiers.control || modifiers.platform && cfg!(target_os = "macos");
         let mut base = if additive { self.selection.clone() } else { HashSet::new() };
@@ -406,15 +406,16 @@ impl FileList {
         self.columns().get(col_ix).copied().unwrap_or(Col::Name)
     }
 
-    /// For the column chooser: every column with its title and whether it is shown.
-    pub fn column_choices(&self) -> Vec<(&'static str, bool)> {
-        self.all_columns().iter().map(|&c| (c.title(), !self.hidden_cols.contains(&c))).collect()
+    /// For the column chooser: every column with its id, its (translated)
+    /// title and whether it is shown.
+    pub fn column_choices(&self) -> Vec<(&'static str, &'static str, bool)> {
+        self.all_columns().iter().map(|&c| (c.id(), c.title(), !self.hidden_cols.contains(&c))).collect()
     }
 
-    /// Show or hide a column by title (the name column always stays). The
-    /// caller must `refresh` the table.
-    pub fn toggle_column(&mut self, title: &str) {
-        let Some(&col) = self.all_columns().iter().find(|c| c.title() == title && **c != Col::Name) else {
+    /// Show or hide a column by id or title (the name column always stays).
+    /// The caller must `refresh` the table.
+    pub fn toggle_column(&mut self, column: &str) {
+        let Some(&col) = self.all_columns().iter().find(|c| c.is(column) && **c != Col::Name) else {
             return;
         };
         // Shown again, or hidden now (its value filter goes with it).
@@ -445,13 +446,17 @@ impl FileList {
         self.rebuild();
     }
 
-    /// For the "Sortieren" menu: the columns shown, and the one sorted by.
+    /// For the "Sort" menu: the columns shown (by their translated title),
+    /// and the one sorted by.
     pub fn sort_choices(&self) -> Vec<(&'static str, bool)> {
         self.columns().into_iter().map(|col| (col.title(), col == self.sort.col)).collect()
     }
 
+    /// Sort by a column, given by its id (`"Name"`, `"Folder"`, `"Size"`,
+    /// `"Share"`, `"Type"`, `"Date modified"`, `"Files"`) or by its title as
+    /// `sort_choices` gives it.
     pub fn sort_by_title(&mut self, title: &str) {
-        if let Some(col) = self.columns().into_iter().find(|col| col.title() == title)
+        if let Some(col) = self.columns().into_iter().find(|col| col.is(title))
             && col != self.sort.col
         {
             self.sort_by(col);
@@ -479,7 +484,7 @@ impl FileList {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default(),
             Col::Folder => tree.path(n.parent).display().to_string(),
-            Col::Size => size_bucket(n.size).to_string(),
+            Col::Size => size_bucket(n.size),
             Col::Share => {
                 let share = tree.share_of_parent(node);
                 match share {
@@ -495,8 +500,8 @@ impl FileList {
                 let today = chrono::Local::now().date_naive();
                 DateGroup::of(model::recency(tree, node), today).label().to_string()
             }
-            Col::Files if !n.is_dir() => "Datei".to_string(),
-            Col::Files => size_bucket_count(n.files).to_string(),
+            Col::Files if !n.is_dir() => tr!("File").to_string(),
+            Col::Files => count_bucket(n.files),
         }
     }
 
@@ -508,7 +513,7 @@ impl FileList {
 
     /// The header's context menu: the values in this column with their
     /// counts; a click shows only that value (or adds it with others
-    /// already chosen); "Alle anzeigen" lifts the filter.
+    /// already chosen); "Show all" lifts the filter.
     fn value_menu(&self, col: Col, menu: PopupMenu, table: WeakEntity<TableState<Self>>) -> PopupMenu {
         let Some(tree) = &self.tree else { return menu };
         let tree = tree.borrow();
@@ -533,8 +538,8 @@ impl FileList {
         let active = self.value_filters.get(&col);
         let clear = table.clone();
         let mut menu = menu
-            .label(format!("Filtern nach „{}“", col.title()))
-            .item(PopupMenuItem::new("Alle anzeigen").checked(active.is_none()).on_click(move |_, _, cx| {
+            .label(tr!("Filter by \"{column}\"", column = col.title()))
+            .item(PopupMenuItem::new(tr!("Show all")).checked(active.is_none()).on_click(move |_, _, cx| {
                 clear
                     .update(cx, |t, cx| {
                         t.delegate_mut().value_filters.remove(&col);
@@ -619,37 +624,57 @@ impl FileList {
 }
 
 impl Col {
-    fn title(self) -> &'static str {
+    /// The column's stable name, the same in every language.
+    fn id(self) -> &'static str {
         match self {
             Col::Name => "Name",
-            Col::Folder => "Ordner",
-            Col::Size => "Größe",
-            Col::Share => "Anteil",
-            Col::Type => "Typ",
-            Col::Modified => "Zuletzt geändert",
-            Col::Files => "Dateien",
+            Col::Folder => "Folder",
+            Col::Size => "Size",
+            Col::Share => "Share",
+            Col::Type => "Type",
+            Col::Modified => "Date modified",
+            Col::Files => "Files",
         }
     }
-}
 
-fn size_bucket(size: u64) -> &'static str {
-    match size {
-        0 => "leer",
-        s if s < 1 << 10 => "< 1 KB",
-        s if s < 1 << 20 => "1 KB – 1 MB",
-        s if s < 100 << 20 => "1 – 100 MB",
-        s if s < 1 << 30 => "100 MB – 1 GB",
-        _ => "≥ 1 GB",
+    /// The title shown, in the UI language.
+    fn title(self) -> &'static str {
+        match self {
+            Col::Name => tr!("Name"),
+            Col::Folder => tr!("Folder"),
+            Col::Size => tr!("Size"),
+            Col::Share => tr!("Share"),
+            Col::Type => tr!("Type"),
+            Col::Modified => tr!("Date modified"),
+            Col::Files => tr!("Files"),
+        }
+    }
+
+    /// Whether `name` is this column's id or its title.
+    fn is(self, name: &str) -> bool {
+        self.id() == name || self.title() == name
     }
 }
 
-fn size_bucket_count(count: u64) -> &'static str {
+fn size_bucket(size: u64) -> String {
+    let [_, kb, mb, gb, ..] = format::style_for(crate::i18n::language()).units;
+    match size {
+        0 => tr!("empty").to_string(),
+        s if s < 1 << 10 => format!("< 1 {kb}"),
+        s if s < 1 << 20 => format!("1 {kb} – 1 {mb}"),
+        s if s < 100 << 20 => format!("1 – 100 {mb}"),
+        s if s < 1 << 30 => format!("100 {mb} – 1 {gb}"),
+        _ => format!("≥ 1 {gb}"),
+    }
+}
+
+fn count_bucket(count: u64) -> String {
     match count {
-        0 => "keine",
-        1..=9 => "1 – 9",
-        10..=99 => "10 – 99",
-        100..=999 => "100 – 999",
-        _ => "≥ 1.000",
+        0 => tr!("no files").to_string(),
+        1..=9 => "1 – 9".to_string(),
+        10..=99 => "10 – 99".to_string(),
+        100..=999 => "100 – 999".to_string(),
+        _ => format!("≥ {}", format::count(1000)),
     }
 }
 
@@ -951,7 +976,7 @@ impl TableDelegate for FileList {
             self.select_only(node);
             cx.notify();
         }
-        // "Neu" creates in the folder shown (for search hits: next to the entry).
+        // "New" creates in the folder shown (for search hits: next to the entry).
         let new_folder = match &self.mode {
             ListMode::Folder(folder) => *folder,
             ListMode::Flat(_) => tree.borrow().node(node).parent,
@@ -963,32 +988,36 @@ impl TableDelegate for FileList {
             PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
         };
         if tree.node(node).parent == tree.root() {
-            let menu = menu.item(item("Öffnen", Command::Open)).item(item("Pfad kopieren", Command::CopyPath));
-            return if shell::HAS_PROPERTIES { menu.separator().item(item("Eigenschaften", Command::Properties)) } else { menu };
+            let menu = menu.item(item(tr!("Open"), Command::Open)).item(item(tr!("Copy as path"), Command::CopyPath));
+            return if shell::HAS_PROPERTIES {
+                menu.separator().item(item(tr!("Properties"), Command::Properties))
+            } else {
+                menu
+            };
         }
         if tree.node(node).is_dir() {
             return folder_menu(menu, node, handler, true, new_item);
         }
-        let mut menu = menu.item(item("Öffnen", Command::Open));
+        let mut menu = menu.item(item(tr!("Open"), Command::Open));
         if shell::HAS_OPEN_WITH {
-            menu = menu.item(item("Öffnen mit …", Command::OpenWith));
+            menu = menu.item(item(tr!("Open with…"), Command::OpenWith));
         }
         menu = menu
             .item(item(shell::reveal_label(), Command::Reveal))
             .separator()
-            .item(item("Ausschneiden", Command::Cut))
-            .item(item("Kopieren", Command::Copy))
+            .item(item(tr!("Cut"), Command::Cut))
+            .item(item(tr!("Copy"), Command::Copy))
             .separator()
-            .item(item("Pfad kopieren", Command::CopyPath))
-            .item(item("Als Archiv packen …", Command::Archive))
+            .item(item(tr!("Copy as path"), Command::CopyPath))
+            .item(item(tr!("Compress to archive…"), Command::Archive))
             .separator()
-            .item(item("Umbenennen", Command::Rename))
-            .item(item("Löschen", Command::Trash));
+            .item(item(tr!("Rename"), Command::Rename))
+            .item(item(tr!("Delete"), Command::Trash));
         if let Some(new_item) = new_item {
             menu = menu.separator().item(new_item);
         }
         if shell::HAS_PROPERTIES {
-            menu = menu.separator().item(item("Eigenschaften", Command::Properties));
+            menu = menu.separator().item(item(tr!("Properties"), Command::Properties));
         }
         menu
     }

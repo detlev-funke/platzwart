@@ -1,5 +1,5 @@
 //! Main window: toolbar with address and search, a dock area holding the
-//! panels (Ordner, any number of Dateien, Treemap, Details), and the status
+//! panels (Folders, any number of Files, Treemap, Details), and the status
 //! bar.
 //!
 //! All local drives are scanned as soon as the window opens; every panel
@@ -61,6 +61,28 @@ enum PanelKind {
     Details,
 }
 
+impl PanelKind {
+    const ALL: [PanelKind; 3] = [PanelKind::Folders, PanelKind::Treemap, PanelKind::Details];
+
+    /// The name shown on its tab and in the menus.
+    fn label(self) -> &'static str {
+        match self {
+            PanelKind::Folders => tr!("Folders"),
+            PanelKind::Treemap => tr!("Treemap"),
+            PanelKind::Details => tr!("Details"),
+        }
+    }
+
+    /// The element id of its checkbox in the settings.
+    fn id(self) -> &'static str {
+        match self {
+            PanelKind::Folders => "panel-folders",
+            PanelKind::Treemap => "panel-treemap",
+            PanelKind::Details => "panel-details",
+        }
+    }
+}
+
 /// Where a navigation came from, so that view is not updated again.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
@@ -87,7 +109,7 @@ struct ActiveSearch {
     summary: String,
 }
 
-/// One "Dateien" panel and its table.
+/// One "Files" panel and its table.
 struct FileView {
     panel: Entity<FilesPanel>,
     table: Entity<TableState<FileList>>,
@@ -145,8 +167,8 @@ pub struct Platzwart {
 
 impl Platzwart {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Pfad"));
-        let search_line = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen (* und ? erlaubt)"));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
+        let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
         let terms = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 10));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
         let initial_exclusions = {
@@ -185,8 +207,8 @@ impl Platzwart {
             let skin = DockSkin::new(cx);
             DockArea::new("platzwart", Some(1), window, cx).with_renderer(Skin::new(skin))
         });
-        let frame = |title: &'static str, kind: PanelKind| PanelFrame {
-            title,
+        let frame = |kind: PanelKind| PanelFrame {
+            title: kind.label(),
             on_close: Rc::new({
                 let weak = weak.clone();
                 move |window, cx| {
@@ -194,9 +216,9 @@ impl Platzwart {
                 }
             }),
         };
-        panels::register(folders.entity_id(), frame("Ordner", PanelKind::Folders));
-        panels::register(treemap.entity_id(), frame("Treemap", PanelKind::Treemap));
-        panels::register(details.entity_id(), frame("Details", PanelKind::Details));
+        panels::register(folders.entity_id(), frame(PanelKind::Folders));
+        panels::register(treemap.entity_id(), frame(PanelKind::Treemap));
+        panels::register(details.entity_id(), frame(PanelKind::Details));
         dock.update(cx, |area, cx| {
             area.set_center(DockLayout::tabs(), window, cx);
             area.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx), window, cx);
@@ -330,7 +352,7 @@ impl Platzwart {
         self.view().map(|v| &v.table)
     }
 
-    /// Open another "Dateien" panel next to the others; it becomes active.
+    /// Open another "Files" panel next to the others; it becomes active.
     fn new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
         let panel = cx.new(|cx| FilesPanel::new(table.clone(), cx));
@@ -348,7 +370,7 @@ impl Platzwart {
         panels::register(
             panel_id,
             PanelFrame {
-                title: "Dateien",
+                title: tr!("Files"),
                 on_close: Rc::new(move |window, cx| {
                     weak.update(cx, |this, cx| this.close_view(panel_id, window, cx)).ok();
                 }),
@@ -517,10 +539,11 @@ impl Platzwart {
             hits_changed = active.hits.len() != before;
             if finished {
                 let (searched, _) = contents.progress();
-                active.summary = format!(
-                    "{} Treffer in {} durchsuchten Dateien",
-                    format::count(active.hits.len() as u64),
-                    format::count(searched)
+                active.summary = trn!(
+                    active.hits.len(),
+                    "{n} match in {files} files searched",
+                    "{n} matches in {files} files searched",
+                    files = format::count(searched)
                 );
                 active.contents = None;
             }
@@ -626,11 +649,11 @@ impl Platzwart {
         let Some(tree) = &self.tree else { return };
         let text = {
             let tree = tree.borrow();
-            if node == tree.root() { tree.display_name(node).to_string() } else { tree.path(node).display().to_string() }
+            if node == tree.root() { crate::model::display_name(&tree, node).to_string() } else { tree.path(node).display().to_string() }
         };
         self.address.update(cx, |input, cx| input.set_value(text, window, cx));
-        let name = tree.borrow().display_name(node).to_string();
-        self.search_line.update(cx, |input, cx| input.set_placeholder(format!("{name} durchsuchen"), window, cx));
+        let name = crate::model::display_name(&tree.borrow(), node).to_string();
+        self.search_line.update(cx, |input, cx| input.set_placeholder(tr!("Search {name}", name = name), window, cx));
     }
 
     fn go_to_typed_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,7 +661,7 @@ impl Platzwart {
         let text = self.address.read(cx).value().trim().to_string();
         let found = {
             let tree = tree.borrow();
-            if text.is_empty() || text == tree.display_name(tree.root()) {
+            if text.is_empty() || text == crate::model::display_name(&tree, tree.root()) || text == tree.display_name(tree.root()) {
                 Some(tree.root())
             } else {
                 tree.find_path(&PathBuf::from(&text))
@@ -653,7 +676,7 @@ impl Platzwart {
                 }
             }
             None => {
-                self.message = Some(format!("„{text}“ nicht gefunden (noch nicht gescannt?)").into());
+                self.message = Some(tr!("“{path}” not found (not scanned yet?)", path = text).into());
                 cx.notify();
             }
         }
@@ -667,13 +690,13 @@ impl Platzwart {
         self.views[ix].table.update(cx, |t, cx| {
             let list = t.delegate_mut();
             list.set_mode(ListMode::Flat(nodes));
-            list.sort_by_title("Größe");
+            list.sort_by_title(tr!("Size"));
             list.set_descending(true);
             t.refresh(cx);
             t.scroll_to_row(0, cx);
             cx.notify();
         });
-        self.message = Some(format!("{title}: {} Dateien", format::count(count)).into());
+        self.message = Some(trn!(count, "{title}: {n} file", "{title}: {n} files", title = title).into());
         cx.notify();
     }
 
@@ -727,7 +750,7 @@ impl Platzwart {
             Command::CopyPath => {
                 let text: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
-                self.message = Some(format!("{} Pfad(e) kopiert", paths.len()).into());
+                self.message = Some(trn!(paths.len(), "{n} path copied", "{n} paths copied").into());
             }
             Command::Properties => shell::properties(&path),
             Command::Rename => self.open_rename_dialog(node, window, cx),
@@ -737,9 +760,11 @@ impl Platzwart {
             Command::Copy | Command::Cut => {
                 let cut = command == Command::Cut;
                 self.message = Some(match platzwart_shell::copy_files_to_clipboard(&paths, cut) {
-                    Ok(()) if cut => format!("{} Element(e) ausgeschnitten – mit Strg+V einfügen", paths.len()),
-                    Ok(()) => format!("{} Element(e) kopiert – mit Strg+V einfügen", paths.len()),
-                    Err(err) => format!("Zwischenablage: {err}"),
+                    Ok(()) if cut => {
+                        trn!(paths.len(), "{n} item cut – paste with Ctrl+V", "{n} items cut – paste with Ctrl+V")
+                    }
+                    Ok(()) => trn!(paths.len(), "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V"),
+                    Err(err) => tr!("Clipboard: {error}", error = err),
                 }
                 .into());
             }
@@ -751,7 +776,7 @@ impl Platzwart {
                         let op = if files.cut { FileOp::Move } else { FileOp::Copy };
                         self.transfer(op, files.paths, dest, files.cut, cx);
                     }
-                    None => self.message = Some("Keine Dateien in der Zwischenablage".into()),
+                    None => self.message = Some(tr!("No files on the clipboard").into()),
                 }
             }
             Command::Archive => self.open_archive_dialog(&targets, window, cx),
@@ -778,8 +803,15 @@ impl Platzwart {
             affected.extend(sources.iter().filter_map(|s| s.parent().and_then(|p| tree.find_path(p))));
         }
         let count = sources.len();
-        let verb = if op == FileOp::Move { "Verschiebe" } else { "Kopiere" };
-        self.message = Some(format!("{verb} {count} Element(e) nach {} …", dest_path.display()).into());
+        let dest_name = dest_path.display().to_string();
+        self.message = Some(
+            if op == FileOp::Move {
+                trn!(count, "Moving {n} item to {dest} …", "Moving {n} items to {dest} …", dest = dest_name)
+            } else {
+                trn!(count, "Copying {n} item to {dest} …", "Copying {n} items to {dest} …", dest = dest_name)
+            }
+            .into(),
+        );
 
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
@@ -789,15 +821,18 @@ impl Platzwart {
             let result = work.await;
             this.update(cx, |this, cx| {
                 this.message = Some(match result {
-                    Ok(outcome) if outcome.aborted => "Vorgang abgebrochen".to_string(),
+                    Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),
                     Ok(_) => {
                         if clear_clipboard {
                             let _ = platzwart_shell::clear_file_clipboard();
                         }
-                        let done = if op == FileOp::Move { "verschoben" } else { "kopiert" };
-                        format!("{count} Element(e) nach {} {done}", dest_path.display())
+                        if op == FileOp::Move {
+                            trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
+                        } else {
+                            trn!(count, "{n} item copied to {dest}", "{n} items copied to {dest}", dest = dest_name)
+                        }
                     }
-                    Err(err) => format!("Fehler: {err}"),
+                    Err(err) => tr!("Error: {error}", error = err),
                 }
                 .into());
                 this.rescan(&affected, cx);
@@ -821,12 +856,14 @@ impl Platzwart {
                     done += 1;
                 }
                 Err(err) => {
-                    self.message = Some(format!("Löschen fehlgeschlagen: {}: {err}", path.display()).into());
+                    self.message =
+                        Some(tr!("Could not delete {path}: {error}", path = path.display(), error = err).into());
                 }
             }
         }
         if done > 0 {
-            self.message = Some(format!("{done} Element(e) in den Papierkorb verschoben").into());
+            self.message =
+                Some(trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into());
             if tree.borrow().ancestors_and_self(self.current).any(|a| tree.borrow().node(a).removed) {
                 let alive = tree.borrow().ancestors_and_self(self.current).find(|&a| !tree.borrow().node(a).removed);
                 if let Some(alive) = alive {
@@ -837,8 +874,8 @@ impl Platzwart {
         }
     }
 
-    /// Explorer's rule: same drive moves, another drive copies; Strg forces
-    /// copy, Umschalt forces move.
+    /// Explorer's rule: same drive moves, another drive copies; Ctrl forces
+    /// copy, Shift forces move.
     fn dropped(&mut self, target: DropTarget, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let DropTarget::Folder(dest) = target;
@@ -889,7 +926,7 @@ impl Platzwart {
         window.open_dialog(cx, move |dialog, _, _| {
             let ok = confirm.clone();
             dialog
-                .title("Umbenennen")
+                .title(tr!("Rename"))
                 .w(px(420.))
                 .child(Input::new(&dialog_input))
                 .footer(
@@ -897,8 +934,8 @@ impl Platzwart {
                         .w_full()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("rename-cancel").label("Abbrechen").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("rename-ok").primary().label("Umbenennen").on_click(move |_, window, cx| ok(window, cx))),
+                        .child(Button::new("rename-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("rename-ok").primary().label(tr!("Rename")).on_click(move |_, window, cx| ok(window, cx))),
                 )
         });
         window.focus(&input.focus_handle(cx), cx);
@@ -913,13 +950,13 @@ impl Platzwart {
         match shell::rename(&path, new_name) {
             Ok(_) => {
                 tree.borrow_mut().rename(node, new_name.trim());
-                self.message = Some(format!("Umbenannt in „{}“", new_name.trim()).into());
+                self.message = Some(tr!("Renamed to “{name}”", name = new_name.trim()).into());
                 self.tick(cx);
                 if node == self.current {
                     self.set_address(node, window, cx);
                 }
             }
-            Err(err) => self.message = Some(format!("Umbenennen fehlgeschlagen: {err}").into()),
+            Err(err) => self.message = Some(tr!("Could not rename: {error}", error = err).into()),
         }
         cx.notify();
     }
@@ -971,7 +1008,7 @@ impl Platzwart {
             Ok(Some(query)) => query,
             Ok(None) => return self.clear_search(cx),
             Err(err) => {
-                self.message = Some(format!("Ungültiger regulärer Ausdruck: {err}").into());
+                self.message = Some(tr!("Invalid regular expression: {error}", error = err).into());
                 return cx.notify();
             }
         };
@@ -980,12 +1017,16 @@ impl Platzwart {
 
         let active = if options.contents {
             let files = search::files_below(&tree.borrow(), scope, &exclusions);
-            let summary = format!("Durchsuche {} Dateien in {scope_name} …", format::count(files.len() as u64));
+            let summary =
+                trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
             ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary }
         } else {
             let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, MAX_NAME_HITS);
-            let more = if hits.len() >= MAX_NAME_HITS { " (gekürzt)" } else { "" };
-            let summary = format!("{} Treffer in {scope_name}{more}", format::count(hits.len() as u64));
+            let summary = if hits.len() >= MAX_NAME_HITS {
+                tr!("{n} matches in {folder} (truncated)", n = format::count(hits.len() as u64), folder = scope_name)
+            } else {
+                trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name)
+            };
             ActiveSearch { scope, hits, contents: None, summary }
         };
         self.search = Some(active);
@@ -1101,7 +1142,7 @@ impl Platzwart {
         window.open_dialog(cx, move |dialog, _, _| {
             let (form_ok, weak) = (form.clone(), weak.clone());
             dialog
-                .title("Als Archiv packen")
+                .title(tr!("Compress to archive"))
                 .w(px(620.))
                 .child(form.clone())
                 .footer(
@@ -1109,8 +1150,8 @@ impl Platzwart {
                         .w_full()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("archive-cancel").label("Abbrechen").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("archive-ok").primary().label("Packen").on_click(move |_, window, cx| {
+                        .child(Button::new("archive-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("archive-ok").primary().label(tr!("Compress")).on_click(move |_, window, cx| {
                             match form_ok.read(cx).spec(cx) {
                                 Ok((spec, exclusions)) => {
                                     weak.update(cx, |this, cx| this.start_archive(spec, exclusions, cx)).ok();
@@ -1154,18 +1195,21 @@ impl Platzwart {
         let name = output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.message = Some(match result {
             Ok(summary) => {
-                let mut text = format!(
-                    "{name} erstellt: {} Dateien, {} → {}",
-                    format::count(summary.files),
-                    format::bytes(summary.bytes_in),
-                    format::bytes(summary.bytes_out)
+                let mut text = trn!(
+                    summary.files,
+                    "{name} created: {n} file, {size_in} → {size_out}",
+                    "{name} created: {n} files, {size_in} → {size_out}",
+                    name = name,
+                    size_in = format::bytes(summary.bytes_in),
+                    size_out = format::bytes(summary.bytes_out)
                 );
                 if !summary.skipped.is_empty() {
-                    text.push_str(&format!(" · {} übersprungen", summary.skipped.len()));
+                    text.push_str(" · ");
+                    text.push_str(&trn!(summary.skipped.len(), "{n} skipped", "{n} skipped"));
                 }
                 text
             }
-            Err(platzwart_archive::ArchiveError::Cancelled) => format!("{name}: abgebrochen"),
+            Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
             Err(err) => format!("{name}: {err}"),
         }
         .into());
@@ -1196,7 +1240,7 @@ impl Platzwart {
     fn new_entry_in(&mut self, kind: NewKind, folder: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         if folder == tree.borrow().root() {
-            self.message = Some("Zum Anlegen zuerst einen Ordner öffnen".into());
+            self.message = Some(tr!("Open a folder first to create something in it").into());
             return cx.notify();
         }
         let dir = tree.borrow().path(folder);
@@ -1234,8 +1278,8 @@ impl Platzwart {
                         .w_full()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("new-cancel").label("Abbrechen").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("new-ok").primary().label("Anlegen").on_click(move |_, window, cx| ok(window, cx))),
+                        .child(Button::new("new-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("new-ok").primary().label(tr!("Create")).on_click(move |_, window, cx| ok(window, cx))),
                 )
         });
         window.focus(&input.focus_handle(cx), cx);
@@ -1243,7 +1287,7 @@ impl Platzwart {
 
     fn create_entry(&mut self, kind: NewKind, folder: NodeId, dir: &std::path::Path, name: &str, cx: &mut Context<Self>) {
         if name.is_empty() || name.contains(['/', '\\']) {
-            self.message = Some("Ungültiger Name".into());
+            self.message = Some(tr!("Invalid name").into());
             return cx.notify();
         }
         let path = dir.join(name);
@@ -1257,11 +1301,11 @@ impl Platzwart {
         };
         match result {
             Ok(()) => {
-                self.message = Some(format!("Angelegt: {}", path.display()).into());
+                self.message = Some(tr!("Created: {path}", path = path.display()).into());
                 self.pending_select = Some(path);
                 self.rescan(&[folder], cx);
             }
-            Err(err) => self.message = Some(format!("Anlegen fehlgeschlagen: {err}").into()),
+            Err(err) => self.message = Some(tr!("Could not create: {error}", error = err).into()),
         }
         cx.notify();
     }
@@ -1271,9 +1315,9 @@ impl Platzwart {
         Button::new("new")
             .ghost()
             .icon(Icon::new(IconName::Plus))
-            .label("Neu")
+            .label(tr!("New"))
             .dropdown_caret(true)
-            .tooltip("Neu anlegen (Strg+Umschalt+N: Ordner, Strg+Alt+N: Textdokument)")
+            .tooltip(tr!("Create new (Ctrl+Shift+N: folder, Ctrl+Alt+N: text document)"))
             .dropdown_menu(move |menu, _, _| {
                 NewKind::ALL.iter().fold(menu, |menu, &kind| {
                     let weak = weak.clone();
@@ -1307,7 +1351,7 @@ impl Platzwart {
             };
             let mut crumbs = h_flex().gap_0p5().min_w(px(0.)).overflow_hidden();
             for &node in &chain {
-                let name = tree.borrow().display_name(node).to_string();
+                let name = crate::model::display_name(&tree.borrow(), node).to_string();
                 crumbs = crumbs
                     .child(
                         div()
@@ -1352,9 +1396,9 @@ impl Platzwart {
         if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
             let home = PathBuf::from(home);
             let name = home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            places.push((format!("Benutzerordner ({name})"), home, IconName::House));
+            places.push((tr!("User folder ({name})", name = name), home, IconName::House));
         }
-        places.extend(browse::known_folders().into_iter().map(|(label, path)| (label, path, IconName::Folder)));
+        places.extend(crate::favorites::known_folders().into_iter().map(|(label, path)| (label, path, IconName::Folder)));
         places.extend(self.drives.iter().filter(|d| d.scanned()).map(|d| (d.label.clone(), d.root.clone(), IconName::HardDrive)));
 
         let list = places.into_iter().enumerate().map(|(ix, (label, path, icon))| {
@@ -1412,7 +1456,7 @@ impl Platzwart {
         match found {
             Some(node) => self.open_folder(node, Origin::Other, window, cx),
             None => {
-                self.message = Some(format!("„{}“ nicht gefunden (noch nicht gescannt?)", path.display()).into());
+                self.message = Some(tr!("“{path}” not found (not scanned yet?)", path = path.display()).into());
                 cx.notify();
             }
         }
@@ -1448,16 +1492,16 @@ impl Platzwart {
         let button = Button::new("settings")
             .ghost()
             .icon(Icon::new(IconName::Settings))
-            .tooltip("Einstellungen")
+            .tooltip(tr!("Settings"))
             .selected(self.settings_open)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         let card = self.settings_open.then(|| {
             let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
-            let panels: Vec<_> = [(PanelKind::Folders, "Ordner"), (PanelKind::Treemap, "Treemap"), (PanelKind::Details, "Details")]
+            let panels: Vec<_> = PanelKind::ALL
                 .into_iter()
-                .map(|(kind, label)| {
-                    Checkbox::new(label)
-                        .label(label)
+                .map(|kind| {
+                    Checkbox::new(kind.id())
+                        .label(kind.label())
                         .checked(self.panel_open(kind, cx))
                         .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                             this.set_panel_open(kind, *checked, window, cx)
@@ -1496,17 +1540,17 @@ impl Platzwart {
                             cx.notify();
                         }
                     }))
-                    .child(heading("Panels"))
+                    .child(heading(tr!("Panels")))
                     .children(panels)
                     .child(
                         Button::new("add-files-panel")
                             .small()
                             .icon(Icon::new(IconName::Plus))
-                            .label("Weiteres Dateien-Panel")
+                            .label(tr!("Another Files panel"))
                             .on_click(cx.listener(|this, _, window, cx| this.add_file_view(window, cx))),
                     )
                     .child(div().h(px(4.)))
-                    .child(heading("Darstellung"))
+                    .child(heading(tr!("Appearance")))
                     .child(h_flex().gap_1().children(appearance::Design::ALL.into_iter().enumerate().map(|(ix, design)| {
                         Button::new(("design", ix))
                             .small()
@@ -1516,7 +1560,7 @@ impl Platzwart {
                     })))
                     .child(
                         Checkbox::new("lines")
-                            .label("Trennlinien in Liste und Baum")
+                            .label(tr!("Separator lines in list and tree"))
                             .checked(lines::enabled(cx))
                             .on_click(|checked: &bool, window, cx| {
                                 lines::set(*checked, cx);
@@ -1524,7 +1568,7 @@ impl Platzwart {
                             }),
                     )
                     .child(div().h(px(4.)))
-                    .child(heading("Zoom – auch mit Strg + Mausrad"))
+                    .child(heading(tr!("Zoom – also with Ctrl + mouse wheel")))
                     .child(
                         h_flex()
                             .gap_2()
@@ -1594,16 +1638,31 @@ impl Platzwart {
 
     fn scan_status(&self, tree: &FsTree) -> String {
         let root = tree.node(tree.root());
-        let drives = if self.scanned_drives == 1 { "1 Laufwerk".to_string() } else { format!("{} Laufwerke", self.scanned_drives) };
-        let totals = format!("{} · {} Dateien · {} Ordner", format::bytes(root.size), format::count(root.files), format::count(root.dirs));
+        let drives = trn!(self.scanned_drives, "{n} drive", "{n} drives");
+        let totals = format!(
+            "{} · {} · {}",
+            format::bytes(root.size),
+            trn!(root.files, "{n} file", "{n} files"),
+            trn!(root.dirs, "{n} folder", "{n} folders")
+        );
         let mut status = match (&self.main_scan, self.scan_time) {
-            (Some(scanner), _) => format!("Scanne {drives} … {totals} · {}", format::seconds(scanner.elapsed())),
-            (None, Some(time)) if self.scan_cancelled => format!("Scan abgebrochen nach {} · {totals}", format::seconds(time)),
-            (None, Some(time)) => format!("{drives} gescannt in {} · {totals}", format::seconds(time)),
+            (Some(scanner), _) => tr!(
+                "Scanning {drives} … {totals} · {time}",
+                drives = drives,
+                totals = totals,
+                time = format::seconds(scanner.elapsed())
+            ),
+            (None, Some(time)) if self.scan_cancelled => {
+                tr!("Scan cancelled after {time} · {totals}", time = format::seconds(time), totals = totals)
+            }
+            (None, Some(time)) => {
+                tr!("{drives} scanned in {time} · {totals}", drives = drives, time = format::seconds(time), totals = totals)
+            }
             (None, None) => totals,
         };
         if tree.errors > 0 {
-            status.push_str(&format!(" · {} nicht lesbar", format::count(tree.errors)));
+            status.push_str(" · ");
+            status.push_str(&trn!(tree.errors, "{n} unreadable", "{n} unreadable"));
         }
         status
     }
@@ -1614,18 +1673,25 @@ impl Platzwart {
         let Some(table) = self.table() else { return String::new() };
         let list = table.read(cx).delegate();
         if list.is_this_pc() {
-            return format!("{} Laufwerke", self.drives.len());
+            return trn!(self.drives.len(), "{n} drive", "{n} drives");
         }
         let size_of = |nodes: &mut dyn Iterator<Item = NodeId>| nodes.map(|n| tree.node(n).size).sum::<u64>();
         let selection = list.selection();
-        let items = format!("{} Elemente ({})", format::count(list.len() as u64), format::bytes(size_of(&mut list.entries().iter().copied())));
+        let items = trn!(
+            list.len(),
+            "{n} item ({size})",
+            "{n} items ({size})",
+            size = format::bytes(size_of(&mut list.entries().iter().copied()))
+        );
         if selection.is_empty() {
             items
         } else {
-            format!(
-                "{items} · {} ausgewählt ({})",
-                format::count(selection.len() as u64),
-                format::bytes(size_of(&mut selection.iter().copied()))
+            trn!(
+                selection.len(),
+                "{items} · {n} selected ({size})",
+                "{items} · {n} selected ({size})",
+                items = items,
+                size = format::bytes(size_of(&mut selection.iter().copied()))
             )
         }
     }
@@ -1640,17 +1706,17 @@ impl Platzwart {
         let expand = toggle(
             "expand",
             if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown },
-            "Mehrere Suchbegriffe, Ausschlüsse und Dateigröße",
+            tr!("Multiple search terms, exclusions and file size"),
             self.search_expanded || self.exclusions.is_some(),
         )
         .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
         let switches = h_flex()
             .gap_0p5()
-            .child(toggle("regex", IconName::Regex, "Regulärer Ausdruck", flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
-            .child(toggle("case", IconName::CaseSensitive, "Groß-/Kleinschreibung beachten", flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
-            .child(toggle("word", IconName::WholeWord, "Nur ganze Wörter", flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
-            .child(toggle("contents", IconName::FileText, "Im Dateiinhalt suchen", flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
-            .child(toggle("flat", IconName::List, "Treffer als flache Liste", flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))))
+            .child(toggle("regex", IconName::Regex, tr!("Regular expression"), flags.regex).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.regex, cx))))
+            .child(toggle("case", IconName::CaseSensitive, tr!("Match case"), flags.case_sensitive).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx))))
+            .child(toggle("word", IconName::WholeWord, tr!("Whole words only"), flags.whole_word).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.whole_word, cx))))
+            .child(toggle("contents", IconName::FileText, tr!("Search file contents"), flags.contents).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.contents, cx))))
+            .child(toggle("flat", IconName::List, tr!("Matches as a flat list"), flags.flat).on_click(cx.listener(|this, _, _, cx| this.toggle_flag(|f| &mut f.flat, cx))))
             .child(div().pl_1().child(Icon::new(IconName::Search).small().text_color(muted)));
 
         let field = Input::new(&self.search_line)
@@ -1688,7 +1754,7 @@ impl Platzwart {
                             .flex_1()
                             .min_w(px(260.))
                             .gap_1()
-                            .child(label("Suchbegriffe – einer pro Zeile, ein Treffer genügt"))
+                            .child(label(tr!("Search terms – one per line, one match is enough")))
                             .child(Textarea::new(&self.terms)),
                     )
                     .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone()))
@@ -1696,8 +1762,8 @@ impl Platzwart {
                         v_flex()
                             .gap_2()
                             .pt_4()
-                            .child(Button::new("search-reset").small().label("Zurücksetzen").on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx))))
-                            .child(Button::new("search-close").small().icon(Icon::new(IconName::ChevronUp)).label("Einklappen").on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
+                            .child(Button::new("search-reset").small().label(tr!("Reset")).on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx))))
+                            .child(Button::new("search-close").small().icon(Icon::new(IconName::ChevronUp)).label(tr!("Collapse")).on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
                     ),
             )
             .into_any_element()
@@ -1710,13 +1776,13 @@ impl Platzwart {
             Button::new("scan")
                 .ghost()
                 .icon(Icon::new(IconName::CircleStop))
-                .tooltip("Scan abbrechen")
+                .tooltip(tr!("Cancel scan"))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_scan(cx)))
         } else {
             Button::new("scan")
                 .ghost()
                 .icon(Icon::new(IconName::RefreshCw))
-                .tooltip("Neu scannen")
+                .tooltip(tr!("Scan again"))
                 .on_click(cx.listener(|this, _, window, cx| this.start_scan(window, cx)))
         };
         let nav = |id: &'static str, icon: IconName, tooltip: &'static str, enabled: bool| {
@@ -1734,15 +1800,15 @@ impl Platzwart {
             .pb_1()
             .gap_1()
             .child(
-                nav("back", IconName::ArrowLeft, "Zurück (Alt+←)", !self.back.is_empty())
+                nav("back", IconName::ArrowLeft, tr!("Back (Alt+←)"), !self.back.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.go_history(false, window, cx))),
             )
             .child(
-                nav("forward", IconName::ArrowRight, "Vor (Alt+→)", !self.forward.is_empty())
+                nav("forward", IconName::ArrowRight, tr!("Forward (Alt+→)"), !self.forward.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.go_history(true, window, cx))),
             )
             .child(
-                nav("up", IconName::ArrowUp, "Übergeordneter Ordner (Alt+↑)", has_parent)
+                nav("up", IconName::ArrowUp, tr!("Parent folder (Alt+↑)"), has_parent)
                     .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
             )
             .child(scan_button)
@@ -1758,7 +1824,7 @@ impl Platzwart {
             .into_any_element()
     }
 
-    /// The command bar: "Neu", the clipboard and file commands on the
+    /// The command bar: "New", the clipboard and file commands on the
     /// selection, sorting, the view, more, and the details panel.
     fn render_command_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
@@ -1783,17 +1849,17 @@ impl Platzwart {
                     }
                 }))
         };
-        let cut = command("cut", IconName::Scissors, "Ausschneiden (Strg+X)", Command::Cut, first);
-        let copy = command("copy", IconName::Copy, "Kopieren (Strg+C)", Command::Copy, first);
-        let paste = command("paste", IconName::ClipboardPaste, "Einfügen (Strg+V)", Command::Paste, in_folder.then_some(current));
-        let rename = command("rename", IconName::TextCursorInput, "Umbenennen (F2)", Command::Rename, one);
-        let delete = command("delete", IconName::Trash, "In den Papierkorb (Entf)", Command::Trash, first);
+        let cut = command("cut", IconName::Scissors, tr!("Cut (Ctrl+X)"), Command::Cut, first);
+        let copy = command("copy", IconName::Copy, tr!("Copy (Ctrl+C)"), Command::Copy, first);
+        let paste = command("paste", IconName::ClipboardPaste, tr!("Paste (Ctrl+V)"), Command::Paste, in_folder.then_some(current));
+        let rename = command("rename", IconName::TextCursorInput, tr!("Rename (F2)"), Command::Rename, one);
+        let delete = command("delete", IconName::Trash, tr!("Move to Recycle Bin (Del)"), Command::Trash, first);
 
         let table = self.table().cloned();
         let sort = Button::new("sort")
             .ghost()
             .icon(Icon::new(IconName::ArrowDownUp))
-            .label("Sortieren")
+            .label(tr!("Sort"))
             .dropdown_caret(true)
             .disabled(table.is_none())
             .dropdown_menu(move |menu, _, cx| {
@@ -1812,7 +1878,7 @@ impl Platzwart {
                         });
                     }))
                 });
-                [("Aufsteigend", false), ("Absteigend", true)].into_iter().fold(menu.separator(), |menu, (label, down)| {
+                [(tr!("Ascending"), false), (tr!("Descending"), true)].into_iter().fold(menu.separator(), |menu, (label, down)| {
                     let table = table.clone();
                     menu.item(PopupMenuItem::new(label).checked(descending == down).on_click(move |_, _, cx| {
                         table.update(cx, |t, cx| {
@@ -1825,41 +1891,40 @@ impl Platzwart {
             });
 
         let grouped = self.table().is_some_and(|t| t.read(cx).delegate().is_grouped());
-        let panels = [(PanelKind::Folders, "Ordner"), (PanelKind::Treemap, "Treemap"), (PanelKind::Details, "Details")]
-            .map(|(kind, label)| (kind, label, self.panel_open(kind, cx)));
+        let panels = PanelKind::ALL.map(|kind| (kind, self.panel_open(kind, cx)));
         let view = Button::new("view")
             .ghost()
             .icon(Icon::new(IconName::LayoutList))
-            .label("Ansicht")
+            .label(tr!("View"))
             .dropdown_caret(true)
             .dropdown_menu({
                 let weak = weak.clone();
                 move |menu, _, cx| {
                     let w = weak.clone();
                     let menu = menu
-                        .item(PopupMenuItem::new("Nach Aktualität gruppieren").checked(grouped).on_click(move |_, _, cx| {
+                        .item(PopupMenuItem::new(tr!("Group by date modified")).checked(grouped).on_click(move |_, _, cx| {
                             w.update(cx, |this, cx| this.toggle_grouping(cx)).ok();
                         }))
-                        .item(PopupMenuItem::new("Trennlinien").checked(lines::enabled(cx)).on_click(|_, window, cx| {
+                        .item(PopupMenuItem::new(tr!("Separator lines")).checked(lines::enabled(cx)).on_click(|_, window, cx| {
                             lines::set(!lines::enabled(cx), cx);
                             window.refresh();
                         }))
                         .separator();
                     let chosen = appearance::design(cx);
                     let menu = appearance::Design::ALL.into_iter().fold(menu, |menu, design| {
-                        menu.item(PopupMenuItem::new(format!("Design: {}", design.label())).checked(chosen == design).on_click(
+                        menu.item(PopupMenuItem::new(tr!("Theme: {name}", name = design.label())).checked(chosen == design).on_click(
                             move |_, window, cx| appearance::set(design, window, cx),
                         ))
                     })
                     .separator();
-                    let menu = panels.iter().fold(menu, |menu, &(kind, label, open)| {
+                    let menu = panels.iter().fold(menu, |menu, &(kind, open)| {
                         let w = weak.clone();
-                        menu.item(PopupMenuItem::new(label).checked(open).on_click(move |_, window, cx| {
+                        menu.item(PopupMenuItem::new(kind.label()).checked(open).on_click(move |_, window, cx| {
                             w.update(cx, |this, cx| this.set_panel_open(kind, !open, window, cx)).ok();
                         }))
                     });
                     let w = weak.clone();
-                    menu.item(PopupMenuItem::new("Weiteres Dateien-Panel").on_click(move |_, window, cx| {
+                    menu.item(PopupMenuItem::new(tr!("Another Files panel")).on_click(move |_, window, cx| {
                         w.update(cx, |this, cx| this.add_file_view(window, cx)).ok();
                     }))
                 }
@@ -1870,7 +1935,7 @@ impl Platzwart {
         let more = Button::new("more")
             .ghost()
             .icon(Icon::new(IconName::Ellipsis))
-            .tooltip("Weitere Befehle")
+            .tooltip(tr!("More commands"))
             .disabled(target.is_none())
             .dropdown_menu({
                 let weak = weak.clone();
@@ -1883,12 +1948,12 @@ impl Platzwart {
                         })
                     };
                     let menu = menu
-                        .item(item("Als Archiv packen …", Command::Archive))
-                        .item(item("Pfad kopieren", Command::CopyPath))
+                        .item(item(tr!("Compress to archive…"), Command::Archive))
+                        .item(item(tr!("Copy as path"), Command::CopyPath))
                         .item(item(shell::reveal_label(), Command::Reveal))
                         .separator()
-                        .item(item("Neu einlesen", Command::Rescan));
-                    if shell::HAS_PROPERTIES { menu.separator().item(item("Eigenschaften", Command::Properties)) } else { menu }
+                        .item(item(tr!("Rescan"), Command::Rescan));
+                    if shell::HAS_PROPERTIES { menu.separator().item(item(tr!("Properties"), Command::Properties)) } else { menu }
                 }
             });
 
@@ -1896,7 +1961,7 @@ impl Platzwart {
         let details = Button::new("details")
             .ghost()
             .icon(Icon::new(IconName::PanelRight))
-            .label("Details")
+            .label(PanelKind::Details.label())
             .selected(details_open)
             .on_click(cx.listener(move |this, _, window, cx| this.set_panel_open(PanelKind::Details, !details_open, window, cx)));
 
@@ -1958,7 +2023,7 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
                         dirs
                     };
                     if folders.is_empty() {
-                        return menu.item(PopupMenuItem::new("Keine Unterordner").disabled(true));
+                        return menu.item(PopupMenuItem::new(tr!("No subfolders")).disabled(true));
                     }
                     folders.into_iter().fold(menu.scrollable(true).max_h(px(480.)), |menu, (child, name)| {
                         let app = app.clone();
@@ -1993,7 +2058,7 @@ impl Render for Platzwart {
             (None, None) => String::new(),
         };
         let archive = self.archive_jobs.first().map(|job| job.status());
-        let exclusions_note = self.exclusions.as_ref().map(|_| "Ausschlüsse aktiv");
+        let exclusions_note = self.exclusions.as_ref().map(|_| tr!("Exclusions active"));
 
         let toolbar = self.render_toolbar(window, cx);
         let search_card = self.search_expanded.then(|| self.render_search_card(cx));
@@ -2013,7 +2078,7 @@ impl Render for Platzwart {
                     .cursor_pointer()
                     .text_color(theme.warning)
                     .child(format!("{note} ×"))
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Klicken, um die Ausschlüsse auszuschalten").build(window, cx))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr!("Click to turn the exclusions off")).build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.exclusion_editor.update(cx, |e, cx| e.set_active(false, cx));
                     }))
@@ -2025,7 +2090,7 @@ impl Render for Platzwart {
                     .gap_2()
                     .text_color(theme.foreground)
                     .child(status)
-                    .child(Button::new("archive-stop").xsmall().label("Abbrechen").on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
+                    .child(Button::new("archive-stop").xsmall().label(tr!("Cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
             }))
             .child(div().flex_shrink_0().child(scan));
 
@@ -2034,7 +2099,7 @@ impl Render for Platzwart {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
                 let ctrl = k.modifiers.control || k.modifiers.platform;
-                // F5 reads the folder shown again (on "Dieser PC": everything).
+                // F5 reads the folder shown again (on "This PC": everything).
                 if k.key == "f5" && !ctrl {
                     let current = this.current;
                     if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {
@@ -2073,7 +2138,7 @@ impl Render for Platzwart {
             )
             .bg(theme.background)
             .text_color(theme.foreground)
-            // First, so its capture listener sees Strg + wheel before any list.
+            // First, so its capture listener sees Ctrl + wheel before any list.
             .child(zoom::wheel_listener())
             .child(toolbar)
             .children(search_card)

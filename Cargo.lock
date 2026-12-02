@@ -5456,7 +5456,10 @@ dependencies = [
  "platzwart-archive",
  "platzwart-core",
  "platzwart-shell",
+ "regex",
+ "serde_json",
  "smallvec",
+ "sys-locale",
  "trash",
  "windows-sys 0.61.2",
 ]

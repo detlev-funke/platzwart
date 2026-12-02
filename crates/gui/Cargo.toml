@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde_json = "1"
+sys-locale = "0.3"
 platzwart-core.workspace = true
 gpui-kit.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -17,6 +19,7 @@ smallvec = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_System_Registry",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -25,5 +28,6 @@ windows-sys = { version = "0.61", features = [
 embed-resource = "3"
 
 [dev-dependencies]
+regex = "1"
 # Headless windows for UI tests (no window ever appears on screen).
 gpui-kit = { workspace = true, features = ["test-support"] }
