@@ -59,6 +59,15 @@ const SEARCH_DELAY: Duration = Duration::from_millis(300);
 /// A folder that changed outside the app is read again only up to this
 /// many entries below it.
 const MAX_LIVE_RESCAN: u64 = 200_000;
+/// Changes from the watcher handled per tick; more wait for the next one.
+const MAX_CHANGES_PER_TICK: usize = 2_000;
+
+/// When the flat list was built, for which tree, and how long it took.
+struct FlatBuilt {
+    at: std::time::Instant,
+    structure: u64,
+    cost: Duration,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelKind {
@@ -132,6 +141,8 @@ pub struct Platzwart {
     scan_time: Option<Duration>,
     scan_cancelled: bool,
     last_version: u64,
+    /// The tree's structure version the lists were last rebuilt for.
+    last_structure: u64,
 
     icons: SharedIcons,
     on_command: CommandHandler,
@@ -172,7 +183,7 @@ pub struct Platzwart {
     flat: bool,
     /// When the flat list was last put together (it follows a growing tree,
     /// but not on every tick).
-    flat_built: Option<(std::time::Instant, u64)>,
+    flat_built: Option<FlatBuilt>,
     /// Folders shown before (back) and after going back (forward), like Explorer.
     back: Vec<NodeId>,
     forward: Vec<NodeId>,
@@ -347,6 +358,7 @@ impl Platzwart {
             scan_time: None,
             scan_cancelled: false,
             last_version: 0,
+            last_structure: 0,
             icons,
             on_command,
             on_drop,
@@ -566,8 +578,8 @@ impl Platzwart {
     }
 
     /// Pull scan results and search hits into the views.
-    /// Follows changes made outside the app in the folders the lists show
-    /// (in "Flat" mode: everything below the folder): a changed file gets its
+    /// Follows changes made outside the app in the folders the lists show: a
+    /// changed file gets its
     /// new size at once, a removed one goes; for new or renamed entries the
     /// folder is read again half a second after it calmed down (unless it
     /// holds very much below it – then F5 does it).
@@ -579,14 +591,17 @@ impl Platzwart {
                 .enumerate()
                 .filter_map(|(ix, view)| match view.table.read(cx).delegate().mode() {
                     ListMode::Folder(id) if *id != tree.root() => Some((tree.path(*id), false)),
-                    ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some((tree.path(self.current), true)),
+                    // Flat as well: only the folder itself (a whole subtree, say
+                    // C:\, never rests).
+                    ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some((tree.path(self.current), false)),
                     _ => None,
                 })
                 .collect()
         };
         let Some(watcher) = self.watcher.as_mut() else { return };
         watcher.set(&dirs);
-        let changes = watcher.changes();
+        // A burst of changes is taken a slice per tick, the rest next time.
+        let changes = watcher.changes(MAX_CHANGES_PER_TICK);
         let now = std::time::Instant::now();
         let parent = |p: &std::path::Path| p.parent().map(std::path::Path::to_path_buf);
         for change in changes {
@@ -701,20 +716,32 @@ impl Platzwart {
             self.open_soon = Some(node);
             cx.notify();
         }
-        // The flat list follows a growing tree, at most every second and a half.
+        // The flat list follows a growing tree – at most every second and a
+        // half, and never more often than ten times its own building time.
+        let structure = tree.borrow().structure_version();
         if self.flat
             && self.search.is_none()
-            && self.flat_built.is_some_and(|(at, built)| built != tree.borrow().version() && at.elapsed() > Duration::from_millis(1500))
+            && self.flat_built.as_ref().is_some_and(|built| {
+                built.structure != structure && built.at.elapsed() > Duration::from_millis(1500).max(built.cost * 10)
+            })
         {
             self.refresh_list(self.active, cx);
         }
         let version = tree.borrow().version();
         if version != self.last_version {
             self.last_version = version;
-            self.folders.update(cx, |f, cx| f.refresh(cx));
+            // Entries came or went: rebuild the lists (a flat one is rebuilt
+            // above, at its own pace). Only sizes changed: just draw again.
+            let rebuild = structure != self.last_structure;
+            self.last_structure = structure;
+            if rebuild {
+                self.folders.update(cx, |f, cx| f.refresh(cx));
+            }
             for view in &self.views {
                 view.table.update(cx, |t, cx| {
-                    t.delegate_mut().rebuild();
+                    if rebuild && !matches!(t.delegate().mode(), ListMode::Flat(_)) {
+                        t.delegate_mut().rebuild();
+                    }
                     cx.notify();
                 });
             }
@@ -852,13 +879,8 @@ impl Platzwart {
     fn refresh_list(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let Some(view) = self.views.get(ix) else { return };
-        let mode = if self.flat {
-            let entries = self.flat_entries(&tree.borrow());
-            self.flat_built = Some((std::time::Instant::now(), tree.borrow().version()));
-            ListMode::Flat(entries)
-        } else {
-            ListMode::Folder(self.current)
-        };
+        let started = std::time::Instant::now();
+        let mode = if self.flat { ListMode::Flat(self.flat_entries(&tree.borrow())) } else { ListMode::Folder(self.current) };
         view.table.update(cx, |t, cx| {
             let list = t.delegate_mut();
             let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
@@ -870,6 +892,10 @@ impl Platzwart {
             }
             cx.notify();
         });
+        if self.flat {
+            let structure = tree.borrow().structure_version();
+            self.flat_built = Some(FlatBuilt { at: std::time::Instant::now(), structure, cost: started.elapsed() });
+        }
     }
 
     /// The entries of the flat list: the files below the folder shown, or

@@ -108,6 +108,9 @@ pub struct FsTree {
     /// Entries that could not be read so far.
     pub errors: u64,
     version: u64,
+    /// Like `version`, but only for changes of which entries exist (not of
+    /// sizes): lists need to be rebuilt only then.
+    structure: u64,
 }
 
 impl FsTree {
@@ -124,6 +127,7 @@ impl FsTree {
             filter: None,
             errors: 0,
             version: 0,
+            structure: 0,
         };
         tree.push(NO_NODE, "", NodeKind::Dir, 0, 0);
         let first = tree.nodes.len() as NodeId;
@@ -240,6 +244,7 @@ impl FsTree {
             self.complete(id);
         }
         self.version += 1;
+        self.structure += 1;
     }
 
     /// Hide what `exclusions` leave out, and count sizes, files and folders
@@ -253,6 +258,7 @@ impl FsTree {
         self.filter = filter;
         self.recount();
         self.version += 1;
+        self.structure += 1;
     }
 
     /// Recompute hidden flags and all directory totals from the leaves.
@@ -341,6 +347,7 @@ impl FsTree {
             self.complete(id);
         }
         self.version += 1;
+        self.structure += 1;
     }
 
     /// A file changed outside the app: its new size and time. The totals
@@ -429,6 +436,7 @@ impl FsTree {
         }
         self.tokens[ix] = id;
         self.version += 1;
+        self.structure += 1;
         Some(token)
     }
 
@@ -440,6 +448,7 @@ impl FsTree {
         node.name_offset = name_offset;
         node.name_len = new_name.len() as u32;
         self.version += 1;
+        self.structure += 1;
     }
 
     /// `id`, its parent, and so on up to the virtual root.
@@ -466,6 +475,12 @@ impl FsTree {
     /// Changes with every applied listing; cheap way to see if the tree grew.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Changes when entries appear, go, are renamed or hidden – not when only
+    /// a size changes (see [`FsTree::update_file`]).
+    pub fn structure_version(&self) -> u64 {
+        self.structure
     }
 
     pub fn is_complete(&self) -> bool {

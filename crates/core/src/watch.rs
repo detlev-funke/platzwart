@@ -62,9 +62,10 @@ impl Watcher {
         }
     }
 
-    /// What happened since the last call.
-    pub fn changes(&self) -> Vec<Change> {
-        self.rx.try_iter().collect()
+    /// What happened since the last call, at most `max` changes (the rest
+    /// waits for the next call).
+    pub fn changes(&self, max: usize) -> Vec<Change> {
+        self.rx.try_iter().take(max).collect()
     }
 }
 
@@ -91,7 +92,7 @@ mod tests {
     fn wait_for(watcher: &Watcher, wanted: impl Fn(&Change) -> bool) -> bool {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(2) {
-            if watcher.changes().iter().any(&wanted) {
+            if watcher.changes(usize::MAX).iter().any(&wanted) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(20));
