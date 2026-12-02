@@ -19,6 +19,7 @@ mod archive_dialog;
 mod assets;
 mod favorites;
 mod icons;
+mod layout;
 mod lines;
 mod file_list;
 mod files_panel;

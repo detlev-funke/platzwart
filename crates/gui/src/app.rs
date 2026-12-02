@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelId, panel_handle};
+use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PaneRef, PanelId, panel_handle};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::table::{TableEvent, TableState};
@@ -45,6 +45,7 @@ use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
 use crate::appearance;
 use crate::default_explorer;
+use crate::layout::Layout;
 use crate::lines;
 use crate::zoom;
 use gpui_kit::component::Disableable as _;
@@ -190,6 +191,8 @@ pub struct Platzwart {
     history: undo::History,
     /// Bulk renaming; docked at the bottom while in use.
     rename: Entity<RenamePanel>,
+    /// The layout as last written to disk, to write only changes.
+    layout_saved: String,
     _ticker: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -385,11 +388,13 @@ impl Platzwart {
             refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
             rename: rename.clone(),
+            layout_saved: String::new(),
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
         app.start_scan(window, cx);
         app.new_view(window, cx);
+        app.restore_layout(window, cx);
         window.focus(&app.folders.focus_handle(cx), cx);
         app
     }
@@ -654,6 +659,7 @@ impl Platzwart {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.save_layout(cx);
         let Some(tree) = self.tree.clone() else { return };
         self.follow_changes(&tree, cx);
         let mut busy = !self.archive_jobs.is_empty();
@@ -1931,6 +1937,73 @@ impl Platzwart {
                 }
             }
         });
+    }
+
+    // --- layout ----------------------------------------------------------------
+
+    /// Which panels are open and how big the docks are, as shown now.
+    fn current_layout(&self, cx: &App) -> Layout {
+        let dock = self.dock.read(cx);
+        let size = |p: DockPlacement| dock.has_dock(p).then(|| dock.dock_size(p)).flatten().map(|s| s.as_f32());
+        let right_split = dock
+            .layout(DockPlacement::Right)
+            .and_then(|tree| match tree.root().kind() {
+                PaneRef::Split { sizes, .. } => sizes.iter().map(|s| s.map(|s| s.as_f32())).collect::<Option<Vec<f32>>>(),
+                PaneRef::Tabs { .. } => None,
+            })
+            .unwrap_or_default();
+        Layout {
+            left: size(DockPlacement::Left),
+            right: size(DockPlacement::Right),
+            bottom: size(DockPlacement::Bottom),
+            folders: self.panel_open(PanelKind::Folders, cx),
+            treemap: self.panel_open(PanelKind::Treemap, cx),
+            details: self.panel_open(PanelKind::Details, cx),
+            right_split,
+        }
+    }
+
+    /// Writes the layout when it changed (checked on every tick).
+    fn save_layout(&mut self, cx: &App) {
+        let layout = self.current_layout(cx);
+        let text = layout.to_text();
+        if text != self.layout_saved {
+            layout.save();
+            self.layout_saved = text;
+        }
+    }
+
+    /// Back to the layout of the last run (at startup).
+    fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = Layout::load() else { return };
+        for (kind, open) in [
+            (PanelKind::Folders, layout.folders),
+            (PanelKind::Treemap, layout.treemap),
+            (PanelKind::Details, layout.details),
+        ] {
+            if !open {
+                self.set_panel_open(kind, false, window, cx);
+            }
+        }
+        self.dock.update(cx, |area, cx| {
+            for (placement, size) in
+                [(DockPlacement::Left, layout.left), (DockPlacement::Right, layout.right), (DockPlacement::Bottom, layout.bottom)]
+            {
+                if let Some(size) = size
+                    && area.has_dock(placement)
+                {
+                    area.set_dock_size(placement, px(size), window, cx);
+                }
+            }
+            let split = area.layout(DockPlacement::Right).and_then(|tree| match tree.root().kind() {
+                PaneRef::Split { children, .. } if children.len() == layout.right_split.len() => Some(tree.root().id()),
+                _ => None,
+            });
+            if let Some(node) = split {
+                area.set_split_sizes(node, layout.right_split.iter().map(|&s| px(s)).collect(), window, cx);
+            }
+        });
+        self.layout_saved = layout.to_text();
     }
 
     // --- panels ----------------------------------------------------------------
