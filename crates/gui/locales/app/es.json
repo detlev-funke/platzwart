@@ -51,9 +51,6 @@
   "User folder ({name})": "Carpeta de usuario ({name})",
   "Settings": "Configuración",
   "Another Files panel": "Otro panel Archivos",
-  "Appearance": "Apariencia",
-  "Separator lines in list and tree": "Líneas separadoras en la lista y el árbol",
-  "Zoom – also with Ctrl + mouse wheel": "Zoom – también con Ctrl + rueda del ratón",
   "{n} drives": "{n} unidades",
   "{n} drives|one": "{n} unidad",
   "{n} files": "{n} archivos",
@@ -100,5 +97,12 @@
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Caché de contenido: {n} archivos, {unpacked} en {used} de {budget}",
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Caché de contenido: {n} archivo, {unpacked} en {used} de {budget}",
   "last search: {memory} of {files} files from memory": "última búsqueda: {memory} de {files} archivos desde memoria",
-  "Content search: keep file contents in memory (compressed)": "Búsqueda de contenido: mantener el contenido en memoria (comprimido)"
+  "Content search: keep file contents in memory (compressed)": "Búsqueda de contenido: mantener el contenido en memoria (comprimido)",
+  "Language": "Idioma",
+  "Like the system": "Como el sistema",
+  "Restart now": "Reiniciar ahora",
+  "System ({language})": "Sistema ({language})",
+  "Takes effect when Platzwart starts again.": "Se aplica cuando Platzwart se inicie de nuevo.",
+  "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom: {percent} % – también Ctrl + rueda del ratón",
+  "{percent} % (normal)": "{percent} % (normal)"
 }

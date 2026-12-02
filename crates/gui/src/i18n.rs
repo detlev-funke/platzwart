@@ -142,10 +142,60 @@ pub fn date_format() -> &'static str {
     }
 }
 
-fn detect() -> &'static str {
-    let wanted = std::env::var("PLATZWART_LANG").ok().or_else(sys_locale::get_locale).unwrap_or_default();
-    let code = wanted.split(['-', '_']).next().unwrap_or_default().to_lowercase();
+/// The languages by their own names, for choosing.
+pub const LANGUAGE_NAMES: [(&str, &str); 7] = [
+    ("en", "English"),
+    ("de", "Deutsch"),
+    ("es", "Español"),
+    ("fr", "Français"),
+    ("it", "Italiano"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+];
+
+/// The language chosen in the settings, `None`: the system's. Read when
+/// the app starts, so a change applies from the next start.
+pub fn chosen() -> Option<&'static str> {
+    let text = if cfg!(test) { None } else { language_file().and_then(|f| std::fs::read_to_string(f).ok()) }?;
+    let code = text.trim().to_lowercase();
+    LANGUAGES.into_iter().find(|l| *l == code)
+}
+
+pub fn set_chosen(language: Option<&str>) {
+    let Some(file) = language_file().filter(|_| !cfg!(test)) else { return };
+    match language {
+        Some(code) => {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(file, format!("{code}\n"));
+        }
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+fn language_file() -> Option<std::path::PathBuf> {
+    platzwart_core::browse::config_dir().map(|d| d.join("sprache.txt"))
+}
+
+/// The system's language, as far as Platzwart has it (else English).
+pub fn system_language() -> &'static str {
+    supported(&sys_locale::get_locale().unwrap_or_default())
+}
+
+fn supported(locale: &str) -> &'static str {
+    let code = locale.split(['-', '_']).next().unwrap_or_default().to_lowercase();
     LANGUAGES.into_iter().find(|l| *l == code).unwrap_or("en")
+}
+
+/// `PLATZWART_LANG`, else the language chosen, else the system's.
+fn detect() -> &'static str {
+    match std::env::var("PLATZWART_LANG") {
+        Ok(wanted) => supported(&wanted),
+        Err(_) => chosen().unwrap_or_else(system_language),
+    }
 }
 
 fn load(lang: &str) -> HashMap<&'static str, &'static str> {
@@ -161,7 +211,12 @@ fn load(lang: &str) -> HashMap<&'static str, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, LANGUAGES, plural_form, sources};
+    use super::{Form, LANGUAGES, plural_form, sources, supported};
+
+    #[test]
+    fn locales_to_languages() {
+        assert_eq!((supported("de-DE"), supported("pl_PL"), supported("ja-JP"), supported("")), ("de", "pl", "en", "en"));
+    }
     use std::collections::{BTreeSet, HashMap};
 
     /// Every `tr!` and `trn!` text in the sources, with the dictionary keys

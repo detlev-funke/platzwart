@@ -32,6 +32,7 @@ use platzwart_shell::{FileOp, OpUi};
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::console_panel::{self, ConsolePanel};
+use crate::i18n;
 use crate::tiles;
 use crate::preview_panel::PreviewPanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
@@ -58,6 +59,8 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 
+/// The zoom steps the View menu offers, in percent.
+const ZOOM_STEPS: [u32; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 /// How often scan results and search hits are pulled into the views.
 const TICK: Duration = Duration::from_millis(150);
 /// Time per tick spent applying scan results, so the UI stays responsive.
@@ -180,7 +183,6 @@ pub struct Platzwart {
     settings_open: bool,
     /// When a click outside closed the settings card.
     settings_closed_at: Option<std::time::Instant>,
-    zoom_slider: Entity<SliderState>,
     /// Memory for file contents between content searches (a step of [`content_memory::STEPS_MB`]).
     cache_slider: Entity<SliderState>,
     /// What Explorer's menu was last read ahead for: selection and folder shown.
@@ -249,9 +251,6 @@ impl Platzwart {
 
         let tile_slider = cx.new(|_| {
             SliderState::new().min(tiles::MIN_SIZE).max(tiles::MAX_SIZE).step(8.).default_value(tiles::view().size)
-        });
-        let zoom_slider = cx.new(|_| {
-            SliderState::new().min(zoom::MIN * 100.).max(zoom::MAX * 100.).step(5.).default_value(100.)
         });
         let cache_step = content_memory::step_of(content_memory::size_mb(cx)) as f32;
         let cache_slider = cx.new(|_| {
@@ -387,12 +386,6 @@ impl Platzwart {
                 ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
                 ExclusionEditorEvent::Reset => this.reset_search(window, cx),
             }),
-            cx.subscribe_in(&zoom_slider, window, |_, _, event: &SliderEvent, window, cx| {
-                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                if let SliderValue::Single(percent) = value {
-                    zoom::set(percent / 100.0, window, cx);
-                }
-            }),
             cx.subscribe(&tile_slider, |this, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
                 if let SliderValue::Single(size) = value
@@ -473,7 +466,6 @@ impl Platzwart {
             open_soon: None,
             settings_open: false,
             settings_closed_at: None,
-            zoom_slider,
             cache_slider,
             last_content_search: None,
             explorer_prepared: None,
@@ -2371,10 +2363,7 @@ impl Platzwart {
             return;
         }
         self.settings_open = !self.settings_open;
-        if self.settings_open {
-            let percent = zoom::factor(cx) * 100.0;
-            self.zoom_slider.update(cx, |s, cx| s.set_value(percent, window, cx));
-        }
+        let _ = window;
         cx.notify();
     }
 
@@ -2419,6 +2408,61 @@ impl Platzwart {
             .into_any_element()
     }
 
+    /// The language: the system's, or one chosen (from the next start on).
+    fn render_language_choice(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chosen = i18n::chosen();
+        let current = i18n::language();
+        let name_of = |code: &str| i18n::LANGUAGE_NAMES.iter().find(|(c, _)| *c == code).map_or(code.to_string(), |(_, n)| n.to_string());
+        let label = match chosen {
+            Some(code) => name_of(code),
+            None => tr!("System ({language})", language = name_of(i18n::system_language())),
+        };
+        // Takes effect at the next start: then offer that start.
+        let wanted = chosen.unwrap_or_else(i18n::system_language);
+        let pending = wanted != current;
+        let weak = cx.entity().downgrade();
+        let menu = Button::new("language")
+            .small()
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let chosen = i18n::chosen();
+                let weak_system = weak.clone();
+                let menu = menu.item(
+                    PopupMenuItem::new(tr!("Like the system")).checked(chosen.is_none()).on_click(move |_, _, cx| {
+                        i18n::set_chosen(None);
+                        weak_system.update(cx, |_, cx| cx.notify()).ok();
+                    }),
+                );
+                i18n::LANGUAGE_NAMES.iter().fold(menu.separator(), |menu, &(code, name)| {
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(name).checked(chosen == Some(code)).on_click(move |_, _, cx| {
+                        i18n::set_chosen(Some(code));
+                        weak.update(cx, |_, cx| cx.notify()).ok();
+                    }))
+                })
+            });
+        v_flex()
+            .gap_1()
+            .child(h_flex().child(menu))
+            .when(pending, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(tr!("Takes effect when Platzwart starts again.")))
+                        .child(Button::new("restart").xsmall().primary().label(tr!("Restart now")).on_click(|_, _, cx| {
+                            if let Ok(exe) = std::env::current_exe()
+                                && std::process::Command::new(exe).spawn().is_ok()
+                            {
+                                cx.quit();
+                            }
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let button = Button::new("settings")
@@ -2429,7 +2473,6 @@ impl Platzwart {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         let card = self.settings_open.then(|| {
             let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
-            let percent = (zoom::factor(cx) * 100.0).round();
             let cache_mb = content_memory::size_mb(cx);
             let cache_line = content_memory::status_line(self.last_content_search, cx);
             deferred(
@@ -2463,23 +2506,8 @@ impl Platzwart {
                             cx.notify();
                         }
                     }))
-                    .child(heading(tr!("Appearance")))
-                    .child(h_flex().gap_1().children(appearance::Design::ALL.into_iter().enumerate().map(|(ix, design)| {
-                        Button::new(("design", ix))
-                            .small()
-                            .label(design.label())
-                            .selected(appearance::design(cx) == design)
-                            .on_click(move |_, window, cx| appearance::set(design, window, cx))
-                    })))
-                    .child(
-                        Checkbox::new("lines")
-                            .label(tr!("Separator lines in list and tree"))
-                            .checked(lines::enabled(cx))
-                            .on_click(|checked: &bool, window, cx| {
-                                lines::set(*checked, cx);
-                                window.refresh();
-                            }),
-                    )
+                    .child(heading(tr!("Language")))
+                    .child(self.render_language_choice(cx))
                     .when(default_explorer::SUPPORTED, |this| {
                         this.child(div().h(px(4.))).child(heading(tr!("System"))).child(
                             Checkbox::new("default-explorer")
@@ -2505,19 +2533,7 @@ impl Platzwart {
                                 cx.notify();
                             }))),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line))
-                    .child(div().h(px(4.)))
-                    .child(heading(tr!("Zoom – also with Ctrl + mouse wheel")))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Slider::new(&self.zoom_slider)))
-                            .child(div().w(px(44.)).text_right().child(format!("{percent} %")))
-                            .child(Button::new("zoom-reset").xsmall().label("100 %").on_click(cx.listener(|this, _, window, cx| {
-                                zoom::set(1.0, window, cx);
-                                this.zoom_slider.update(cx, |s, cx| s.set_value(100.0, window, cx));
-                            }))),
-                    ),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line)),
             )
             .with_priority(1)
         });
@@ -3052,9 +3068,18 @@ impl Platzwart {
             .dropdown_caret(true)
             .dropdown_menu({
                 let weak = weak.clone();
-                move |menu, _, cx| {
+                move |menu, window, cx| {
                     let tiled = tiles::view().tiles;
                     let (w1, w2) = (weak.clone(), weak.clone());
+                    let percent = (zoom::factor(cx) * 100.0).round() as u32;
+                    let zoom_menu = move |menu: gpui_kit::component::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
+                        ZOOM_STEPS.iter().fold(menu, |menu, &step| {
+                            let label = if step == 100 { tr!("{percent} % (normal)", percent = step) } else { format!("{step} %") };
+                            menu.item(PopupMenuItem::new(label).checked(step == percent).on_click(move |_, window, cx| {
+                                zoom::set(step as f32 / 100.0, window, cx)
+                            }))
+                        })
+                    };
                     let menu = menu
                         .item(PopupMenuItem::new(tr!("Details")).icon(IconName::LayoutList).checked(!tiled).on_click(move |_, _, cx| {
                             w1.update(cx, |this, cx| this.set_tiles(false, cx)).ok();
@@ -3079,6 +3104,7 @@ impl Platzwart {
                             move |_, window, cx| appearance::set(design, window, cx),
                         ))
                     })
+                    .submenu(tr!("Zoom: {percent} % – also Ctrl + mouse wheel", percent = percent), window, cx, zoom_menu)
                     .separator();
                     let menu = panels.iter().fold(menu, |menu, &(kind, open)| {
                         let w = weak.clone();

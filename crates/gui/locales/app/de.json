@@ -51,9 +51,6 @@
   "User folder ({name})": "Benutzerordner ({name})",
   "Settings": "Einstellungen",
   "Another Files panel": "Weiteres Dateien-Panel",
-  "Appearance": "Darstellung",
-  "Separator lines in list and tree": "Trennlinien in Liste und Baum",
-  "Zoom – also with Ctrl + mouse wheel": "Zoom – auch mit Strg + Mausrad",
   "{n} drives": "{n} Laufwerke",
   "{n} drives|one": "{n} Laufwerk",
   "{n} files": "{n} Dateien",
@@ -100,5 +97,12 @@
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Inhalts-Cache: {n} Dateien, {unpacked} in {used} von {budget}",
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Inhalts-Cache: {n} Datei, {unpacked} in {used} von {budget}",
   "last search: {memory} of {files} files from memory": "letzte Suche: {memory} von {files} Dateien aus dem Speicher",
-  "Content search: keep file contents in memory (compressed)": "Inhaltssuche: Dateiinhalte im Speicher behalten (komprimiert)"
+  "Content search: keep file contents in memory (compressed)": "Inhaltssuche: Dateiinhalte im Speicher behalten (komprimiert)",
+  "Language": "Sprache",
+  "Like the system": "Wie das System",
+  "Restart now": "Jetzt neu starten",
+  "System ({language})": "System ({language})",
+  "Takes effect when Platzwart starts again.": "Wirkt, sobald Platzwart neu startet.",
+  "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom: {percent} % – auch Strg + Mausrad",
+  "{percent} % (normal)": "{percent} % (normal)"
 }

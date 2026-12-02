@@ -51,9 +51,6 @@
   "User folder ({name})": "Dossier utilisateur ({name})",
   "Settings": "Paramètres",
   "Another Files panel": "Autre panneau Fichiers",
-  "Appearance": "Apparence",
-  "Separator lines in list and tree": "Lignes de séparation dans la liste et l'arborescence",
-  "Zoom – also with Ctrl + mouse wheel": "Zoom – aussi avec Ctrl + molette de la souris",
   "{n} drives": "{n} lecteurs",
   "{n} drives|one": "{n} lecteur",
   "{n} files": "{n} fichiers",
@@ -100,5 +97,12 @@
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Cache de contenu : {n} fichiers, {unpacked} dans {used} sur {budget}",
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Cache de contenu : {n} fichier, {unpacked} dans {used} sur {budget}",
   "last search: {memory} of {files} files from memory": "dernière recherche : {memory} sur {files} fichiers depuis la mémoire",
-  "Content search: keep file contents in memory (compressed)": "Recherche de contenu : garder le contenu des fichiers en mémoire (compressé)"
+  "Content search: keep file contents in memory (compressed)": "Recherche de contenu : garder le contenu des fichiers en mémoire (compressé)",
+  "Language": "Langue",
+  "Like the system": "Comme le système",
+  "Restart now": "Redémarrer maintenant",
+  "System ({language})": "Système ({language})",
+  "Takes effect when Platzwart starts again.": "S’applique au prochain démarrage de Platzwart.",
+  "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom : {percent} % – aussi Ctrl + molette",
+  "{percent} % (normal)": "{percent} % (normal)"
 }

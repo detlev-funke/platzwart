@@ -79,9 +79,6 @@
   "User folder ({name})": "Folder użytkownika ({name})",
   "Settings": "Ustawienia",
   "Another Files panel": "Kolejny panel Pliki",
-  "Appearance": "Wygląd",
-  "Separator lines in list and tree": "Linie podziału na liście i w drzewie",
-  "Zoom – also with Ctrl + mouse wheel": "Powiększenie – także Ctrl + kółko myszy",
   "{n} drives": "{n} dysków",
   "{n} drives|one": "{n} dysk",
   "{n} drives|few": "{n} dyski",
@@ -140,5 +137,12 @@
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|few": "Pamięć zawartości: {n} pliki, {unpacked} w {used} z {budget}",
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|many": "Pamięć zawartości: {n} plików, {unpacked} w {used} z {budget}",
   "last search: {memory} of {files} files from memory": "ostatnie wyszukiwanie: {memory} z {files} plików z pamięci",
-  "Content search: keep file contents in memory (compressed)": "Wyszukiwanie w treści: przechowuj zawartość plików w pamięci (skompresowaną)"
+  "Content search: keep file contents in memory (compressed)": "Wyszukiwanie w treści: przechowuj zawartość plików w pamięci (skompresowaną)",
+  "Language": "Język",
+  "Like the system": "Jak w systemie",
+  "Restart now": "Uruchom ponownie",
+  "System ({language})": "System ({language})",
+  "Takes effect when Platzwart starts again.": "Zadziała po ponownym uruchomieniu Platzwart.",
+  "Zoom: {percent} % – also Ctrl + mouse wheel": "Powiększenie: {percent} % – także Ctrl + kółko myszy",
+  "{percent} % (normal)": "{percent} % (normalne)"
 }

@@ -51,9 +51,6 @@
   "User folder ({name})": "Gebruikersmap ({name})",
   "Settings": "Instellingen",
   "Another Files panel": "Nog een Bestanden-paneel",
-  "Appearance": "Uiterlijk",
-  "Separator lines in list and tree": "Scheidingslijnen in lijst en boomstructuur",
-  "Zoom – also with Ctrl + mouse wheel": "Zoomen – ook met Ctrl + muiswiel",
   "{n} drives": "{n} stations",
   "{n} drives|one": "{n} station",
   "{n} files": "{n} bestanden",
@@ -100,5 +97,12 @@
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}": "Inhoudscache: {n} bestanden, {unpacked} in {used} van {budget}",
   "Content cache: {n} files, {unpacked} kept in {used} of {budget}|one": "Inhoudscache: {n} bestand, {unpacked} in {used} van {budget}",
   "last search: {memory} of {files} files from memory": "laatste zoekopdracht: {memory} van {files} bestanden uit het geheugen",
-  "Content search: keep file contents in memory (compressed)": "Zoeken in inhoud: bestandsinhoud in het geheugen houden (gecomprimeerd)"
+  "Content search: keep file contents in memory (compressed)": "Zoeken in inhoud: bestandsinhoud in het geheugen houden (gecomprimeerd)",
+  "Language": "Taal",
+  "Like the system": "Zoals het systeem",
+  "Restart now": "Nu opnieuw starten",
+  "System ({language})": "Systeem ({language})",
+  "Takes effect when Platzwart starts again.": "Werkt zodra Platzwart opnieuw start.",
+  "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom: {percent} % – ook Ctrl + muiswiel",
+  "{percent} % (normal)": "{percent} % (normaal)"
 }
