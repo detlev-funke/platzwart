@@ -35,6 +35,14 @@ pub fn restore(cx: &mut App) {
     apply(on, cx);
 }
 
+/// After a theme change: the new theme's row colour, the lines as before.
+pub fn reapply(cx: &mut App) {
+    let on = enabled(cx);
+    let color = cx.theme().table_row_border;
+    cx.set_global(Lines { on, color });
+    Theme::global_mut(cx).table_row_border = if on { color } else { transparent_black() };
+}
+
 fn apply(on: bool, cx: &mut App) {
     let color = match cx.try_global::<Lines>() {
         Some(lines) => lines.color,

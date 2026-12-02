@@ -5,6 +5,7 @@
 mod panels;
 
 mod app;
+mod appearance;
 mod details_panel;
 mod dock_skin;
 mod exclusion_editor;
@@ -47,6 +48,7 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
+            appearance::restore(window, cx);
             zoom::restore(window, cx);
             lines::restore(cx);
             cx.new(|cx| app::Platzwart::new(window, cx))

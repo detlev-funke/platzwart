@@ -40,6 +40,7 @@ use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
+use crate::appearance;
 use crate::lines;
 use crate::zoom;
 use gpui_kit::component::Disableable as _;
@@ -212,6 +213,7 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
+            cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
                 DetailsEvent::Reveal(node) => {
                     if let Some(parent) = this.parent_of(*node) {
@@ -1504,6 +1506,13 @@ impl Platzwart {
                     )
                     .child(div().h(px(4.)))
                     .child(heading("Darstellung"))
+                    .child(h_flex().gap_1().children(appearance::Design::ALL.into_iter().enumerate().map(|(ix, design)| {
+                        Button::new(("design", ix))
+                            .small()
+                            .label(design.label())
+                            .selected(appearance::design(cx) == design)
+                            .on_click(move |_, window, cx| appearance::set(design, window, cx))
+                    })))
                     .child(
                         Checkbox::new("lines")
                             .label("Trennlinien in Liste und Baum")
@@ -1835,6 +1844,13 @@ impl Platzwart {
                             window.refresh();
                         }))
                         .separator();
+                    let chosen = appearance::design(cx);
+                    let menu = appearance::Design::ALL.into_iter().fold(menu, |menu, design| {
+                        menu.item(PopupMenuItem::new(format!("Design: {}", design.label())).checked(chosen == design).on_click(
+                            move |_, window, cx| appearance::set(design, window, cx),
+                        ))
+                    })
+                    .separator();
                     let menu = panels.iter().fold(menu, |menu, &(kind, label, open)| {
                         let w = weak.clone();
                         menu.item(PopupMenuItem::new(label).checked(open).on_click(move |_, window, cx| {

@@ -3,9 +3,10 @@
 
 use std::cell::Cell;
 
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::Theme;
 use gpui_kit::{
-    App, DispatchPhase, IntoElement, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, Window, canvas, px,
+    App, DispatchPhase, Global, IntoElement, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, Window, canvas,
+    px,
 };
 use platzwart_core::browse;
 
@@ -20,9 +21,15 @@ const PIXELS_PER_STEP: f32 = 40.0;
 /// Touchpad pinch: change of scale per zoom step.
 const PINCH_PER_STEP: f32 = 0.05;
 
+/// The zoom, kept apart from the theme: switching between light and dark
+/// loads a fresh theme with the default font sizes.
+struct Zoom(f32);
+
+impl Global for Zoom {}
+
 /// The current zoom factor (1.0 = 100 %).
 pub fn factor(cx: &App) -> f32 {
-    cx.theme().font_size.as_f32() / BASE_FONT
+    cx.try_global::<Zoom>().map_or(1.0, |zoom| zoom.0)
 }
 
 /// A length scaled with the zoom.
@@ -33,9 +40,8 @@ pub fn scaled(value: f32, cx: &App) -> Pixels {
 pub fn set(factor: f32, window: &mut Window, cx: &mut App) {
     let factor = (factor * 20.0).round() / 20.0; // 5 % steps
     let factor = factor.clamp(MIN, MAX);
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(BASE_FONT * factor);
-    theme.mono_font_size = px(BASE_MONO * factor);
+    cx.set_global(Zoom(factor));
+    reapply(cx);
     window.refresh();
     // Tests must not touch the real settings.
     if let Some(file) = file().filter(|_| !cfg!(test)) {
@@ -44,6 +50,14 @@ pub fn set(factor: f32, window: &mut Window, cx: &mut App) {
         }
         let _ = std::fs::write(file, format!("{factor}\n"));
     }
+}
+
+/// Sets the theme's font sizes for the zoom (also after a theme change).
+pub fn reapply(cx: &mut App) {
+    let factor = factor(cx);
+    let theme = Theme::global_mut(cx);
+    theme.font_size = px(BASE_FONT * factor);
+    theme.mono_font_size = px(BASE_MONO * factor);
 }
 
 /// Apply the remembered zoom (at startup).
