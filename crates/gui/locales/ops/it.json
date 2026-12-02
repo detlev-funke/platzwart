@@ -45,5 +45,6 @@
   "Group by date: today, yesterday, last week …": "Raggruppa per data: oggi, ieri, la settimana scorsa…",
   "Groups": "Gruppi",
   "Goes into the archive: {n} files, {size}": "Nell’archivio: {n} file, {size}",
-  "Goes into the archive: {n} files, {size}|one": "Nell’archivio: {n} file, {size}"
+  "Goes into the archive: {n} files, {size}|one": "Nell’archivio: {n} file, {size}",
+  "Scanning … {time}": "Analisi… {time}"
 }

@@ -2505,7 +2505,18 @@ impl Render for Platzwart {
                     .child(status)
                     .child(Button::new("archive-stop").xsmall().label(tr!("Cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
             }))
-            .child(div().flex_shrink_0().child(scan));
+            // The scan summary hides in the tooltip of an info icon; while a scan
+            // runs, a short note of it stays visible.
+            .children(self.main_scan.as_ref().map(|scanner| {
+                div().flex_shrink_0().child(tr!("Scanning … {time}", time = format::seconds(scanner.elapsed())))
+            }))
+            .child(
+                div()
+                    .id("scan-info")
+                    .flex_shrink_0()
+                    .child(Icon::new(IconName::Info).small())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(scan.clone()).build(window, cx)),
+            );
 
         v_flex()
             .size_full()

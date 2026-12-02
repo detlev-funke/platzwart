@@ -45,5 +45,6 @@
   "Group by date: today, yesterday, last week …": "Agrupar por fecha: hoy, ayer, la semana pasada…",
   "Groups": "Grupos",
   "Goes into the archive: {n} files, {size}": "Irán al archivo: {n} archivos, {size}",
-  "Goes into the archive: {n} files, {size}|one": "Irá al archivo: {n} archivo, {size}"
+  "Goes into the archive: {n} files, {size}|one": "Irá al archivo: {n} archivo, {size}",
+  "Scanning … {time}": "Analizando… {time}"
 }
