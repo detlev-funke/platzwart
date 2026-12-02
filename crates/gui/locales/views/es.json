@@ -239,5 +239,6 @@
   "{n} files sent to {device} ({size})": "{n} archivos enviados a {device} ({size})",
   "{n} files sent to {device} ({size})|one": "{n} archivo enviado a {device} ({size})",
   "“{device}” wants to send {n} files ({size}):": "«{device}» quiere enviar {n} archivos ({size}):",
-  "“{device}” wants to send {n} files ({size}):|one": "«{device}» quiere enviar {n} archivo ({size}):"
+  "“{device}” wants to send {n} files ({size}):|one": "«{device}» quiere enviar {n} archivo ({size}):",
+  "New host …": "Configurar un host nuevo …"
 }

@@ -241,9 +241,13 @@ impl Render for HostEditor {
 /// What runs after "Save".
 pub type OnSaved = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Opens "Remote hosts" (showing `select`, if given).
-pub fn open(select: Option<&str>, window: &mut Window, cx: &mut App, saved: OnSaved) {
+/// Opens "Remote hosts" (showing `select`, if given; with `new`, a new
+/// host to fill in).
+pub fn open(select: Option<&str>, new: bool, window: &mut Window, cx: &mut App, saved: OnSaved) {
     let editor = cx.new(|cx| HostEditor::new(select, window, cx));
+    if new {
+        editor.update(cx, |e, cx| e.add(window, cx));
+    }
     window.open_dialog(cx, move |dialog, _, _| {
         let (editor_ok, saved) = (editor.clone(), saved.clone());
         dialog.title(tr!("Remote hosts")).w(px(720.)).child(editor.clone()).footer(

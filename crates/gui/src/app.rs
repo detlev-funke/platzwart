@@ -364,7 +364,8 @@ impl Platzwart {
                     FolderEvent::Selected(node) => this.open_folder(*node, Origin::FolderTree, window, cx),
                     FolderEvent::Shortcut(node) => this.open_folder(*node, Origin::Shortcut, window, cx),
                     FolderEvent::Host(name) => this.open_remote(name, window, cx),
-                    FolderEvent::ManageHosts(select) => this.manage_hosts(select.as_deref(), window, cx),
+                    FolderEvent::ManageHosts(select) => this.manage_hosts(select.as_deref(), false, window, cx),
+                    FolderEvent::NewHost => this.manage_hosts(None, true, window, cx),
                     FolderEvent::StartNearby => this.nearby.update(cx, |n, cx| n.start(cx)),
                     FolderEvent::SendTo { device, paths } => this.send_nearby(device.clone(), paths.clone(), cx),
                 }
@@ -1030,10 +1031,11 @@ impl Platzwart {
     }
 
     /// The dialog for the remote hosts; the tree lists them anew after "Save".
-    fn manage_hosts(&mut self, select: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn manage_hosts(&mut self, select: Option<&str>, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let folders = self.folders.clone();
         crate::host_dialog::open(
             select,
+            new,
             window,
             cx,
             Rc::new(move |_, cx| {

@@ -40,6 +40,8 @@ pub enum FolderEvent {
     Host(String),
     /// Set up the remote hosts (showing this one).
     ManageHosts(Option<String>),
+    /// Set up a new remote host.
+    NewHost,
     /// Start LocalSend (look for devices nearby).
     StartNearby,
     /// Send files to a LocalSend device (by fingerprint); no paths: the
@@ -136,7 +138,7 @@ enum Row {
     Node { node: NodeId, depth: u16 },
     /// A remote host (index into the hosts).
     Host(usize),
-    /// "Add a host …", while there is none.
+    /// "Add a host …", below the hosts.
     AddHost,
     /// "Find devices nearby" (LocalSend not started yet), or the hint
     /// while none has answered.
@@ -181,13 +183,14 @@ pub struct FolderTree {
 
 impl FolderTree {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let favorites = favorites::load();
+        // Tests start without the user's favorites, visits and sections.
+        let favorites = if cfg!(test) { Vec::new() } else { favorites::load() };
         Self {
             tree: None,
             resolved: vec![None; favorites.len()],
             favorites,
-            visits: Visits::load(),
-            sections: Sections::load(),
+            visits: if cfg!(test) { Visits::default() } else { Visits::load() },
+            sections: if cfg!(test) { Sections::default() } else { Sections::load() },
             hosts: Vec::new(),
             nearby: None,
             device_list: Vec::new(),
@@ -338,33 +341,6 @@ impl FolderTree {
                 }
             }
 
-            // The remote hosts, like a computer of their own.
-            self.hosts = crate::hosts::all();
-            if !self.sections.hidden.contains(&Section::Remote) {
-                self.rows.push(Row::Heading(Section::Remote));
-                if !self.sections.folded.contains(&Section::Remote) {
-                    if self.hosts.is_empty() {
-                        self.rows.push(Row::AddHost);
-                    } else {
-                        self.rows.extend((0..self.hosts.len()).map(Row::Host));
-                    }
-                }
-            }
-
-            // LocalSend: the devices nearby.
-            if !self.sections.hidden.contains(&Section::Nearby) {
-                self.rows.push(Row::Heading(Section::Nearby));
-                if !self.sections.folded.contains(&Section::Nearby) {
-                    self.device_list = self.devices(cx);
-                    let count = self.device_list.len();
-                    if count == 0 {
-                        self.rows.push(Row::StartNearby);
-                    } else {
-                        self.rows.extend((0..count).map(Row::Device));
-                    }
-                }
-            }
-
             let mut stack = vec![(tree.root(), 0u16)];
             while let Some((node, depth)) = stack.pop() {
                 self.rows.push(Row::Node { node, depth });
@@ -374,7 +350,35 @@ impl FolderTree {
                 }
             }
         }
+        // Below "This PC", like the network in Explorer: the remote hosts and
+        // LocalSend. They need no scan, so they are there before it.
+        self.push_places(cx);
         cx.notify();
+    }
+
+    /// The rows of the remote hosts (and one to add another) and of
+    /// LocalSend's devices.
+    fn push_places(&mut self, cx: &mut Context<Self>) {
+        self.hosts = crate::hosts::all();
+        if !self.sections.hidden.contains(&Section::Remote) {
+            self.rows.push(Row::Heading(Section::Remote));
+            if !self.sections.folded.contains(&Section::Remote) {
+                self.rows.extend((0..self.hosts.len()).map(Row::Host));
+                self.rows.push(Row::AddHost);
+            }
+        }
+        if !self.sections.hidden.contains(&Section::Nearby) {
+            self.rows.push(Row::Heading(Section::Nearby));
+            if !self.sections.folded.contains(&Section::Nearby) {
+                self.device_list = self.devices(cx);
+                let count = self.device_list.len();
+                if count == 0 {
+                    self.rows.push(Row::StartNearby);
+                } else {
+                    self.rows.extend((0..count).map(Row::Device));
+                }
+            }
+        }
     }
 
     fn row_index(&self, row: Row) -> Option<usize> {
@@ -411,7 +415,7 @@ impl FolderTree {
                 }
                 cx.notify();
             }
-            Row::AddHost => cx.emit(FolderEvent::ManageHosts(None)),
+            Row::AddHost => cx.emit(FolderEvent::NewHost),
             Row::StartNearby => cx.emit(FolderEvent::StartNearby),
             Row::Device(_) => {}
             Row::Visit(node) => {
@@ -503,20 +507,21 @@ impl FolderTree {
     // --- rendering ----------------------------------------------------------------
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(tree) = self.tree.clone() else { return Vec::new() };
-        let tree = tree.borrow();
+        let tree = self.tree.clone();
+        let tree = tree.as_ref().map(|t| t.borrow());
         range
             .filter_map(|ix| self.rows.get(ix).copied().map(|row| (ix, row)))
-            .map(|(ix, row)| match row {
-                Row::Heading(Section::Favorites) => self.render_header(cx),
-                Row::Heading(section) => self.render_heading(ix, section, cx),
-                Row::Visit(node) => self.render_visit(&tree, ix, node, cx),
-                Row::Favorite(fav) => self.render_favorite(ix, fav, cx),
-                Row::Node { node, depth } => self.render_node(&tree, ix, node, depth, cx),
-                Row::Host(host) => self.render_host(ix, host, cx),
-                Row::AddHost => self.render_add_host(ix, cx),
-                Row::StartNearby => self.render_start_nearby(ix, cx),
-                Row::Device(device) => self.render_device(ix, device, cx),
+            .map(|(ix, row)| match (row, &tree) {
+                (Row::Heading(Section::Favorites), _) => self.render_header(cx),
+                (Row::Heading(section), _) => self.render_heading(ix, section, cx),
+                (Row::Visit(node), Some(tree)) => self.render_visit(tree, ix, node, cx),
+                (Row::Favorite(fav), _) => self.render_favorite(ix, fav, cx),
+                (Row::Node { node, depth }, Some(tree)) => self.render_node(tree, ix, node, depth, cx),
+                (Row::Visit(_) | Row::Node { .. }, None) => div().into_any_element(),
+                (Row::Host(host), _) => self.render_host(ix, host, cx),
+                (Row::AddHost, _) => self.render_add_host(ix, cx),
+                (Row::StartNearby, _) => self.render_start_nearby(ix, cx),
+                (Row::Device(device), _) => self.render_device(ix, device, cx),
             })
             .collect()
     }
@@ -913,10 +918,12 @@ impl FolderTree {
             }
             Some(Row::Host(ix)) => {
                 let Some(name) = self.hosts.get(ix).map(|h| h.name.clone()) else { return menu };
-                let (connect, edit, name2) = (this.clone(), this.clone(), name.clone());
+                let (connect, edit, add, name2) = (this.clone(), this.clone(), this.clone(), name.clone());
                 menu.item(PopupMenuItem::new(tr!("Connect")).icon(Icon::new(IconName::Server)).on_click(move |_, _, cx| {
                     connect.update(cx, |_, cx| cx.emit(FolderEvent::Host(name.clone()))).ok();
                 }))
+                .separator()
+                .item(new_host_item(add))
                 .item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
                     edit.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(Some(name2.clone())))).ok();
                 }))
@@ -931,17 +938,20 @@ impl FolderTree {
                     search.update(cx, |_, cx| cx.emit(FolderEvent::StartNearby)).ok();
                 }))
             }
-            Some(Row::AddHost) => menu.item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
-                this.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
-            })),
+            Some(Row::AddHost) => menu.item(new_host_item(this.clone())).item(
+                PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
+                    this.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
+                }),
+            ),
             Some(Row::Heading(section)) if section != Section::Favorites => {
                 let folded = self.sections.folded.contains(&section);
                 let (fold, hide, manage) = (this.clone(), this.clone(), this.clone());
                 let menu = if section == Section::Remote {
-                    menu.item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
-                        manage.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
-                    }))
-                    .separator()
+                    menu.item(new_host_item(manage.clone()))
+                        .item(PopupMenuItem::new(tr!("Edit hosts …")).icon(Icon::new(IconName::Settings)).on_click(move |_, _, cx| {
+                            manage.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
+                        }))
+                        .separator()
                 } else {
                     menu
                 };
@@ -964,6 +974,13 @@ impl FolderTree {
             _ => menu,
         }
     }
+}
+
+/// "New host …" in the remote hosts' menus.
+fn new_host_item(tree: WeakEntity<FolderTree>) -> PopupMenuItem {
+    PopupMenuItem::new(tr!("New host …")).icon(Icon::new(IconName::Plus)).on_click(move |_, _, cx| {
+        tree.update(cx, |_, cx| cx.emit(FolderEvent::NewHost)).ok();
+    })
 }
 
 /// The folders from the root down to the deepest one that holds everything
@@ -1088,5 +1105,59 @@ mod tests {
         let one = with_ancestors(&tree, &[find("a/b/c/deep/x.txt")]);
         assert_eq!(name(&common_root_path(&tree, &one)[2..]), ["a", "b", "c", "deep"]);
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::{FolderEvent, FolderTree, Row, Section};
+    use gpui_kit::TestAppContext;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Remote hosts and LocalSend are listed before any scan, a row below
+    /// the hosts sets up a new one (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn places_show_without_a_scan(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.refresh(cx);
+            tree
+        });
+        cx.run_until_parked();
+        let asked = Rc::new(Cell::new(false));
+        let flag = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| {
+                if matches!(event, FolderEvent::NewHost) {
+                    flag.set(true);
+                }
+            })
+            .detach();
+        });
+        tree.update(cx, |t, cx| {
+            let remote = t.rows.iter().position(|r| *r == Row::Heading(Section::Remote)).expect("remote hosts listed");
+            assert_eq!(t.rows.get(remote + 1), Some(&Row::AddHost));
+            assert!(t.rows.contains(&Row::Heading(Section::Nearby)));
+            t.activate_row(Row::AddHost, cx);
+        });
+        cx.run_until_parked();
+        assert!(asked.get(), "a click on “Add a host” sets up a new one");
+
+        // Scanned: they follow "This PC" and its folders, as the network
+        // does in Explorer.
+        let root = std::env::temp_dir().join(format!("platzwart-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        tree.update(cx, |t, cx| {
+            t.set_tree(std::rc::Rc::new(std::cell::RefCell::new(scanned)), cx);
+            let last_folder = t.rows.iter().rposition(|r| matches!(r, Row::Node { .. })).expect("folders listed");
+            let remote = t.rows.iter().position(|r| *r == Row::Heading(Section::Remote)).unwrap();
+            let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
+            assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
+        });
     }
 }
