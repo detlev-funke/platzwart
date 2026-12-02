@@ -35,7 +35,6 @@
   "Could not rename {path}: {error}": "No se pudo cambiar el nombre de {path}: {error}",
   "Could not undo “{action}”: {error}": "No se pudo deshacer «{action}»: {error}",
   "Nothing to undo": "No hay nada que deshacer",
-  "Rename many …": "Cambiar nombre de varios…",
   "Undo: {action} (Ctrl+Z)": "Deshacer: {action} (Ctrl+Z)",
   "Undone: {action}": "Deshecho: {action}",
   "All files below the folder in one list (while searching: all matches below it)": "Todos los archivos bajo la carpeta en una lista (al buscar: todas las coincidencias debajo)",

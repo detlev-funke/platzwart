@@ -350,8 +350,13 @@ fn explorer_context_menu() {
     fn labels(entries: &[MenuEntry], depth: usize, out: &mut Vec<String>) {
         for entry in entries {
             match entry {
-                MenuEntry::Item { label, enabled, id } => out.push(format!("{}{label} [{id}{}]", "  ".repeat(depth), if *enabled { "" } else { ", off" })),
-                MenuEntry::Submenu { label, entries } => {
+                MenuEntry::Item { label, enabled, id, icon } => out.push(format!(
+                    "{}{label} [{id}{}{}]",
+                    "  ".repeat(depth),
+                    if *enabled { "" } else { ", off" },
+                    icon.as_ref().map(|i| format!(", {}x{}", i.width, i.height)).unwrap_or_default()
+                )),
+                MenuEntry::Submenu { label, entries, .. } => {
                     out.push(format!("{}{label} ▸", "  ".repeat(depth)));
                     labels(entries, depth + 1, out);
                 }

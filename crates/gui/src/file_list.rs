@@ -15,13 +15,12 @@ use gpui_kit::*;
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::explorer_menu;
-use crate::folder_tree::folder_menu;
+use crate::entry_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
     self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, RenameHandler,
     SharedTree,
 };
-use crate::shell;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Col {
@@ -1145,66 +1144,25 @@ impl TableDelegate for FileList {
             ListMode::Flat(_) => tree.borrow().node(node).parent,
         };
         let new_item = (new_folder != tree.borrow().root()).then(|| model::new_submenu(handler.clone(), new_folder, window, cx));
-        // Explorer's entries for what the menu applies to (the selection).
-        let explorer = {
+        let (path, is_dir, is_drive) = {
             let tree = tree.borrow();
-            let paths: Vec<std::path::PathBuf> = self.selection().into_iter().take(500).map(|n| tree.path(n)).collect();
-            explorer_menu::submenu(paths, window, cx)
+            (tree.path(node), tree.node(node).is_dir(), tree.node(node).parent == tree.root())
         };
-        let tree = tree.borrow();
-        let item = |label: &'static str, command: Command| {
-            let handler = handler.clone();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
-        };
-        if tree.node(node).parent == tree.root() {
-            let menu = menu.item(item(tr!("Open"), Command::Open)).item(item(tr!("Copy as path"), Command::CopyPath));
-            return if shell::HAS_PROPERTIES {
-                menu.separator().item(item(tr!("Properties"), Command::Properties))
-            } else {
-                menu
+        // Explorer's entries for what the menu applies to (the selection).
+        let explorer = if is_drive {
+            Vec::new()
+        } else {
+            let paths: Vec<std::path::PathBuf> = {
+                let tree = tree.borrow();
+                self.selection().into_iter().take(500).map(|n| tree.path(n)).collect()
             };
-        }
-        if tree.node(node).is_dir() {
-            return folder_menu(menu, node, handler, true, new_item, explorer);
-        }
-        let mut menu = menu.item(item(tr!("Open"), Command::Open));
-        if shell::HAS_OPEN_WITH {
-            menu = menu.item(item(tr!("Open with…"), Command::OpenWith));
-        }
-        menu = menu
-            .item(item(shell::reveal_label(), Command::Reveal))
-            .separator()
-            .item(item(tr!("Cut"), Command::Cut))
-            .item(item(tr!("Copy"), Command::Copy))
-            .separator()
-            .item(item(tr!("Copy as path"), Command::CopyPath))
-            .item(item(tr!("Compress to archive…"), Command::Archive));
+            explorer_menu::items(paths, window, cx)
+        };
         // Archives (and ZIP containers like docx) can be unpacked.
-        let path = tree.path(node);
-        if platzwart_archive::ExtractKind::of(&path).is_some() {
-            let folder = platzwart_archive::ExtractKind::stem(&path);
-            let to_folder = {
-                let handler = handler.clone();
-                PopupMenuItem::new(tr!("Extract to “{name}”", name = folder))
-                    .on_click(move |_, window, cx| handler(Command::Extract { into_folder: true }, node, window, cx))
-            };
-            menu = menu.item(item(tr!("Extract here"), Command::Extract { into_folder: false })).item(to_folder);
-        }
-        menu = menu
-            .separator()
-            .item(item(tr!("Rename"), Command::Rename))
-            .item(item(tr!("Rename many …"), Command::RenameMany))
-            .item(item(tr!("Delete"), Command::Trash));
-        if let Some(new_item) = new_item {
-            menu = menu.separator().item(new_item);
-        }
-        if let Some(explorer) = explorer {
-            menu = menu.separator().item(explorer);
-        }
-        if shell::HAS_PROPERTIES {
-            menu = menu.separator().item(item(tr!("Properties"), Command::Properties));
-        }
-        menu
+        let extract_to = (!is_dir && platzwart_archive::ExtractKind::of(&path).is_some())
+            .then(|| platzwart_archive::ExtractKind::stem(&path));
+        let target = entry_menu::Target { node, is_dir, is_drive, can_pin: is_dir, extract_to };
+        entry_menu::build(menu, target, handler, new_item, explorer)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {

@@ -35,7 +35,6 @@
   "Could not rename {path}: {error}": "Kan {path} niet hernoemen: {error}",
   "Could not undo “{action}”: {error}": "Kan ‘{action}’ niet ongedaan maken: {error}",
   "Nothing to undo": "Niets om ongedaan te maken",
-  "Rename many …": "Meerdere hernoemen…",
   "Undo: {action} (Ctrl+Z)": "Ongedaan maken: {action} (Ctrl+Z)",
   "Undone: {action}": "Ongedaan gemaakt: {action}",
   "All files below the folder in one list (while searching: all matches below it)": "Alle bestanden onder de map in één lijst (bij zoeken: alle resultaten eronder)",

@@ -255,6 +255,8 @@ pub enum MenuEntry {
         id: u32,
         /// The text shown, without `&` accelerators and shortcut hints.
         label: String,
+        /// Its picture, if it has one.
+        icon: Option<Icon>,
         /// Whether the entry can be run right now.
         enabled: bool,
     },
@@ -262,6 +264,8 @@ pub enum MenuEntry {
     Submenu {
         /// The text shown.
         label: String,
+        /// Its picture, if it has one.
+        icon: Option<Icon>,
         /// What it holds.
         entries: Vec<MenuEntry>,
     },

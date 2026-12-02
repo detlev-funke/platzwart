@@ -45,7 +45,6 @@
   "Could not rename {path}: {error}": "Nie można zmienić nazwy {path}: {error}",
   "Could not undo “{action}”: {error}": "Nie można cofnąć „{action}”: {error}",
   "Nothing to undo": "Nie ma nic do cofnięcia",
-  "Rename many …": "Zmień nazwy wielu…",
   "Undo: {action} (Ctrl+Z)": "Cofnij: {action} (Ctrl+Z)",
   "Undone: {action}": "Cofnięto: {action}",
   "All files below the folder in one list (while searching: all matches below it)": "Wszystkie pliki poniżej folderu na jednej liście (podczas wyszukiwania: wszystkie wyniki poniżej)",

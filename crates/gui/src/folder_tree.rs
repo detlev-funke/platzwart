@@ -19,13 +19,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{DirState, FsTree, NodeId, format};
 
+use crate::entry_menu;
 use crate::explorer_menu;
 use crate::favorites::{self, Favorite};
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
-    self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
+    self, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
-use crate::shell;
 use crate::visits::{self, Visit, Visits};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -719,7 +719,7 @@ impl FolderTree {
         &self,
         menu: PopupMenu,
         new_item: Option<PopupMenuItem>,
-        explorer: Option<PopupMenuItem>,
+        explorer: Vec<PopupMenuItem>,
         this: WeakEntity<Self>,
     ) -> PopupMenu {
         let Some(handler) = self.on_command.clone() else { return menu };
@@ -729,7 +729,7 @@ impl FolderTree {
                 if let Some(Some(node)) = self.resolved.get(ix) {
                     menu = folder_menu(menu, *node, handler, false, new_item, explorer).separator();
                 }
-                menu.item(PopupMenuItem::new(tr!("Unpin from Quick access")).on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(tr!("Unpin from Quick access")).icon(Icon::new(IconName::PinOff)).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
                 }))
             }
@@ -744,7 +744,7 @@ impl FolderTree {
                 }))
             }
             Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item, explorer).separator().item(
-                PopupMenuItem::new(tr!("Remove from list")).on_click(move |_, _, cx| {
+                PopupMenuItem::new(tr!("Remove from list")).icon(Icon::new(IconName::X)).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.forget_visit(node, cx)).ok();
                 }),
             ),
@@ -824,7 +824,7 @@ impl Render for FolderTree {
                     let target = view.read(cx).menu_folder();
                     let new_item = target.as_ref().map(|(folder, handler)| model::new_submenu(handler.clone(), *folder, window, cx));
                     let path = target.and_then(|(folder, _)| view.read(cx).tree.as_ref().map(|t| t.borrow().path(folder)));
-                    let explorer = path.and_then(|path| explorer_menu::submenu(vec![path], window, cx));
+                    let explorer = path.map(|path| explorer_menu::items(vec![path], window, cx)).unwrap_or_default();
                     view.read(cx).context_menu(menu, new_item, explorer, this.clone())
                 }
                 None => menu,
@@ -840,42 +840,12 @@ pub fn folder_menu(
     handler: CommandHandler,
     can_pin: bool,
     new_item: Option<PopupMenuItem>,
-    explorer: Option<PopupMenuItem>,
+    explorer: Vec<PopupMenuItem>,
 ) -> PopupMenu {
-    let item = |label: &'static str, command: Command| {
-        let handler = handler.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| handler(command, node, window, cx))
-    };
-    let mut menu = menu
-        .item(item(tr!("Open"), Command::Open))
-        .item(item(shell::reveal_label(), Command::Reveal));
-    if can_pin {
-        menu = menu.item(item(tr!("Pin to Quick access"), Command::Pin));
-    }
-    menu = menu
-        .separator()
-        .item(item(tr!("Cut"), Command::Cut))
-        .item(item(tr!("Copy"), Command::Copy))
-        .item(item(tr!("Paste"), Command::Paste))
-        .separator()
-        .item(item(tr!("Copy as path"), Command::CopyPath))
-        .item(item(tr!("Compress to archive…"), Command::Archive))
-        .item(item(tr!("Rescan"), Command::Rescan))
-        .separator()
-        .item(item(tr!("Rename"), Command::Rename))
-        .item(item(tr!("Rename many …"), Command::RenameMany))
-        .item(item(tr!("Delete"), Command::Trash));
-    if let Some(new_item) = new_item {
-        menu = menu.separator().item(new_item);
-    }
-    if let Some(explorer) = explorer {
-        menu = menu.separator().item(explorer);
-    }
-    if shell::HAS_PROPERTIES {
-        menu = menu.separator().item(item(tr!("Properties"), Command::Properties));
-    }
-    menu
+    let target = entry_menu::Target { node, is_dir: true, is_drive: false, can_pin, extract_to: None };
+    entry_menu::build(menu, target, handler, new_item, explorer)
 }
+
 
 #[cfg(test)]
 mod tests {

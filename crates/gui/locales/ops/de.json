@@ -35,7 +35,6 @@
   "Could not rename {path}: {error}": "{path} konnte nicht umbenannt werden: {error}",
   "Could not undo “{action}”: {error}": "„{action}“ konnte nicht rückgängig gemacht werden: {error}",
   "Nothing to undo": "Nichts rückgängig zu machen",
-  "Rename many …": "Mehrere umbenennen …",
   "Undo: {action} (Ctrl+Z)": "Rückgängig: {action} (Strg+Z)",
   "Undone: {action}": "Rückgängig gemacht: {action}",
   "All files below the folder in one list (while searching: all matches below it)": "Alle Dateien unterhalb des Ordners in einer Liste (beim Suchen: alle Treffer darunter)",

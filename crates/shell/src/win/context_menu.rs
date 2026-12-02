@@ -21,12 +21,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_DISABLED, MFT_OWNERDRAW,
-    MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, SW_SHOWNORMAL, WM_INITMENUPOPUP,
+    MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, SW_SHOWNORMAL, WM_INITMENUPOPUP,
 };
 use windows::core::{Interface as _, PCSTR, PCWSTR, PSTR, PWSTR};
 
-use super::com;
-use crate::MenuEntry;
+use super::{com, icon};
+use crate::{Icon, MenuEntry};
 
 /// The command ids handed to the menu: `FIRST..=LAST`.
 const FIRST: u32 = 1;
@@ -35,8 +35,10 @@ const LAST: u32 = 0x7FFF;
 const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
 const CMIC_MASK_NOASYNC: u32 = 0x0000_0100;
 
-/// Verbs Platzwart offers itself (with undo and its own dialogs).
-const OWN_VERBS: &[&str] = &["cut", "copy", "paste", "delete", "rename", "properties"];
+/// Verbs Platzwart offers itself (with undo and its own dialogs, or the
+/// same thing under its own name).
+const OWN_VERBS: &[&str] =
+    &["cut", "copy", "paste", "delete", "rename", "properties", "open", "openas", "copyaspath", "pintohome"];
 
 pub(crate) struct ShellMenu {
     menu: IContextMenu,
@@ -109,7 +111,7 @@ impl ShellMenu {
             let mut text = [0u16; 512];
             let mut item = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+                fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
                 dwTypeData: PWSTR(text.as_mut_ptr()),
                 cch: text.len() as u32 - 1,
                 ..Default::default()
@@ -130,6 +132,7 @@ impl ShellMenu {
             if label.is_empty() {
                 continue;
             }
+            let icon = bitmap_icon(item.hbmpItem.0);
             if !item.hSubMenu.is_invalid() {
                 if depth >= 4 {
                     continue;
@@ -147,7 +150,7 @@ impl ShellMenu {
                 }
                 let children = self.read(item.hSubMenu, depth + 1);
                 if !children.is_empty() {
-                    entries.push(MenuEntry::Submenu { label, entries: children });
+                    entries.push(MenuEntry::Submenu { label, icon, entries: children });
                 }
                 continue;
             }
@@ -157,7 +160,7 @@ impl ShellMenu {
             if self.verb(item.wID).is_some_and(|verb| OWN_VERBS.contains(&verb.to_lowercase().as_str())) {
                 continue;
             }
-            entries.push(MenuEntry::Item { id: item.wID, label, enabled: item.fState.0 & MFS_DISABLED.0 == 0 });
+            entries.push(MenuEntry::Item { id: item.wID, label, icon, enabled: item.fState.0 & MFS_DISABLED.0 == 0 });
         }
         entries
     }
@@ -212,6 +215,16 @@ impl Drop for IdLists {
     }
 }
 
+/// The picture of a menu item, unless it is one of the predefined `HBMMENU_`
+/// values (small numbers, -1 for "drawn by the owner").
+fn bitmap_icon(bitmap: *mut std::ffi::c_void) -> Option<Icon> {
+    let value = bitmap as isize;
+    if (-1..=11).contains(&value) {
+        return None;
+    }
+    icon::menu_bitmap_to_icon(bitmap)
+}
+
 /// `&Öffnen mit\tStrg+O` → `Öffnen mit` (`&&` stays one `&`).
 fn clean_label(label: &str) -> String {
     let label = label.split('\t').next().unwrap_or_default();
@@ -235,7 +248,7 @@ fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
         let entry = match entry {
-            MenuEntry::Submenu { label, entries } => MenuEntry::Submenu { label, entries: tidy(entries) },
+            MenuEntry::Submenu { label, icon, entries } => MenuEntry::Submenu { label, icon, entries: tidy(entries) },
             other => other,
         };
         let separator = matches!(entry, MenuEntry::Separator);

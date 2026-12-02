@@ -1078,7 +1078,6 @@ impl Platzwart {
                     self.open_rename_dialog(node, window, cx);
                 }
             }
-            Command::RenameMany => self.open_rename_panel(&targets, window, cx),
             Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
             Command::Rescan => self.rescan(&[node], cx),
             Command::Trash => self.trash(&targets, window, cx),

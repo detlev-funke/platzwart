@@ -25,7 +25,7 @@ pub struct IconCache {
     pending: HashSet<PathBuf>,
 }
 
-fn to_image(icon: platzwart_shell::Icon) -> Arc<RenderImage> {
+pub fn to_image(icon: platzwart_shell::Icon) -> Arc<RenderImage> {
     // gpui wants BGRA.
     let mut bytes = icon.rgba;
     for pixel in bytes.as_chunks_mut::<4>().0 {

@@ -4,7 +4,7 @@ mod clipboard;
 mod com;
 mod context_menu;
 mod fileop;
-mod icon;
+pub(crate) mod icon;
 mod path;
 
 pub(crate) use context_menu::ShellMenu;

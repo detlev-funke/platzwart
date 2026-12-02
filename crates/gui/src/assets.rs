@@ -8,6 +8,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        AppWindow,
         Archive,
         ArrowDownUp,
         ArrowLeft,
@@ -20,6 +21,7 @@ gpui_kit::assets::icon_assets!(
         Columns3,
         ChevronDown,
         ChevronUp,
+        ClipboardCopy,
         ClipboardPaste,
         Copy,
         Ellipsis,
@@ -35,7 +37,9 @@ gpui_kit::assets::icon_assets!(
         FileText,
         Film,
         Folder,
+        FolderInput,
         FolderOpen,
+        FolderSearch,
         Funnel,
         Grip,
         GripHorizontal,
@@ -48,7 +52,9 @@ gpui_kit::assets::icon_assets!(
         List,
         Monitor,
         Music,
+        PackageOpen,
         PanelRight,
+        Pencil,
         Pin,
         PinOff,
         Plus,
@@ -65,6 +71,7 @@ gpui_kit::assets::icon_assets!(
         TrendingUp,
         Usb,
         WholeWord,
+        Wrench,
         X
     ]
 );

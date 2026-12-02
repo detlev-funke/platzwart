@@ -35,7 +35,6 @@
   "Could not rename {path}: {error}": "Impossible de renommer {path} : {error}",
   "Could not undo “{action}”: {error}": "Impossible d’annuler « {action} » : {error}",
   "Nothing to undo": "Rien à annuler",
-  "Rename many …": "Renommer plusieurs…",
   "Undo: {action} (Ctrl+Z)": "Annuler : {action} (Ctrl+Z)",
   "Undone: {action}": "Annulé : {action}",
   "All files below the folder in one list (while searching: all matches below it)": "Tous les fichiers sous le dossier dans une seule liste (en recherche : tous les résultats en dessous)",

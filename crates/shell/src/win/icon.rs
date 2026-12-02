@@ -165,6 +165,28 @@ fn hicon_to_icon(hicon: HICON) -> Option<Icon> {
     })
 }
 
+/// A menu item's bitmap (32 bpp with premultiplied alpha, as menus use them)
+/// as an icon; bitmaps without alpha are taken as opaque.
+pub(crate) fn menu_bitmap_to_icon(bitmap: HBITMAP) -> Option<Icon> {
+    let (width, height) = bitmap_size(bitmap)?;
+    let dc = MemoryDc::new()?;
+    let mut pixels = read_bgra(&dc, bitmap, width, height)?;
+    let has_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+    for px in pixels.as_chunks_mut::<4>().0 {
+        if !has_alpha {
+            px[3] = 255;
+        } else if px[3] != 0 && px[3] != 255 {
+            // Premultiplied -> straight alpha.
+            let alpha = px[3] as u32;
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+        px.swap(0, 2); // BGRA -> RGBA
+    }
+    Some(Icon { width, height, rgba: pixels })
+}
+
 /// Width and (absolute) height of a GDI bitmap.
 fn bitmap_size(bitmap: HBITMAP) -> Option<(u32, u32)> {
     let mut bm = BITMAP::default();
