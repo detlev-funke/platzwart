@@ -194,6 +194,10 @@ pub struct Platzwart {
     history: undo::History,
     /// Bulk renaming; docked at the bottom while in use.
     rename: Entity<RenamePanel>,
+    /// When exclusions were last applied and how long that took, and the
+    /// update waiting to come (see `exclusions_changed`).
+    exclusions_cost: Option<(std::time::Instant, Duration)>,
+    exclusions_pending: Option<Task<()>>,
     /// The layout as last written to disk, to write only changes.
     layout_saved: String,
     _ticker: Task<()>,
@@ -326,7 +330,7 @@ impl Platzwart {
                     this.schedule_search(window, cx);
                 }
             }),
-            cx.subscribe(&exclusion_editor, |this, _, ExclusionEditorEvent::Changed, cx| this.run_search(cx)),
+            cx.subscribe(&exclusion_editor, |this, _, ExclusionEditorEvent::Changed, cx| this.exclusions_changed(cx)),
             cx.subscribe_in(&zoom_slider, window, |_, _, event: &SliderEvent, window, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
                 if let SliderValue::Single(percent) = value {
@@ -395,6 +399,8 @@ impl Platzwart {
             history: undo::History::default(),
             rename: rename.clone(),
             layout_saved: String::new(),
+            exclusions_cost: None,
+            exclusions_pending: None,
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
@@ -1360,6 +1366,35 @@ impl Platzwart {
             tree.borrow_mut().set_exclusions(self.exclusions.as_deref());
         }
         self.tick(cx);
+    }
+
+    /// The exclusions changed (also many times a second while the size
+    /// slider is dragged). Applying them recounts the whole tree, so updates
+    /// come at most every three times their own cost; in between the slider
+    /// moves freely, and the last change is always applied.
+    fn exclusions_changed(&mut self, cx: &mut Context<Self>) {
+        if self.exclusions_pending.is_some() {
+            return; // Already waiting; it reads the newest values then.
+        }
+        let wait = self.exclusions_cost.map_or(Duration::ZERO, |(at, cost)| (cost * 3).saturating_sub(at.elapsed()));
+        if wait.is_zero() {
+            self.apply_exclusions_now(cx);
+            return;
+        }
+        self.exclusions_pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.exclusions_pending = None;
+                this.apply_exclusions_now(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn apply_exclusions_now(&mut self, cx: &mut Context<Self>) {
+        let started = std::time::Instant::now();
+        self.run_search(cx);
+        self.exclusions_cost = Some((std::time::Instant::now(), started.elapsed()));
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
