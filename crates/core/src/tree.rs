@@ -71,6 +71,8 @@ pub struct Node {
     pub dirs: u64,
     /// Last modification, seconds since 1970 (UTC); 0 if unknown.
     pub modified: i64,
+    /// Creation, seconds since 1970 (UTC); 0 if unknown.
+    pub created: i64,
     /// Newest modification of the entry or anything below it; 0 if unknown.
     pub newest: i64,
     /// Subdirectories not yet complete.
@@ -129,10 +131,10 @@ impl FsTree {
             version: 0,
             structure: 0,
         };
-        tree.push(NO_NODE, "", NodeKind::Dir, 0, 0);
+        tree.push(NO_NODE, "", NodeKind::Dir, 0, 0, 0);
         let first = tree.nodes.len() as NodeId;
         for (path, label) in roots {
-            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0);
+            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0, 0);
             tree.tokens.push(id);
             tree.labels.push(label.to_string());
         }
@@ -146,7 +148,7 @@ impl FsTree {
         tree
     }
 
-    fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64) -> NodeId {
+    fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64, created: i64) -> NodeId {
         let id = NodeId::try_from(self.nodes.len()).expect("more than 4 billion entries");
         let name_offset = u32::try_from(self.names.len()).expect("name pool exceeds 4 GiB");
         self.names.push_str(name);
@@ -165,6 +167,7 @@ impl FsTree {
             files: 0,
             dirs: 0,
             modified,
+            created,
             newest: modified,
             pending_subdirs: 0,
         });
@@ -191,7 +194,7 @@ impl FsTree {
             let is_dir = entry.kind == NodeKind::Dir;
             let hidden = parent_hidden
                 || self.filter.as_ref().is_some_and(|f| f.excludes(&entry.name, is_dir, entry.size));
-            let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified);
+            let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
             self.nodes[child as usize].hidden = hidden;
             match entry.subdir {
                 Some(token) => {
@@ -584,11 +587,11 @@ mod tests {
     use crate::scan::Entry;
 
     fn file(name: &str, size: u64) -> Entry {
-        Entry { name: name.into(), kind: NodeKind::File, size, modified: 0, subdir: None }
+        Entry { name: name.into(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None }
     }
 
     fn dir(name: &str, token: DirToken) -> Entry {
-        Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, subdir: Some(token) }
+        Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: Some(token) }
     }
 
     #[test]

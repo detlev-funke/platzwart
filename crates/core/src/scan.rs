@@ -44,6 +44,8 @@ pub struct Entry {
     pub size: u64,
     /// Seconds since 1970 (UTC); 0 if unknown.
     pub modified: i64,
+    /// When it was created, seconds since 1970 (UTC); 0 if unknown.
+    pub created: i64,
     /// Token of a subdirectory, which will get its own listing.
     pub subdir: Option<DirToken>,
 }
@@ -271,7 +273,8 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
         // On Windows size and dates come with the directory listing for free;
         // elsewhere this is one lstat per entry.
         let metadata = entry.metadata();
-        let modified = metadata.as_ref().ok().map_or(0, unix_seconds);
+        let modified = metadata.as_ref().ok().and_then(|m| m.modified().ok()).map_or(0, unix_seconds);
+        let created = metadata.as_ref().ok().and_then(|m| m.created().ok()).map_or(0, unix_seconds);
         // On Windows `is_dir` and `is_symlink` are exclusive; junctions count
         // as symlinks, so they are never followed.
         if file_type.is_dir() {
@@ -282,9 +285,9 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
             let child_token = ctx.next_token.fetch_add(1, Ordering::Relaxed);
             subdirs.push((child_path, child_token));
             let subdir = Some(child_token);
-            entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, subdir });
+            entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, created, subdir });
         } else if file_type.is_symlink() {
-            entries.push(Entry { name, kind: NodeKind::Link, size: 0, modified, subdir: None });
+            entries.push(Entry { name, kind: NodeKind::Link, size: 0, modified, created, subdir: None });
         } else {
             let size = match &metadata {
                 Ok(metadata) => metadata.len(),
@@ -295,7 +298,7 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
             };
             files += 1;
             bytes += size;
-            entries.push(Entry { name, kind: NodeKind::File, size, modified, subdir: None });
+            entries.push(Entry { name, kind: NodeKind::File, size, modified, created, subdir: None });
         }
     }
 
@@ -315,12 +318,8 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
         .for_each(|(path, token)| scan_dir(&path, token, ctx));
 }
 
-fn unix_seconds(metadata: &fs::Metadata) -> i64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64)
+fn unix_seconds(time: std::time::SystemTime) -> i64 {
+    time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]

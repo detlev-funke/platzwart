@@ -30,11 +30,15 @@ enum Col {
     Share,
     Type,
     Modified,
+    Created,
     Files,
 }
 
-const FOLDER_COLUMNS: &[Col] = &[Col::Name, Col::Size, Col::Share, Col::Type, Col::Modified, Col::Files];
-const FLAT_COLUMNS: &[Col] = &[Col::Name, Col::Folder, Col::Size, Col::Type, Col::Modified];
+/// In this order; "Date created" is hidden at first (see `HIDDEN_AT_FIRST`).
+const FOLDER_COLUMNS: &[Col] = &[Col::Name, Col::Modified, Col::Type, Col::Size, Col::Share, Col::Files, Col::Created];
+const FLAT_COLUMNS: &[Col] = &[Col::Name, Col::Folder, Col::Modified, Col::Type, Col::Size, Col::Created];
+/// Columns that can be switched on, but are off until then.
+const HIDDEN_AT_FIRST: &[Col] = &[Col::Created];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListMode {
@@ -113,7 +117,7 @@ impl FileList {
             rows: Vec::new(),
             sort: SortOrder { col: Col::Name, descending: false },
             grouped: false,
-            hidden_cols: HashSet::new(),
+            hidden_cols: HIDDEN_AT_FIRST.iter().copied().collect(),
             widths: HashMap::new(),
             value_filters: HashMap::new(),
             unfiltered: Vec::new(),
@@ -514,7 +518,7 @@ impl FileList {
             SortOrder { col, descending: !self.sort.descending }
         } else {
             // Sizes, counts and dates read best largest / newest first.
-            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Files);
+            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Created | Col::Files);
             SortOrder { col, descending }
         };
         self.rebuild();
@@ -573,6 +577,10 @@ impl FileList {
             Col::Modified => {
                 let today = chrono::Local::now().date_naive();
                 DateGroup::of(model::recency(tree, node), today).label().to_string()
+            }
+            Col::Created => {
+                let today = chrono::Local::now().date_naive();
+                DateGroup::of(n.created, today).label().to_string()
             }
             Col::Files if !n.is_dir() => tr!("File").to_string(),
             Col::Files => count_bucket(n.files),
@@ -659,6 +667,7 @@ impl FileList {
             Col::Share => format::percent(tree.share_of_parent(node)),
             Col::Type => model::type_name(tree, node),
             Col::Modified => model::format_date(model::recency(tree, node)),
+            Col::Created => model::format_date(n.created),
             Col::Files if n.is_dir() => format::count(n.files),
             Col::Files => String::new(),
         }
@@ -707,6 +716,7 @@ impl Col {
             Col::Share => "Share",
             Col::Type => "Type",
             Col::Modified => "Date modified",
+            Col::Created => "Date created",
             Col::Files => "Files",
         }
     }
@@ -720,6 +730,7 @@ impl Col {
             Col::Share => tr!("Share"),
             Col::Type => tr!("Type"),
             Col::Modified => tr!("Date modified"),
+            Col::Created => tr!("Date created"),
             Col::Files => tr!("Files"),
         }
     }
@@ -761,6 +772,7 @@ fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
         Col::Size | Col::Share => rows.sort_by_key(|id| (files_last(id), tree.node(*id).size)),
         Col::Type => rows.sort_by_cached_key(|id| (files_last(id), model::type_name(tree, *id))),
         Col::Modified => rows.sort_by_key(|id| (files_last(id), model::recency(tree, *id))),
+        Col::Created => rows.sort_by_key(|id| (files_last(id), tree.node(*id).created)),
         Col::Files => rows.sort_by_key(|id| (files_last(id), tree.node(*id).files)),
     }
     if sort.descending {
@@ -789,6 +801,7 @@ impl TableDelegate for FileList {
             Col::Share => ("share", 120.),
             Col::Type => ("type", 150.),
             Col::Modified => ("modified", 135.),
+            Col::Created => ("created", 135.),
             Col::Files => ("files", 85.),
         };
         let width = self.widths.get(&col).copied().unwrap_or(px(width));
@@ -1050,7 +1063,7 @@ impl TableDelegate for FileList {
                 .when(incomplete, |this| this.italic().text_color(muted))
                 .child(text)
                 .into_any_element(),
-            Col::Folder | Col::Type | Col::Modified => div()
+            Col::Folder | Col::Type | Col::Modified | Col::Created => div()
                 .w_full()
                 .overflow_hidden()
                 .text_ellipsis()
