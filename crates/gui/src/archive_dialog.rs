@@ -94,9 +94,11 @@ impl ArchiveForm {
         let editor = cx.new(|cx| ExclusionEditor::new(exclusions, window, cx));
         // The totals follow every change of the exclusions (also while the
         // size slider is dragged).
-        let subscription = cx.subscribe(&editor, |this, _, ExclusionEditorEvent::Changed, cx| {
-            this.recount(cx);
-            cx.notify();
+        let subscription = cx.subscribe(&editor, |this, _, event: &ExclusionEditorEvent, cx| {
+            if let ExclusionEditorEvent::Changed = event {
+                this.recount(cx);
+                cx.notify();
+            }
         });
         let mut form = Self {
             output: input(output.display().to_string(), tr!("Destination file"), window, cx),

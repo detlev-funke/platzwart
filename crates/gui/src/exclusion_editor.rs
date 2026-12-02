@@ -10,6 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::switch::Switch;
@@ -32,6 +33,8 @@ pub fn init(cx: &mut App) {
 
 pub enum ExclusionEditorEvent {
     Changed,
+    /// "Reset" was clicked (only offered where `set_offers_reset` asked for it).
+    Reset,
 }
 
 impl EventEmitter<ExclusionEditorEvent> for ExclusionEditor {}
@@ -128,6 +131,8 @@ pub struct ExclusionEditor {
     active: bool,
     /// When the slider last applied its value while being dragged.
     last_live: Option<Instant>,
+    /// Shows a "Reset" button in the head row (the search card does).
+    offers_reset: bool,
     /// Whether changes are written to disk (not for the archive dialog's copy).
     persist: bool,
     _subscriptions: Vec<Subscription>,
@@ -200,9 +205,14 @@ impl ExclusionEditor {
             }),
         ];
         let mut this =
-            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, persist, _subscriptions: subscriptions };
+            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, offers_reset: false, persist, _subscriptions: subscriptions };
         this.update_exclusions();
         this
+    }
+
+    /// Offer a "Reset" button in the head row (it emits `Reset`).
+    pub fn set_offers_reset(&mut self, offers: bool) {
+        self.offers_reset = offers;
     }
 
     pub fn exclusions(&self) -> &Exclusions {
@@ -393,11 +403,23 @@ impl Render for ExclusionEditor {
                             .justify_between()
                             .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("Exclude")))
                             .child(
-                                Switch::new("exclusions-active")
-                                    .small()
-                                    .checked(self.active)
-                                    .label(tr!("Exclusions on"))
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
+                                h_flex()
+                                    .gap_3()
+                                    .when(self.offers_reset, |this| {
+                                        this.child(
+                                            Button::new("exclusions-reset")
+                                                .xsmall()
+                                                .label(tr!("Reset"))
+                                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ExclusionEditorEvent::Reset))),
+                                        )
+                                    })
+                                    .child(
+                                        Switch::new("exclusions-active")
+                                            .small()
+                                            .checked(self.active)
+                                            .label(tr!("Exclusions on"))
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
+                                    ),
                             ),
                     )
                     .child(

@@ -210,6 +210,7 @@ impl Platzwart {
         let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
         let terms = cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(tr!("Search terms – one per line, one match is enough")));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
+        exclusion_editor.update(cx, |e, _| e.set_offers_reset(true));
         let initial_exclusions = {
             let e = exclusion_editor.read(cx).exclusions().clone();
             (!e.is_empty()).then(|| Rc::new(e))
@@ -330,7 +331,10 @@ impl Platzwart {
                     this.schedule_search(window, cx);
                 }
             }),
-            cx.subscribe(&exclusion_editor, |this, _, ExclusionEditorEvent::Changed, cx| this.exclusions_changed(cx)),
+            cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {
+                ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
+                ExclusionEditorEvent::Reset => this.reset_search(window, cx),
+            }),
             cx.subscribe_in(&zoom_slider, window, |_, _, event: &SliderEvent, window, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
                 if let SliderValue::Single(percent) = value {
@@ -2213,14 +2217,7 @@ impl Platzwart {
                             .child(options)
                             .child(div().flex_1().min_h(zoom::scaled(96., cx)).child(Textarea::new(&self.terms).h_full())),
                     )
-                    .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone()))
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .pt_4()
-                            .child(Button::new("search-reset").small().label(tr!("Reset")).on_click(cx.listener(|this, _, window, cx| this.reset_search(window, cx))))
-                            .child(Button::new("search-close").small().icon(Icon::new(IconName::ChevronUp)).label(tr!("Collapse")).on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)))),
-                    ),
+                    .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone())),
             )
             .into_any_element()
     }
