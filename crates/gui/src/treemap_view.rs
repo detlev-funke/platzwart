@@ -7,18 +7,16 @@
 //! - While searching only the matches are drawn, by their sizes.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use platzwart_core::tree::NO_NODE;
-use platzwart_core::search::Matched;
-use platzwart_core::treemap::{self, LayoutOptions, Only, Rect, Tile};
+use platzwart_core::treemap::{self, LayoutOptions, Rect, Tile};
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
-use crate::model::SharedTree;
+use crate::model::{Matches, SharedTree};
 
 const LABEL_SIZE: f32 = 12.0;
 const LINE_HEIGHT: f32 = 15.0;
@@ -36,24 +34,6 @@ dock_panel!(TreemapView, "treemap", tr!("Treemap"));
 impl Focusable for TreemapView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
-    }
-}
-
-/// The matches of a search: the hits, and what of them lies below each folder.
-#[derive(Clone)]
-pub struct Matches {
-    pub hits: Rc<HashSet<NodeId>>,
-    pub matched: Rc<HashMap<NodeId, Matched>>,
-}
-
-impl Matches {
-    fn only(&self) -> Only<'_> {
-        Only { hits: &self.hits, matched: &self.matched }
-    }
-
-    /// Tells one search's matches from another's.
-    fn key(&self) -> usize {
-        Rc::as_ptr(&self.matched) as usize
     }
 }
 
@@ -482,7 +462,8 @@ impl Render for TreemapView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Matches, TreemapView};
+    use super::TreemapView;
+    use crate::model::Matches;
     use gpui_kit::TestAppContext;
     use platzwart_core::search::{self, Exclusions, Query, SearchOptions};
     use std::cell::RefCell;

@@ -263,5 +263,6 @@
   "“{device}” wants to send {n} files ({size}):|many": "„{device}” chce wysłać {n} plików ({size}):",
   "New host …": "Skonfiguruj nowy host …",
   "Rendered": "Widok",
-  "Source": "Źródło"
+  "Source": "Źródło",
+  "Only what the search found": "Tylko to, co znalazło wyszukiwanie"
 }

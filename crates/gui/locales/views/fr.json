@@ -239,5 +239,6 @@
   "“{device}” wants to send {n} files ({size}):|one": "« {device} » veut envoyer {n} fichier ({size}) :",
   "New host …": "Configurer un nouvel hôte …",
   "Rendered": "Rendu",
-  "Source": "Source"
+  "Source": "Source",
+  "Only what the search found": "Seulement ce que la recherche a trouvé"
 }

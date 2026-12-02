@@ -14,6 +14,36 @@ use platzwart_core::{FsTree, NodeId, NodeKind};
 /// `Scanner::drain_into` a few times per second.
 pub type SharedTree = Rc<RefCell<FsTree>>;
 
+/// The matches of a search, for the views that show only them: the hits
+/// (a matching folder whole, with everything inside it) and what of them
+/// lies below each folder.
+#[derive(Clone)]
+pub struct Matches {
+    pub hits: Rc<std::collections::HashSet<NodeId>>,
+    pub matched: Rc<std::collections::HashMap<NodeId, platzwart_core::search::Matched>>,
+}
+
+impl Matches {
+    pub fn only(&self) -> platzwart_core::treemap::Only<'_> {
+        platzwart_core::treemap::Only { hits: &self.hits, matched: &self.matched }
+    }
+
+    /// Tells one search's matches from another's.
+    pub fn key(&self) -> usize {
+        Rc::as_ptr(&self.matched) as usize
+    }
+
+    /// Whether `id` is a match or lies in a matching folder: it counts whole.
+    pub fn whole(&self, tree: &FsTree, id: NodeId) -> bool {
+        tree.ancestors_and_self(id).any(|a| self.hits.contains(&a))
+    }
+
+    /// Whether folder `id` holds matches.
+    pub fn holds(&self, id: NodeId) -> bool {
+        self.matched.get(&id).is_some_and(|m| m.files > 0 || m.bytes > 0)
+    }
+}
+
 /// What a context-menu entry or shortcut asks the app to do. Commands on a
 /// selected entry apply to the whole selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
