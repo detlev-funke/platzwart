@@ -271,12 +271,19 @@ impl Render for FilesPanel {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.table.update(cx, |t, cx| {
-                        if t.delegate_mut().background_pressed() {
+                        if t.delegate_mut().background_pressed(event.modifiers) {
                             cx.notify();
                         }
                     });
+                }),
+            )
+            // A band selection started below the rows ends where the button goes up.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.table.update(cx, |t, _| t.delegate_mut().end_marquee());
                 }),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

@@ -51,7 +51,8 @@ struct SortOrder {
 
 /// Marking a range by dragging from outside the names.
 struct Marquee {
-    anchor: NodeId,
+    /// The row it started on; `None`: the empty area below the last row.
+    anchor: Option<NodeId>,
     /// What was selected before (kept with Ctrl).
     base: HashSet<NodeId>,
     last: Option<NodeId>,
@@ -295,7 +296,7 @@ impl FileList {
         let mut base = if additive { self.selection.clone() } else { HashSet::new() };
         base.remove(&node);
         let anchor = if modifiers.shift { self.anchor.unwrap_or(node) } else { node };
-        self.marquee = Some(Marquee { anchor, base, last: Some(node) });
+        self.marquee = Some(Marquee { anchor: Some(anchor), base, last: Some(node) });
     }
 
     /// The pointer moved over `node`: mark everything from the start row to
@@ -312,24 +313,39 @@ impl FileList {
         }
         marquee.last = Some(node);
         let (anchor, mut selection) = (marquee.anchor, marquee.base.clone());
-        let (Some(a), Some(b)) = (self.row_of(anchor), self.row_of(node)) else { return false };
+        // Started below the last row: from there up to the pointer.
+        let a = match anchor {
+            Some(anchor) => self.row_of(anchor),
+            None => self.rows.len().checked_sub(1),
+        };
+        let (Some(a), Some(b)) = (a, self.row_of(node)) else { return false };
         selection.extend((a.min(b)..=a.max(b)).filter_map(|r| self.entry_at(r)));
         self.selection = selection;
-        self.anchor = Some(anchor);
+        self.anchor = Some(anchor.or_else(|| self.entry_at(a)).unwrap_or(node));
         self.cursor = Some(node);
         true
     }
 
-    /// A click that no row or heading handled: on the empty area below the
-    /// last entry. Clears the selection, like Explorer.
-    pub fn background_pressed(&mut self) -> bool {
+    /// A press that no row or heading handled: on the empty area below the
+    /// last entry. Clears the selection (with Ctrl it stays), like Explorer,
+    /// and starts a band selection from there.
+    pub fn background_pressed(&mut self, modifiers: Modifiers) -> bool {
         if std::mem::take(&mut self.press_handled) {
             return false;
         }
-        self.marquee = None;
-        let had = !self.selection.is_empty();
-        self.clear_selection();
+        let additive = modifiers.control || modifiers.platform && cfg!(target_os = "macos");
+        let base = if additive { self.selection.clone() } else { HashSet::new() };
+        let had = !self.selection.is_empty() && !additive;
+        if !additive {
+            self.clear_selection();
+        }
+        self.marquee = Some(Marquee { anchor: None, base, last: None });
         had
+    }
+
+    /// The button went up: the band selection ends.
+    pub fn end_marquee(&mut self) {
+        self.marquee = None;
     }
 
     pub fn clear_selection(&mut self) {
