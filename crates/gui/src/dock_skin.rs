@@ -190,12 +190,20 @@ impl TabGroupRenderer for Tabs {
     }
 }
 
+/// What dragging panel `ix` moves, if it may go: as the dock allows, or –
+/// alone where it is, e.g. the console in the bottom dock – when it roams.
+fn drag_of(group: &TabGroupContext, ix: usize, cx: &App) -> Option<DragPanel> {
+    let roams = || panels::frame(group.panels()[ix].panel_id(cx)).is_some_and(|f| f.roams);
+    let may = group.is_draggable() || (!group.is_locked() && roams());
+    may.then(|| group.drag_panel(ix, cx)).flatten()
+}
+
 /// The grip: drags the panel shown to another place.
 fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let panel = &group.panels()[ix];
     let title = panels::frame(panel.panel_id(cx)).map_or(tr!("Panel"), |f| f.title);
-    let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
+    let drag = drag_of(group, ix, cx);
     h_flex()
         .id("panel-grip")
         .test_support()
@@ -236,7 +244,7 @@ fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component
     let id = panel.panel_id(cx);
     let selected = Some(id) == displayed;
     let title = panel_title(group, ix, cx);
-    let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
+    let drag = drag_of(group, ix, cx);
     let (fg, bg, accent, hover, target) = (theme.foreground, theme.background, theme.primary, theme.list_hover, theme.drop_target);
     let preview = title.clone();
     let others: Vec<_> = group.panels().iter().map(|p| p.panel_id(cx)).filter(|&p| p != id).collect();
@@ -307,8 +315,8 @@ mod tests {
     use gpui_kit::component::dock::{DockArea, DockLayout, DockSkin, panel_handle};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, WindowBounds, WindowOptions, div, point, px, size,
+        AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Render, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions, div, point, px, size,
     };
 
     struct Probe {
@@ -341,6 +349,10 @@ mod tests {
     /// A dock with one group holding `count` probes; the first one counts
     /// how often it was closed.
     fn open(cx: &mut TestAppContext, count: usize) -> (gpui_kit::AnyWindowHandle, Rc<Cell<u32>>) {
+        open_roaming(cx, count, false)
+    }
+
+    fn open_roaming(cx: &mut TestAppContext, count: usize, roams: bool) -> (gpui_kit::AnyWindowHandle, Rc<Cell<u32>>) {
         cx.update(gpui_kit::init);
         let closed = Rc::new(Cell::new(0));
         let counter = closed.clone();
@@ -351,7 +363,7 @@ mod tests {
                 let probes: Vec<_> = (0..count).map(|_| cx.new(|cx| Probe { focus: cx.focus_handle() })).collect();
                 panels::register(
                     probes[0].entity_id(),
-                    PanelFrame { title: "Probe", on_close: Rc::new(move |_, _| counter.set(counter.get() + 1)) },
+                    PanelFrame { title: "Probe", on_close: Rc::new(move |_, _| counter.set(counter.get() + 1)), roams },
                 );
                 let dock = cx.new(|cx| {
                     let skin = DockSkin::new(cx);
@@ -381,6 +393,74 @@ mod tests {
         })
         .unwrap();
         assert_eq!(closed.get(), 1);
+    }
+
+    /// A panel alone where it is (the console in the bottom dock) can be
+    /// dragged by its grip if it roams; one that does not stays.
+    #[gpui_kit::test]
+    fn a_roaming_panel_alone_can_be_dragged(cx: &mut TestAppContext) {
+        for roams in [true, false] {
+            let (window, _) = open_roaming(cx, 1, roams);
+            let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+            let grip = vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("panel-grip").bounds().center()
+            });
+            vcx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(grip + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
+            assert_eq!(vcx.update(|_, cx| cx.has_active_drag()), roams, "roams: {roams}");
+            vcx.simulate_mouse_up(grip + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
+        }
+    }
+
+    /// Like the console alone in the bottom dock: dragged by its grip onto
+    /// the centre's tab row it moves there, and the bottom dock is empty.
+    #[gpui_kit::test]
+    fn the_last_panel_of_a_dock_moves_by_its_grip(cx: &mut TestAppContext) {
+        use gpui_kit::component::dock::DockPlacement;
+        cx.update(gpui_kit::init);
+        let slot: Rc<std::cell::RefCell<Option<Entity<DockArea>>>> = Rc::default();
+        let keep = slot.clone();
+        let window = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(600.), px(400.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let (center, bottom) = (cx.new(|cx| Probe { focus: cx.focus_handle() }), cx.new(|cx| Probe { focus: cx.focus_handle() }));
+                panels::register(bottom.entity_id(), PanelFrame { title: "Console", on_close: Rc::new(|_, _| {}), roams: true });
+                let dock = cx.new(|cx| {
+                    let skin = DockSkin::new(cx);
+                    DockArea::new("test", Some(1), window, cx).with_renderer(Skin::new(skin))
+                });
+                dock.update(cx, |area, cx| {
+                    area.set_center(DockLayout::tabs().panel_view(panel_handle(center.clone()), cx), window, cx);
+                    area.add_panel_view(panel_handle(bottom.clone()), DockPlacement::Bottom, None, window, cx);
+                });
+                *keep.borrow_mut() = Some(dock.clone());
+                cx.new(|_| Host { dock })
+            })
+            .expect("test window")
+            .0
+        });
+        let dock = slot.borrow().clone().expect("dock");
+        let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+        let grips: Vec<Bounds<gpui_kit::Pixels>> = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_all("panel-grip").iter().map(|g| g.bounds()).collect()
+        });
+        assert_eq!(grips.len(), 2, "centre and bottom dock");
+        let (top, below) = if grips[0].origin.y < grips[1].origin.y { (grips[0], grips[1]) } else { (grips[1], grips[0]) };
+        // Onto the free part of the centre's tab row.
+        let target = point(px(400.), top.center().y);
+        vcx.simulate_mouse_down(below.center(), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(below.center() + point(px(20.), px(-20.)), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.update(|_, cx| dock.read(cx).is_empty(DockPlacement::Bottom, cx)), "the bottom dock is left empty");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("tab", 1usize)).is_some(), "both panels share the centre now");
+        });
     }
 
     #[gpui_kit::test]

@@ -308,6 +308,7 @@ impl Platzwart {
         });
         let frame = |kind: PanelKind| PanelFrame {
             title: kind.label(),
+            roams: true,
             on_close: Rc::new({
                 let weak = weak.clone();
                 move |window, cx| {
@@ -325,6 +326,7 @@ impl Platzwart {
             rename.entity_id(),
             PanelFrame {
                 title: tr!("Rename"),
+                roams: true,
                 on_close: Rc::new({
                     let weak = weak.clone();
                     move |window, cx| {
@@ -570,6 +572,7 @@ impl Platzwart {
             panel_id,
             PanelFrame {
                 title: tr!("Files"),
+                roams: false,
                 on_close: Rc::new(move |window, cx| {
                     weak.update(cx, |this, cx| this.close_view(panel_id, window, cx)).ok();
                 }),
@@ -949,6 +952,7 @@ impl Platzwart {
             panel_id,
             PanelFrame {
                 title: tr!("Remote host"),
+                roams: false,
                 on_close: Rc::new(move |window, cx| {
                     app.update(cx, |this, cx| {
                         if let Some(panel) = this.remote_panel(panel_id, cx) {

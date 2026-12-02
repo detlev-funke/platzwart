@@ -55,6 +55,11 @@ pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct PanelFrame {
     pub title: &'static str,
     pub on_close: CloseHandler,
+    /// May be dragged elsewhere even as the only panel where it is (the
+    /// dock only lets panels go that leave others behind). Tool panels
+    /// roam – a dock left empty just closes –, file panels keep the
+    /// centre from emptying.
+    pub roams: bool,
 }
 
 thread_local! {
