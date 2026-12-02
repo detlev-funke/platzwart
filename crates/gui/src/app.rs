@@ -272,9 +272,10 @@ impl Platzwart {
             area.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx), window, cx);
             area.set_dock(
                 DockPlacement::Right,
+                // Details on top, the treemap below it.
                 DockLayout::v_split()
-                    .child(DockLayout::tabs().panel_view(panel_handle(treemap.clone()), cx), None)
-                    .child(DockLayout::tabs().panel_view(panel_handle(details.clone()), cx), Some(px(320.))),
+                    .child(DockLayout::tabs().panel_view(panel_handle(details.clone()), cx), Some(px(320.)))
+                    .child(DockLayout::tabs().panel_view(panel_handle(treemap.clone()), cx), None),
                 window,
                 cx,
             );

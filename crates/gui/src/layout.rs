@@ -4,6 +4,11 @@
 
 use platzwart_core::browse;
 
+/// Raised when the meaning of the saved values changes; older files keep
+/// only what still means the same. 2: Details above the treemap (before:
+/// below), so the old split of the right dock no longer fits.
+const VERSION: u32 = 2;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     /// Widths of the left and right dock, height of the bottom dock.
@@ -45,7 +50,7 @@ impl Layout {
         let flag = |b: bool| if b { "1" } else { "0" };
         let split: Vec<String> = self.right_split.iter().map(|v| format!("{v:.0}")).collect();
         format!(
-            "left={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\nright_split={}\n",
+            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\nright_split={}\n",
             size(self.left),
             size(self.right),
             size(self.bottom),
@@ -58,11 +63,13 @@ impl Layout {
 
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
+        let mut version = 1;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             let size = value.trim().parse::<f32>().ok().filter(|v| *v > 0.0);
             let flag = value.trim() != "0";
             match key.trim() {
+                "version" => version = value.trim().parse().unwrap_or(1),
                 "left" => layout.left = size,
                 "right" => layout.right = size,
                 "bottom" => layout.bottom = size,
@@ -74,6 +81,9 @@ impl Layout {
                 }
                 _ => {}
             }
+        }
+        if version < VERSION {
+            layout.right_split.clear();
         }
         layout
     }
@@ -100,5 +110,9 @@ mod tests {
         };
         assert_eq!(Layout::parse(&layout.to_text()), layout);
         assert_eq!(Layout::parse(""), Layout::default());
+        // A file from before Details moved to the top keeps all but the split.
+        let old = Layout::parse("left=300\nright_split=500,320\n");
+        assert_eq!(old.left, Some(300.0));
+        assert!(old.right_split.is_empty());
     }
 }
