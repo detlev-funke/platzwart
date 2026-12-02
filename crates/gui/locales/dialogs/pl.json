@@ -29,5 +29,6 @@
   "Compressing {name}: {percent}% ({done} / {n} files)": "Kompresowanie {name}: {percent}% ({done} z {n} plików)",
   "Compressing {name}: {percent}% ({done} / {n} files)|one": "Kompresowanie {name}: {percent}% ({done} z {n} pliku)",
   "Compressing {name}: {percent}% ({done} / {n} files)|few": "Kompresowanie {name}: {percent}% ({done} z {n} plików)",
-  "Compressing {name}: {percent}% ({done} / {n} files)|many": "Kompresowanie {name}: {percent}% ({done} z {n} plików)"
+  "Compressing {name}: {percent}% ({done} / {n} files)|many": "Kompresowanie {name}: {percent}% ({done} z {n} plików)",
+  "The exclusions active in the main window apply (also the file size).": "Obowiązują wykluczenia aktywne w oknie głównym (także rozmiar pliku)."
 }

@@ -25,5 +25,6 @@
   "The destination file already exists.": "Het doelbestand bestaat al.",
   "All items must be inside the base folder.": "Alle items moeten in de basismap staan.",
   "Compressing {name}: {percent}% ({done} / {n} files)": "{name} comprimeren: {percent}% ({done} / {n} bestanden)",
-  "Compressing {name}: {percent}% ({done} / {n} files)|one": "{name} comprimeren: {percent}% ({done} / {n} bestand)"
+  "Compressing {name}: {percent}% ({done} / {n} files)|one": "{name} comprimeren: {percent}% ({done} / {n} bestand)",
+  "The exclusions active in the main window apply (also the file size).": "De uitsluitingen die in het hoofdvenster actief zijn gelden (ook de bestandsgrootte)."
 }

@@ -25,5 +25,6 @@
   "The destination file already exists.": "El archivo de destino ya existe.",
   "All items must be inside the base folder.": "Todos los elementos deben estar dentro de la carpeta base.",
   "Compressing {name}: {percent}% ({done} / {n} files)": "Comprimiendo {name}: {percent} % ({done} / {n} archivos)",
-  "Compressing {name}: {percent}% ({done} / {n} files)|one": "Comprimiendo {name}: {percent} % ({done} / {n} archivo)"
+  "Compressing {name}: {percent}% ({done} / {n} files)|one": "Comprimiendo {name}: {percent} % ({done} / {n} archivo)",
+  "The exclusions active in the main window apply (also the file size).": "Se aplican las exclusiones activas en la ventana principal (también el tamaño)."
 }

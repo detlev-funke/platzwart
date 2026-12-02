@@ -1,4 +1,6 @@
 //! "Compress to archive…": the form shown in a dialog, and the running jobs.
+//! What goes in is filtered before, in the main window: the exclusions
+//! active there (with the file size range) apply to the archive too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -6,12 +8,12 @@ use std::sync::Arc;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_archive::{ArchiveSpec, Format, Progress};
 use platzwart_core::format;
 use platzwart_core::search::Exclusions;
 
-use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::model::SharedTree;
 use platzwart_core::NodeId;
 
@@ -56,21 +58,21 @@ pub struct ArchiveForm {
     total_size: u64,
     output: Entity<InputState>,
     base: Entity<InputState>,
-    exclusions: Entity<ExclusionEditor>,
+    /// Those of the main window, if active there.
+    exclusions: Exclusions,
     format: Format,
     strength: Strength,
     error: Option<SharedString>,
     /// For the expected totals: the selection in the scanned tree.
     tree: SharedTree,
     nodes: Vec<NodeId>,
-    /// Files and bytes that go into the archive with the exclusions as set.
+    /// Files and bytes that go into the archive with the exclusions.
     totals: (u64, u64),
-    _subscription: Subscription,
 }
 
 impl ArchiveForm {
-    /// `exclusions`: what the views currently hide, prefilled so it stays out
-    /// of the archive too.
+    /// `exclusions`: what the views currently hide; it stays out of the
+    /// archive too.
     pub fn new(
         entries: Vec<PathBuf>,
         total_size: u64,
@@ -91,19 +93,10 @@ impl ArchiveForm {
         let input = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        let editor = cx.new(|cx| ExclusionEditor::new(exclusions, window, cx));
-        // The totals follow every change of the exclusions (also while the
-        // size slider is dragged).
-        let subscription = cx.subscribe(&editor, |this, _, event: &ExclusionEditorEvent, cx| {
-            if let ExclusionEditorEvent::Changed = event {
-                this.recount(cx);
-                cx.notify();
-            }
-        });
         let mut form = Self {
             output: input(output.display().to_string(), tr!("Destination file"), window, cx),
             base: input(base.display().to_string(), tr!("Base folder"), window, cx),
-            exclusions: editor,
+            exclusions: exclusions.clone(),
             entries,
             total_size,
             format,
@@ -112,9 +105,8 @@ impl ArchiveForm {
             tree,
             nodes,
             totals: (0, 0),
-            _subscription: subscription,
         };
-        form.recount(cx);
+        form.recount();
         form
     }
 
@@ -145,7 +137,7 @@ impl ArchiveForm {
         if !base.is_dir() || !self.entries.iter().all(|e| e.starts_with(&base)) {
             return Err(tr!("All items must be inside the base folder.").into());
         }
-        let exclusions = self.exclusions.read(cx).exclusions().clone();
+        let exclusions = self.exclusions.clone();
         let spec = ArchiveSpec {
             output,
             format: self.format,
@@ -158,8 +150,8 @@ impl ArchiveForm {
 
     /// Counts what the archive will hold: the selection without what the
     /// exclusions leave out (as far as it is scanned).
-    fn recount(&mut self, cx: &App) {
-        let matcher = self.exclusions.read(cx).exclusions().matcher();
+    fn recount(&mut self) {
+        let matcher = self.exclusions.matcher();
         let tree = self.tree.borrow();
         let (mut files, mut bytes) = (0u64, 0u64);
         let mut stack = self.nodes.clone();
@@ -223,7 +215,11 @@ impl Render for ArchiveForm {
             )))
             .child(v_flex().gap_1().child(label(tr!("Destination file"))).child(Input::new(&self.output).small()))
             .child(v_flex().gap_1().child(label(tr!("Paths in the archive relative to"))).child(Input::new(&self.base).small()))
-            .child(self.exclusions.clone())
+            .when(!self.exclusions.is_empty(), |this| {
+                this.child(div().text_xs().text_color(theme.muted_foreground).child(tr!(
+                    "The exclusions active in the main window apply (also the file size)."
+                )))
+            })
             .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
     }
 }

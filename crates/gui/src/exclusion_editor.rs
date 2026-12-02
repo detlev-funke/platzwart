@@ -20,17 +20,6 @@ use gpui_kit::*;
 use platzwart_core::search::{ExclusionKind, Exclusions};
 use platzwart_core::{browse, format};
 
-actions!(exclusion_editor, [AddExclusion]);
-
-const KEY_CONTEXT: &str = "ExclusionEditor";
-
-/// Enter in the field adds the exclusion. A binding of its own, deeper than a
-/// dialog's: bindings come before key listeners, and the dialog would
-/// otherwise take Enter as "OK".
-pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("enter", AddExclusion, Some(KEY_CONTEXT))]);
-}
-
 pub enum ExclusionEditorEvent {
     Changed,
     /// "Reset" was clicked (only offered where `set_offers_reset` asked for it).
@@ -101,7 +90,8 @@ impl Saved {
     }
 
     fn save(&self) {
-        let Some(file) = Self::file() else { return };
+        // Tests must not touch the real settings.
+        let Some(file) = Self::file().filter(|_| !cfg!(test)) else { return };
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -133,8 +123,6 @@ pub struct ExclusionEditor {
     last_live: Option<Instant>,
     /// Shows a "Reset" button in the head row (the search card does).
     offers_reset: bool,
-    /// Whether changes are written to disk (not for the archive dialog's copy).
-    persist: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,7 +130,7 @@ impl ExclusionEditor {
     /// The app's editor: the remembered chips with their own on/off state,
     /// behind a main switch that starts off, so nothing is hidden by surprise.
     pub fn remembered(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::with(Saved::load(), true, window, cx);
+        let mut this = Self::with(Saved::load(), window, cx);
         this.active = false;
         this.update_exclusions();
         this
@@ -158,20 +146,7 @@ impl ExclusionEditor {
         }
     }
 
-    /// A one-off editor (archive dialog) starting from `initial`.
-    pub fn new(initial: &Exclusions, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut saved = Saved { min_size: initial.min_size, max_size: initial.max_size, ..Default::default() };
-        for (kind, list) in [
-            (ExclusionKind::Folder, &initial.folders),
-            (ExclusionKind::File, &initial.files),
-            (ExclusionKind::Extension, &initial.extensions),
-        ] {
-            saved.chips.extend(list.iter().map(|value| Chip { kind, value: value.clone(), enabled: true }));
-        }
-        Self::with(saved, false, window, cx)
-    }
-
-    fn with(saved: Saved, persist: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("node_modules/, *.log, Thumbs.db…")));
         let range = SliderValue::Range(
             saved.min_size.map_or(0.0, position_of),
@@ -205,7 +180,7 @@ impl ExclusionEditor {
             }),
         ];
         let mut this =
-            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, offers_reset: false, persist, _subscriptions: subscriptions };
+            Self { saved, exclusions: Exclusions::default(), input, slider, active: true, last_live: None, offers_reset: false, _subscriptions: subscriptions };
         this.update_exclusions();
         this
     }
@@ -242,9 +217,7 @@ impl ExclusionEditor {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.update_exclusions();
-        if self.persist {
-            self.saved.save();
-        }
+        self.saved.save();
         cx.emit(ExclusionEditorEvent::Changed);
         cx.notify();
     }
@@ -444,8 +417,6 @@ impl Render for ExclusionEditor {
                             .border_1()
                             .border_color(theme.input)
                             .bg(theme.background)
-                            .key_context(KEY_CONTEXT)
-                            .on_action(cx.listener(|this, _: &AddExclusion, window, cx| this.commit(window, cx)))
                             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                                 if event.keystroke.key == "backspace" && input_empty && !this.saved.chips.is_empty() {
                                     let last = this.saved.chips.len() - 1;
@@ -483,54 +454,5 @@ mod tests {
             assert!((0.7..1.45).contains(&ratio), "{size} -> {back}");
         }
         assert!(size_at(STEPS / 2.0) > 1 << 20 && size_at(STEPS / 2.0) < 1 << 24);
-    }
-}
-
-#[cfg(test)]
-mod dialog_tests {
-    use super::ExclusionEditor;
-    use gpui_kit::component::WindowExt as _;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Bounds, Context, Focusable as _, IntoElement, ParentElement as _, Render, TestAppContext, Window,
-        WindowBounds,
-        WindowOptions, div, point, px, size,
-    };
-    use platzwart_core::search::Exclusions;
-
-    struct Host;
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    /// In the archive dialog, Enter in the exclusion field adds the
-    /// exclusion; it must not close the dialog.
-    #[gpui_kit::test]
-    fn enter_adds_an_exclusion_and_keeps_the_dialog_open(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        cx.update(super::init);
-        let window = cx.update(|cx| {
-            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(800.), px(600.)) };
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host)).expect("test window").0
-        });
-        let editor = cx
-            .update_window(window, |_, window, cx| {
-                let editor = cx.new(|cx| ExclusionEditor::new(&Exclusions::default(), window, cx));
-                let content = editor.clone();
-                window.open_dialog(cx, move |dialog, _, _| dialog.child(content.clone()));
-                window.render_frame(cx);
-                let input = editor.read(cx).input.clone();
-                window.focus(&input.focus_handle(cx), cx);
-                window.input("*.log", cx);
-                window.press("enter", cx);
-                assert!(window.has_active_dialog(cx), "Enter closed the dialog");
-                editor
-            })
-            .unwrap();
-        cx.update(|cx| assert!(!editor.read(cx).exclusions().is_empty(), "Enter did not add the exclusion"));
     }
 }
