@@ -46,5 +46,8 @@
   "Groups": "Grupos",
   "Goes into the archive: {n} files, {size}": "Irán al archivo: {n} archivos, {size}",
   "Goes into the archive: {n} files, {size}|one": "Irá al archivo: {n} archivo, {size}",
-  "Scanning … {time}": "Analizando… {time}"
+  "Scanning … {time}": "Analizando… {time}",
+  "Expand": "Expandir",
+  "Hide – show again under View": "Ocultar (se vuelve a mostrar en Vista)",
+  "Quick access": "Acceso rápido"
 }

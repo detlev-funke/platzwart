@@ -58,5 +58,8 @@
   "Goes into the archive: {n} files, {size}|one": "Trafi do archiwum: {n} plik, {size}",
   "Goes into the archive: {n} files, {size}|few": "Trafią do archiwum: {n} pliki, {size}",
   "Goes into the archive: {n} files, {size}|many": "Trafi do archiwum: {n} plików, {size}",
-  "Scanning … {time}": "Skanowanie… {time}"
+  "Scanning … {time}": "Skanowanie… {time}",
+  "Expand": "Rozwiń",
+  "Hide – show again under View": "Ukryj – pokaż ponownie w menu Widok",
+  "Quick access": "Szybki dostęp"
 }

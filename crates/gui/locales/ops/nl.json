@@ -46,5 +46,8 @@
   "Groups": "Groepen",
   "Goes into the archive: {n} files, {size}": "Gaat in het archief: {n} bestanden, {size}",
   "Goes into the archive: {n} files, {size}|one": "Gaat in het archief: {n} bestand, {size}",
-  "Scanning … {time}": "Scannen… {time}"
+  "Scanning … {time}": "Scannen… {time}",
+  "Expand": "Uitvouwen",
+  "Hide – show again under View": "Verbergen – weer tonen via Beeld",
+  "Quick access": "Snelle toegang"
 }

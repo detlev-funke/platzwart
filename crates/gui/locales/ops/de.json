@@ -46,5 +46,8 @@
   "Groups": "Gruppen",
   "Goes into the archive: {n} files, {size}": "Kommt ins Archiv: {n} Dateien, {size}",
   "Goes into the archive: {n} files, {size}|one": "Kommt ins Archiv: {n} Datei, {size}",
-  "Scanning … {time}": "Scanne … {time}"
+  "Scanning … {time}": "Scanne … {time}",
+  "Expand": "Aufklappen",
+  "Hide – show again under View": "Ausblenden – unter Ansicht wieder einblenden",
+  "Quick access": "Schnellzugriff"
 }

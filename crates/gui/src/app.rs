@@ -34,7 +34,7 @@ use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
-use crate::folder_tree::{FolderEvent, FolderTree};
+use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};
 use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
@@ -97,6 +97,9 @@ enum Origin {
     Treemap,
     /// Back or forward: leaves the history as it is.
     History,
+    /// A frequent or recent folder in the tree: not counted as a visit, so
+    /// those lists keep their order.
+    Shortcut,
     Other,
 }
 
@@ -292,8 +295,10 @@ impl Platzwart {
                 DetailsEvent::ShowFiles { title, nodes } => this.show_files(title, nodes.clone(), window, cx),
             }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
-                let FolderEvent::Selected(node) = event;
-                this.open_folder(*node, Origin::FolderTree, window, cx);
+                match *event {
+                    FolderEvent::Selected(node) => this.open_folder(node, Origin::FolderTree, window, cx),
+                    FolderEvent::Shortcut(node) => this.open_folder(node, Origin::Shortcut, window, cx),
+                }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -764,7 +769,9 @@ impl Platzwart {
             return;
         }
         let ix = self.navigation_target(window, cx);
-        self.folders.update(cx, |f, cx| f.record_visit(node, cx));
+        if origin != Origin::Shortcut {
+            self.folders.update(cx, |f, cx| f.record_visit(node, cx));
+        }
         if origin != Origin::History && node != self.current {
             self.back.push(self.current);
             self.forward.clear();
@@ -775,7 +782,7 @@ impl Platzwart {
             t.scroll_to_row(0, cx);
             cx.notify();
         });
-        if origin != Origin::FolderTree {
+        if origin != Origin::FolderTree && origin != Origin::Shortcut {
             self.folders.update(cx, |f, cx| f.reveal(node, cx));
         }
         if origin != Origin::Treemap {
@@ -2311,6 +2318,8 @@ impl Platzwart {
 
         let grouped = self.table().is_some_and(|t| t.read(cx).delegate().is_grouped());
         let panels = PanelKind::ALL.map(|kind| (kind, self.panel_open(kind, cx)));
+        let sections = Section::VISITS.map(|section| (section, self.folders.read(cx).shows(section)));
+        let folders = self.folders.clone();
         let view = Button::new("view")
             .ghost()
             .icon(Icon::new(IconName::LayoutList))
@@ -2340,6 +2349,13 @@ impl Platzwart {
                         let w = weak.clone();
                         menu.item(PopupMenuItem::new(kind.label()).checked(open).on_click(move |_, window, cx| {
                             w.update(cx, |this, cx| this.set_panel_open(kind, !open, window, cx)).ok();
+                        }))
+                    });
+                    // The sections of visited folders in the tree.
+                    let menu = sections.iter().fold(menu.separator(), |menu, &(section, shown)| {
+                        let folders = folders.clone();
+                        menu.item(PopupMenuItem::new(section.label()).checked(shown).on_click(move |_, _, cx| {
+                            folders.update(cx, |f, cx| f.set_shown(section, !shown, cx));
                         }))
                     });
                     let w = weak.clone();

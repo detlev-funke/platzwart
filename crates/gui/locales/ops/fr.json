@@ -46,5 +46,8 @@
   "Groups": "Groupes",
   "Goes into the archive: {n} files, {size}": "Dans l’archive : {n} fichiers, {size}",
   "Goes into the archive: {n} files, {size}|one": "Dans l’archive : {n} fichier, {size}",
-  "Scanning … {time}": "Analyse… {time}"
+  "Scanning … {time}": "Analyse… {time}",
+  "Expand": "Développer",
+  "Hide – show again under View": "Masquer – réafficher via Affichage",
+  "Quick access": "Accès rapide"
 }

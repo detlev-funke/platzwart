@@ -31,6 +31,9 @@ const INDENT: f32 = 14.0;
 
 pub enum FolderEvent {
     Selected(NodeId),
+    /// A frequent or recent folder was clicked: open it, but it does not
+    /// count as a visit (the lists keep their order).
+    Shortcut(NodeId),
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
@@ -40,11 +43,69 @@ dock_panel!(FolderTree, "folders", tr!("Folders"));
 const VISITS_SHOWN: usize = 4;
 
 /// The parts above "This PC".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Section {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Section {
     Favorites,
     Frequent,
     Recent,
+}
+
+impl Section {
+    /// The visited-folder sections, which can be folded and hidden.
+    pub const VISITS: [Section; 2] = [Section::Frequent, Section::Recent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Favorites => tr!("Quick access"),
+            Section::Frequent => tr!("Frequent folders"),
+            Section::Recent => tr!("Recent folders"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Section::Favorites => "schnellzugriff",
+            Section::Frequent => "haeufig",
+            Section::Recent => "zuletzt",
+        }
+    }
+}
+
+/// Which sections are folded or hidden; remembered.
+#[derive(Default)]
+struct Sections {
+    folded: HashSet<Section>,
+    hidden: HashSet<Section>,
+}
+
+impl Sections {
+    fn load() -> Self {
+        let text = sections_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let mut sections = Self::default();
+        for line in text.lines() {
+            let Some((what, list)) = line.split_once('=') else { continue };
+            let set = match what.trim() {
+                "eingeklappt" => &mut sections.folded,
+                "ausgeblendet" => &mut sections.hidden,
+                _ => continue,
+            };
+            set.extend(Section::VISITS.into_iter().filter(|s| list.split(',').any(|k| k.trim() == s.key())));
+        }
+        sections
+    }
+
+    fn save(&self) {
+        let Some(file) = sections_file().filter(|_| !cfg!(test)) else { return };
+        let keys = |set: &HashSet<Section>| Section::VISITS.into_iter().filter(|s| set.contains(s)).map(Section::key).collect::<Vec<_>>().join(",");
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("eingeklappt={}\nausgeblendet={}\n", keys(&self.folded), keys(&self.hidden)));
+    }
+}
+
+fn sections_file() -> Option<std::path::PathBuf> {
+    platzwart_core::browse::config_dir().map(|d| d.join("ordnerbaum.txt"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +130,7 @@ pub struct FolderTree {
     /// Node of each favorite, once that part of the drive is scanned.
     resolved: Vec<Option<NodeId>>,
     visits: Visits,
+    sections: Sections,
     expanded: HashSet<NodeId>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
@@ -90,6 +152,7 @@ impl FolderTree {
             resolved: vec![None; favorites.len()],
             favorites,
             visits: Visits::load(),
+            sections: Sections::load(),
             expanded: HashSet::new(),
             filter: None,
             rows: Vec::new(),
@@ -217,9 +280,11 @@ impl FolderTree {
             let recent = self.visits.recent(VISITS_SHOWN * 3, &shown);
             let recent_nodes = resolve(&recent);
             for (section, nodes) in [(Section::Frequent, frequent_nodes), (Section::Recent, recent_nodes)] {
-                if !nodes.is_empty() {
+                if !nodes.is_empty() && !self.sections.hidden.contains(&section) {
                     self.rows.push(Row::Heading(section));
-                    self.rows.extend(nodes.into_iter().map(|(n, _)| Row::Visit(n)));
+                    if !self.sections.folded.contains(&section) {
+                        self.rows.extend(nodes.into_iter().map(|(n, _)| Row::Visit(n)));
+                    }
                 }
             }
 
@@ -263,7 +328,7 @@ impl FolderTree {
             Row::Heading(_) => {}
             Row::Visit(node) => {
                 self.selected = Some(Selection::Visit(node));
-                cx.emit(FolderEvent::Selected(node));
+                cx.emit(FolderEvent::Shortcut(node));
                 cx.notify();
             }
             Row::Favorite(ix) => {
@@ -387,6 +452,12 @@ impl FolderTree {
             .text_color(muted)
             .child(Icon::new(IconName::Star).xsmall())
             .child(tr!("Quick access — drag folders here to pin them"))
+            // Its own menu target, so a right click here never acts on the
+            // row right-clicked before.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Heading(Section::Favorites))),
+            )
             .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
             .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
@@ -399,20 +470,54 @@ impl FolderTree {
             .into_any_element()
     }
 
-    /// "Frequent folders" or "Recent folders".
+    /// "Frequent folders" or "Recent folders": a click folds or unfolds it.
     fn render_heading(&self, ix: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
-        let (icon, label) = match section {
-            Section::Frequent => (IconName::TrendingUp, tr!("Frequent folders")),
-            _ => (IconName::Clock, tr!("Recent folders")),
+        let icon = match section {
+            Section::Frequent => IconName::TrendingUp,
+            _ => IconName::Clock,
         };
+        let folded = self.sections.folded.contains(&section);
         let muted = cx.theme().muted_foreground;
         self.row_base(ix, false, cx)
             .pl_2()
             .text_xs()
             .text_color(muted)
+            .cursor_pointer()
+            .child(div().w(px(10.)).child(if folded { "▸" } else { "▾" }))
             .child(Icon::new(icon).xsmall())
-            .child(label)
+            .child(section.label())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| this.toggle_section(section, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Heading(section))),
+            )
             .into_any_element()
+    }
+
+    fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if !self.sections.folded.remove(&section) {
+            self.sections.folded.insert(section);
+        }
+        self.sections.save();
+        self.refresh(cx);
+    }
+
+    /// Whether a section of visited folders is shown (it can be hidden).
+    pub fn shows(&self, section: Section) -> bool {
+        !self.sections.hidden.contains(&section)
+    }
+
+    pub fn set_shown(&mut self, section: Section, shown: bool, cx: &mut Context<Self>) {
+        if shown {
+            self.sections.hidden.remove(&section);
+        } else {
+            self.sections.hidden.insert(section);
+        }
+        self.sections.save();
+        self.refresh(cx);
     }
 
     fn render_visit(&self, tree: &FsTree, ix: usize, node: NodeId, cx: &mut Context<Self>) -> AnyElement {
@@ -617,6 +722,16 @@ impl FolderTree {
                 }
                 menu.item(PopupMenuItem::new(tr!("Unpin from Quick access")).on_click(move |_, _, cx| {
                     this.update(cx, |tree, cx| tree.unpin(ix, cx)).ok();
+                }))
+            }
+            Some(Row::Heading(section)) if section != Section::Favorites => {
+                let folded = self.sections.folded.contains(&section);
+                let (fold, hide) = (this.clone(), this.clone());
+                menu.item(PopupMenuItem::new(if folded { tr!("Expand") } else { tr!("Collapse") }).on_click(move |_, _, cx| {
+                    fold.update(cx, |tree, cx| tree.toggle_section(section, cx)).ok();
+                }))
+                .item(PopupMenuItem::new(tr!("Hide – show again under View")).on_click(move |_, _, cx| {
+                    hide.update(cx, |tree, cx| tree.set_shown(section, false, cx)).ok();
                 }))
             }
             Some(Row::Visit(node)) => folder_menu(menu, node, handler, true, new_item).separator().item(

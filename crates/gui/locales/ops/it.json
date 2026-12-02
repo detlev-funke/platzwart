@@ -46,5 +46,8 @@
   "Groups": "Gruppi",
   "Goes into the archive: {n} files, {size}": "Nell’archivio: {n} file, {size}",
   "Goes into the archive: {n} files, {size}|one": "Nell’archivio: {n} file, {size}",
-  "Scanning … {time}": "Analisi… {time}"
+  "Scanning … {time}": "Analisi… {time}",
+  "Expand": "Espandi",
+  "Hide – show again under View": "Nascondi – mostra di nuovo da Visualizza",
+  "Quick access": "Accesso rapido"
 }
