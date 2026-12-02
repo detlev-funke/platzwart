@@ -63,6 +63,10 @@ const MAX_LIVE_RESCAN: u64 = 200_000;
 /// Changes from the watcher handled per tick; more wait for the next one.
 const MAX_CHANGES_PER_TICK: usize = 2_000;
 
+/// Selection size, list size, first selected, first shown, folder, matches:
+/// enough to tell whether the rename panel has to take new entries.
+type RenameFingerprint = (usize, usize, Option<NodeId>, Option<NodeId>, NodeId, usize);
+
 /// When the flat list was built, for which tree, and how long it took.
 struct FlatBuilt {
     at: std::time::Instant,
@@ -196,6 +200,8 @@ pub struct Platzwart {
     history: undo::History,
     /// Bulk renaming; docked at the bottom while in use.
     rename: Entity<RenamePanel>,
+    /// What the rename panel last took (see `rename_fingerprint`).
+    rename_sync: Option<RenameFingerprint>,
     /// When exclusions were last applied and how long that took, and the
     /// update waiting to come (see `exclusions_changed`).
     exclusions_cost: Option<(std::time::Instant, Duration)>,
@@ -405,6 +411,7 @@ impl Platzwart {
             refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
             rename: rename.clone(),
+            rename_sync: None,
             layout_saved: String::new(),
             exclusions_cost: None,
             exclusions_pending: None,
@@ -679,6 +686,7 @@ impl Platzwart {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.save_layout(cx);
+        self.sync_rename_panel(cx);
         let Some(tree) = self.tree.clone() else { return };
         self.follow_changes(&tree, cx);
         let mut busy = !self.archive_jobs.is_empty();
@@ -1226,10 +1234,19 @@ impl Platzwart {
 
     // --- bulk rename and undo ----------------------------------------------------
 
-    /// Opens the rename panel (docked at the bottom) for `targets`.
-    fn open_rename_panel(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree.clone() else { return };
-        let paths: Vec<PathBuf> = {
+    /// What the rename panel works on: `targets`, or with nothing selected the
+    /// entries the active list shows; while searching, a selected folder
+    /// stands for the matches in it.
+    fn rename_paths(&self, targets: &[NodeId], cx: &App) -> Vec<PathBuf> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
+        let shown: Vec<NodeId>;
+        let targets = if targets.is_empty() {
+            shown = self.table().map(|t| t.read(cx).delegate().entries().to_vec()).unwrap_or_default();
+            &shown[..]
+        } else {
+            targets
+        };
+        {
             let tree = tree.borrow();
             // While searching, a selected folder stands for the matches in it:
             // those are renamed (flat), not the folder.
@@ -1251,7 +1268,14 @@ impl Platzwart {
                 None => targets.to_vec(),
             };
             targets.iter().filter(|&&n| tree.node(n).parent != tree.root()).map(|&n| tree.path(n)).collect()
-        };
+        }
+    }
+
+    /// Opens the rename panel (docked at the bottom) for `targets` (see
+    /// `rename_paths`).
+    fn open_rename_panel(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.rename_paths(targets, cx);
+        self.rename_sync = self.rename_fingerprint(cx);
         let panel = self.rename.clone();
         let docked = self.dock.read(cx).panel(PanelId::from(panel.entity_id())).is_some();
         if !docked {
@@ -1267,6 +1291,32 @@ impl Platzwart {
         }
         panel.update(cx, |p, cx| p.set_entries(paths, window, cx));
         cx.notify();
+    }
+
+    /// A cheap fingerprint of what the rename panel would take now, to
+    /// follow changes without recomputing every tick.
+    fn rename_fingerprint(&self, cx: &App) -> Option<RenameFingerprint> {
+        let list = self.table()?.read(cx).delegate();
+        let selection = list.selection();
+        let entries = list.entries();
+        let hits = self.search.as_ref().map_or(0, |s| s.hits.len());
+        Some((selection.len(), entries.len(), selection.first().copied(), entries.first().copied(), self.current, hits))
+    }
+
+    /// While the rename panel previews, it follows the selection and the list.
+    fn sync_rename_panel(&mut self, cx: &mut Context<Self>) {
+        let panel = self.rename.clone();
+        if self.dock.read(cx).panel(PanelId::from(panel.entity_id())).is_none() || !panel.read(cx).is_previewing() {
+            return;
+        }
+        let fingerprint = self.rename_fingerprint(cx);
+        if fingerprint == self.rename_sync {
+            return;
+        }
+        self.rename_sync = fingerprint;
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        let paths = self.rename_paths(&selection, cx);
+        panel.update(cx, |p, cx| p.follow_entries(paths, cx));
     }
 
     fn close_rename_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {

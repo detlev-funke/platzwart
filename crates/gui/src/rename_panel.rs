@@ -1,22 +1,33 @@
-//! "Rename": renames many entries at once (see `platzwart_core::rename`):
-//! replace a text, apply a template or a regular expression – to the names,
-//! or to the paths relative to the entries' common folder. The preview shows
-//! every new name with its conflicts; "Rename" carries it out, moving
-//! entries between folders where the path changes and removing folders left
-//! empty. The app keeps what was done for undo.
+//! "Rename many": renames many entries at once (see
+//! `platzwart_core::rename`) – replace a text, apply a template or a regular
+//! expression, to the names or to the paths relative to the entries' common
+//! folder.
+//!
+//! Three steps, shown in one table:
+//! - **Preview**: every entry with its new name, folder and status, updated
+//!   as the rule is typed; nothing happens on disk.
+//! - **Apply**: only the entries that change, with a summary; "Rename now"
+//!   carries it out (moving entries between folders where the path
+//!   changes, removing folders left empty).
+//! - **Done**: what happened to each entry; "Next rule" goes on with the
+//!   new names.
+//!
+//! Without a selection the panel takes the files the list shows (the
+//! matches of a search, say) and follows them while in the preview.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::rename::{self, Applied, Options, Planned, Rule, RuleError, Status};
 
-dock_panel!(RenamePanel, "rename", "Rename");
+dock_panel!(RenamePanel, "rename", tr!("Rename many"));
 
 pub enum RenameEvent {
     /// Entries were renamed: what was done, for undo and to read the
@@ -33,6 +44,15 @@ enum Mode {
     Regex,
 }
 
+/// Where the panel is in its three steps.
+enum Stage {
+    Preview,
+    /// About to rename: the table shows only what changes.
+    Apply,
+    /// Renamed: the table shows each entry's result.
+    Done(Applied),
+}
+
 pub struct RenamePanel {
     entries: Vec<PathBuf>,
     find: Entity<InputState>,
@@ -41,6 +61,7 @@ pub struct RenamePanel {
     case_sensitive: bool,
     with_path: bool,
     plan: Result<Vec<Planned>, RuleError>,
+    stage: Stage,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -64,6 +85,7 @@ impl RenamePanel {
             case_sensitive: false,
             with_path: false,
             plan: Ok(Vec::new()),
+            stage: Stage::Preview,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -72,12 +94,27 @@ impl RenamePanel {
         panel
     }
 
-    /// Rename these entries (the selection the panel was opened for).
+    /// Rename these entries (when the panel is opened); the rule field gets
+    /// the focus.
     pub fn set_entries(&mut self, entries: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.entries = entries;
-        self.replan(cx);
+        self.follow_entries(entries, cx);
         let find = self.find.clone();
         window.focus(&find.focus_handle(cx), cx);
+    }
+
+    /// The selection or the list changed: take the new entries, unless a
+    /// renaming is being confirmed or its result is shown.
+    pub fn follow_entries(&mut self, entries: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Preview) || entries == self.entries {
+            return;
+        }
+        self.entries = entries;
+        self.replan(cx);
+    }
+
+    /// Whether it may take new entries (it is in the preview).
+    pub fn is_previewing(&self) -> bool {
+        matches!(self.stage, Stage::Preview)
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,45 +144,89 @@ impl RenamePanel {
         }
     }
 
+    /// The rule or the entries changed: back to the preview, recomputed.
     fn replan(&mut self, cx: &mut Context<Self>) {
         let options = Options { rule: self.rule(cx), with_path: self.with_path };
         self.plan = rename::plan(&self.entries, &options);
+        self.stage = Stage::Preview;
         cx.notify();
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
         let Ok(plan) = &self.plan else { return };
         let applied = rename::apply(plan);
-        // Go on with the new names, so the next rule builds on this one.
-        for entry in &mut self.entries {
-            if let Some((_, to)) = applied.moved.iter().find(|(from, _)| from == entry) {
-                *entry = to.clone();
+        cx.emit(RenameEvent::Applied(applied.clone()));
+        self.stage = Stage::Done(applied);
+        cx.notify();
+    }
+
+    /// After renaming: go on with the new names.
+    fn next_rule(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Done(applied) = &self.stage {
+            for entry in &mut self.entries {
+                if let Some((_, to)) = applied.moved.iter().find(|(from, _)| from == entry) {
+                    *entry = to.clone();
+                }
             }
         }
-        cx.emit(RenameEvent::Applied(applied));
         self.replan(cx);
     }
 
-    fn render_row(&self, ix: usize, cx: &App) -> AnyElement {
+    /// The rows the table shows in this step (indexes into the plan).
+    fn rows(&self) -> Vec<usize> {
+        let Ok(plan) = &self.plan else { return Vec::new() };
+        match self.stage {
+            Stage::Preview => (0..plan.len()).collect(),
+            Stage::Apply | Stage::Done(_) => (0..plan.len()).filter(|&ix| plan[ix].status == Status::Rename).collect(),
+        }
+    }
+
+    fn render_row(&self, row: usize, ix: usize, root: &Path, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let Ok(plan) = &self.plan else { return div().into_any_element() };
         let Some(item) = plan.get(ix) else { return div().into_any_element() };
-        let (color, note) = match item.status {
-            Status::Unchanged => (theme.muted_foreground, ""),
-            Status::Rename => (theme.foreground, ""),
-            Status::Conflict => (theme.danger, tr!("exists already")),
-            Status::Invalid => (theme.danger, tr!("not a valid name")),
+        let (color, status) = match (&self.stage, &item.status) {
+            (Stage::Done(applied), _) => match applied.errors.iter().find(|(from, _)| *from == item.from) {
+                Some((_, err)) => (theme.danger, err.clone()),
+                None => (theme.success, tr!("renamed").to_string()),
+            },
+            (_, Status::Unchanged) => (theme.muted_foreground, String::new()),
+            (_, Status::Rename) => (theme.foreground, tr!("will be renamed").to_string()),
+            (_, Status::Conflict) => (theme.danger, tr!("exists already").to_string()),
+            (_, Status::Invalid) => (theme.danger, tr!("not a valid name").to_string()),
         };
+        let folder = item.from.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
+        let cell = |text: String| div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
         h_flex()
-            .id(("rename-row", ix))
-            .h(crate::zoom::scaled(24., cx))
+            .id(("rename-row", row))
+            .h(crate::zoom::scaled(26., cx))
             .px_2()
-            .gap_2()
+            .gap_3()
             .text_sm()
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(theme.muted_foreground).child(item.old_text.clone()))
-            .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(color).child(item.new_text.clone()))
-            .child(div().w(px(120.)).text_xs().text_color(theme.danger).child(note))
+            .when(crate::lines::enabled(cx), |this| this.border_b_1().border_color(theme.table_row_border))
+            .child(cell(item.old_text.clone()).text_color(theme.muted_foreground))
+            .child(cell(item.new_text.clone()).text_color(color))
+            .child(cell(folder).text_color(theme.muted_foreground))
+            .child(div().w(px(140.)).flex_shrink_0().text_xs().text_color(color).child(status))
+            .into_any_element()
+    }
+
+    fn render_header(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let title = |text: &'static str| div().flex_1().min_w(px(0.)).child(text);
+        h_flex()
+            .h(crate::zoom::scaled(28., cx))
+            .px_2()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.table_head_foreground)
+            .bg(theme.table_head)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(title(tr!("Current name")))
+            .child(title(tr!("New name")))
+            .child(title(tr!("Folder")))
+            .child(div().w(px(140.)).flex_shrink_0().child(tr!("Status")))
             .into_any_element()
     }
 }
@@ -167,7 +248,7 @@ impl Render for RenamePanel {
                 .p_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(tr!("Select files or folders and choose “Rename many …” in the context menu."))
+                .child(tr!("Select files or folders – or search for them – to rename them here."))
                 .into_any_element();
         }
 
@@ -183,27 +264,77 @@ impl Render for RenamePanel {
             Mode::Template => tr!("[Name] matches any text, * too, ? one character; use the names again in the new name. [#] numbers the entries, [###] with leading zeros."),
             Mode::Regex => tr!("Regular expression; in the replacement $1, $2 … or ${name} insert groups."),
         };
-        let (renamed, problems, error) = match &self.plan {
+        let (renamed, problems, moved, error) = match &self.plan {
             Ok(plan) => (
                 plan.iter().filter(|p| p.status == Status::Rename).count(),
                 plan.iter().filter(|p| matches!(p.status, Status::Conflict | Status::Invalid)).count(),
+                plan.iter().filter(|p| p.status == Status::Rename && p.from.parent() != p.to.parent()).count(),
                 None,
             ),
-            Err(err) => (0, 0, Some(err.to_string())),
+            Err(err) => (0, 0, 0, Some(err.to_string())),
         };
-        let root = rename::common_root(&self.entries).display().to_string();
-        let summary = match &error {
-            Some(error) => error.clone(),
-            None if problems > 0 => tr!(
-                "{renamed} of {total} will be renamed · {problems} cannot be",
-                renamed = renamed,
-                total = self.entries.len(),
-                problems = problems
-            ),
-            None => tr!("{renamed} of {total} will be renamed", renamed = renamed, total = self.entries.len()),
-        };
-        let rows = self.plan.as_ref().map_or(0, Vec::len);
+        let root = rename::common_root(&self.entries);
+        let total = self.entries.len();
 
+        // The line under the table: what this step will do, and its buttons.
+        let (summary, summary_color, buttons) = match &self.stage {
+            Stage::Preview => {
+                let summary = match &error {
+                    Some(error) => error.clone(),
+                    None if problems > 0 => tr!(
+                        "{renamed} of {total} will be renamed · {problems} cannot be",
+                        renamed = renamed,
+                        total = total,
+                        problems = problems
+                    ),
+                    None => tr!("{renamed} of {total} will be renamed", renamed = renamed, total = total),
+                };
+                let color = if error.is_some() || problems > 0 { theme.danger } else { theme.muted_foreground };
+                let apply = Button::new("rename-to-apply")
+                    .primary()
+                    .label(tr!("Apply …"))
+                    .disabled(renamed == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.stage = Stage::Apply;
+                        cx.notify();
+                    }));
+                (summary, color, vec![apply.into_any_element()])
+            }
+            Stage::Apply => {
+                let summary = if moved > 0 {
+                    tr!(
+                        "Renames {renamed} entries, {moved} of them into another folder; folders left empty are removed. Undo with Ctrl+Z.",
+                        renamed = renamed,
+                        moved = moved
+                    )
+                } else {
+                    tr!("Renames {renamed} entries. Undo with Ctrl+Z.", renamed = renamed)
+                };
+                let back = Button::new("rename-back").label(tr!("Back")).on_click(cx.listener(|this, _, _, cx| {
+                    this.stage = Stage::Preview;
+                    cx.notify();
+                }));
+                let now = Button::new("rename-now").primary().label(tr!("Rename now")).on_click(cx.listener(|this, _, _, cx| this.apply(cx)));
+                (summary, theme.foreground, vec![back.into_any_element(), now.into_any_element()])
+            }
+            Stage::Done(applied) => {
+                let summary = if applied.errors.is_empty() {
+                    trn!(applied.moved.len(), "{n} entry renamed", "{n} entries renamed")
+                } else {
+                    tr!(
+                        "{done} renamed, {failed} failed",
+                        done = applied.moved.len(),
+                        failed = applied.errors.len()
+                    )
+                };
+                let color = if applied.errors.is_empty() { theme.success } else { theme.danger };
+                let next = Button::new("rename-next").primary().label(tr!("Next rule")).on_click(cx.listener(|this, _, _, cx| this.next_rule(cx)));
+                (summary, color, vec![next.into_any_element()])
+            }
+        };
+
+        let rows = self.rows();
+        let editing = matches!(self.stage, Stage::Preview);
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -228,7 +359,7 @@ impl Render for RenamePanel {
                     )
                     .child(
                         Checkbox::new("rename-path")
-                            .label(tr!("Include the path below {root}", root = root))
+                            .label(tr!("Include the path below {root}", root = root.display()))
                             .checked(self.with_path)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.with_path = *checked;
@@ -239,32 +370,39 @@ impl Render for RenamePanel {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.find)))
+                    .child(div().flex_1().child(Input::new(&self.find).disabled(!editing)))
                     .child(Icon::new(IconName::ArrowRight).small().text_color(theme.muted_foreground))
-                    .child(div().flex_1().child(Input::new(&self.with)))
-                    .child(
-                        Button::new("rename-apply")
-                            .primary()
-                            .label(tr!("Rename"))
-                            .disabled(renamed == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
-                    ),
+                    .child(div().flex_1().child(Input::new(&self.with).disabled(!editing))),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(if error.is_some() || problems > 0 { theme.danger } else { theme.muted_foreground })
-                    .child(summary),
+                v_flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(self.render_header(cx))
+                    .child(
+                        uniform_list(
+                            "rename-preview",
+                            rows.len(),
+                            cx.processor(move |this, range: Range<usize>, _, cx| {
+                                let rows = this.rows();
+                                let root = rename::common_root(&this.entries);
+                                range.filter_map(|row| rows.get(row).map(|&ix| this.render_row(row, ix, &root, cx))).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .flex_1(),
+                    ),
             )
             .child(
-                div().flex_1().min_h(px(0.)).border_1().border_color(theme.border).rounded_md().child(
-                    uniform_list("rename-preview", rows, cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
-                    }))
-                    .track_scroll(&self.scroll)
-                    .size_full(),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().text_color(summary_color).child(summary))
+                    .children(buttons),
             )
             .into_any_element()
     }
