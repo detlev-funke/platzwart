@@ -39,6 +39,7 @@ mod nearby;
 mod zoom;
 mod chip_help;
 mod search_chips;
+mod search_terms;
 mod shell;
 mod tiles;
 mod treemap_view;

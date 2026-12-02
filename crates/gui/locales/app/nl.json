@@ -67,7 +67,6 @@
   "Multiple search terms, options, exclusions and file size": "Meerdere zoektermen, opties, uitsluitingen en bestandsgrootte",
   "Whole words only": "Alleen hele woorden",
   "Search file contents": "Zoeken in bestandsinhoud",
-  "Search terms – one per line, one match is enough": "Zoektermen – één per regel, één overeenkomst is genoeg",
   "Reset": "Opnieuw instellen",
   "Collapse": "Samenvouwen",
   "Cancel scan": "Scan annuleren",
@@ -104,5 +103,9 @@
   "System ({language})": "Systeem ({language})",
   "Takes effect when Platzwart starts again.": "Werkt zodra Platzwart opnieuw start.",
   "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom: {percent} % – ook Ctrl + muiswiel",
-  "{percent} % (normal)": "{percent} % (normaal)"
+  "{percent} % (normal)": "{percent} % (normaal)",
+  "Search term …": "Zoekterm …",
+  "Search terms": "Zoektermen",
+  "Search term – one of them is enough": "Zoekterm – één ervan is genoeg",
+  "Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions": "Enter voegt hem toe, één is genoeg · *.ext · map/ · @groep – ↓ toont suggesties"
 }

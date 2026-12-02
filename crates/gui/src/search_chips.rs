@@ -10,8 +10,8 @@
 //!   a group of one's own by its name (spaces left out), saved from chips
 //!   ("Save as group …"). The info button lists them all.
 //!
-//! The same words in the search terms of the expanded search (one term per
-//! line) become chips too, in the search field above them.
+//! The search terms of the expanded search take them the same way (see
+//! `search_terms`).
 //!
 //! Extensions and groups widen each other (any of them), folders too; the
 //! two kinds narrow each other. A chip clicked is switched off (and on
@@ -19,8 +19,6 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use gpui_kit::component::input::TextareaState;
-use gpui_kit::{App, Entity, Window};
 use platzwart_core::browse;
 use platzwart_core::search::{type_group, type_group_code};
 
@@ -160,100 +158,6 @@ pub fn take_chips(text: &str, all: bool) -> (Vec<ChipKind>, String) {
     (chips, rest)
 }
 
-/// Takes the chips out of search terms written one per line: every word
-/// that is a chip, except the one the cursor is in or right behind – it is
-/// still being typed. Other words stay as written; a line left without
-/// words goes, unless the cursor is on it. Returns the chips, the text
-/// without them and the cursor's place in that text (byte offsets).
-pub fn take_chips_from_lines(text: &str, cursor: usize) -> (Vec<ChipKind>, String, usize) {
-    let separator = |c: char| matches!(c, ' ' | ',' | '\t' | '\r');
-    let mut chips: Vec<ChipKind> = Vec::new();
-    // The lines kept, and the cursor among them as (line, offset).
-    let mut lines: Vec<String> = Vec::new();
-    let mut at: Option<(usize, usize)> = None;
-    let mut start = 0;
-    for line in text.split('\n') {
-        let end = start + line.len();
-        let here = (start..=end).contains(&cursor).then(|| cursor - start);
-        start = end + 1;
-        // The words, each with the separators after it: (start, end, next).
-        let lead = line.len() - line.trim_start_matches(separator).len();
-        let mut words = Vec::new();
-        let mut ix = lead;
-        while ix < line.len() {
-            let word_end = line[ix..].find(separator).map_or(line.len(), |p| ix + p);
-            let next = line[word_end..].find(|c| !separator(c)).map_or(line.len(), |p| word_end + p);
-            words.push((ix, word_end, next));
-            ix = next;
-        }
-        let typing = |s: usize, e: usize| here.is_some_and(|c| (s..=e).contains(&c));
-        let taken: Vec<Option<ChipKind>> =
-            words.iter().map(|&(s, e, _)| if typing(s, e) { None } else { ChipKind::parse(&line[s..e]) }).collect();
-        if taken.iter().all(Option::is_none) {
-            if let Some(c) = here {
-                at = Some((lines.len(), c));
-            }
-            lines.push(line.to_string());
-            continue;
-        }
-        let mut rebuilt = line[..lead].to_string();
-        let mut offset = here.filter(|&c| c <= lead);
-        let mut has_words = false;
-        for (&(s, _, next), chip) in words.iter().zip(taken) {
-            let cursor_in = here.filter(|&c| offset.is_none() && (s..=next).contains(&c));
-            match chip {
-                Some(chip) => {
-                    if !chips.contains(&chip) {
-                        chips.push(chip);
-                    }
-                    if cursor_in.is_some() {
-                        offset = Some(rebuilt.len());
-                    }
-                }
-                None => {
-                    if let Some(c) = cursor_in {
-                        offset = Some(rebuilt.len() + c - s);
-                    }
-                    rebuilt.push_str(&line[s..next]);
-                    has_words = true;
-                }
-            }
-        }
-        match offset {
-            Some(c) => {
-                at = Some((lines.len(), c));
-                lines.push(rebuilt);
-            }
-            None if has_words => lines.push(rebuilt.trim_end_matches(separator).to_string()),
-            None => {} // Nothing but chips: the line goes.
-        }
-    }
-    if chips.is_empty() {
-        return (chips, text.to_string(), cursor);
-    }
-    let text = lines.join("\n");
-    let cursor = at.map_or(text.len(), |(line, offset)| lines[..line].iter().map(|l| l.len() + 1).sum::<usize>() + offset);
-    (chips, text, cursor)
-}
-
-/// Takes the chips out of a field of search terms (see
-/// [`take_chips_from_lines`]) in place – its undo history kept, the cursor
-/// where it was in the text – and returns them.
-pub fn take_from_terms(terms: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> Vec<ChipKind> {
-    let (text, cursor) = {
-        let terms = terms.read(cx);
-        (terms.value().to_string(), terms.cursor())
-    };
-    let (chips, rest, cursor) = take_chips_from_lines(&text, cursor);
-    if !chips.is_empty() {
-        terms.update(cx, |terms, cx| {
-            terms.replace_all(rest, window, cx);
-            terms.set_selected_range(cursor..cursor, cx);
-        });
-    }
-    chips
-}
-
 /// The extensions and folders the switched-on chips stand for.
 pub fn filters(chips: &[Chip]) -> (Vec<String>, Vec<String>) {
     let (mut extensions, mut folders) = (Vec::new(), Vec::new());
@@ -390,10 +294,7 @@ fn parse_groups(text: &str) -> Vec<OwnGroup> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, parse_members, save_group, take_chips, take_chips_from_lines,
-        words,
-    };
+    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, parse_members, save_group, take_chips, words};
 
     /// Typed into the group dialog: chips kept, other words reported.
     #[test]
@@ -432,34 +333,6 @@ mod tests {
         assert_eq!(
             take_chips("src/ main @code", true),
             (vec![ChipKind::Folder("src".into()), ChipKind::Group("code")], "main".into())
-        );
-    }
-
-    /// The search terms, one per line: finished chip words leave them, the
-    /// cursor stays where it was in the text.
-    #[test]
-    fn chips_leave_the_lines_of_terms() {
-        let (code, pdf) = (ChipKind::Group("code"), ChipKind::Extension("pdf".into()));
-        // Still typing (the cursor right behind it): text – even with a line after it.
-        assert_eq!(take_chips_from_lines("@code", 5), (vec![], "@code".into(), 5));
-        assert_eq!(take_chips_from_lines("@code\nfoo", 5), (vec![], "@code\nfoo".into(), 5));
-        // A space finishes it; its line stays for what comes next.
-        assert_eq!(take_chips_from_lines("@code ", 6), (vec![code.clone()], "".into(), 0));
-        // Enter too: a line with nothing else goes.
-        assert_eq!(take_chips_from_lines("rechnung\n@code\n", 15), (vec![code.clone()], "rechnung\n".into(), 9));
-        assert_eq!(take_chips_from_lines("rechnung\n@code", 0), (vec![code.clone()], "rechnung".into(), 0));
-        // Among other words only the chip goes; the term stays as written.
-        let text = "Müller,  Hans *.pdf\nangebot";
-        let want = "Müller,  Hans\nangebot";
-        assert_eq!(take_chips_from_lines(text, text.len()), (vec![pdf.clone()], want.into(), want.len()));
-        // The cursor before, behind or between them.
-        assert_eq!(take_chips_from_lines("foo @img bar", 2), (vec![ChipKind::Group("img")], "foo bar".into(), 2));
-        assert_eq!(take_chips_from_lines("foo @img bar", 12), (vec![ChipKind::Group("img")], "foo bar".into(), 7));
-        assert_eq!(take_chips_from_lines("@img bar", 5), (vec![ChipKind::Group("img")], "bar".into(), 0));
-        // Several, each once; lines without chips are left alone.
-        assert_eq!(
-            take_chips_from_lines("a  b\n*.pdf src/ *.pdf\n\nc", 0),
-            (vec![pdf, ChipKind::Folder("src".into())], "a  b\n\nc".into(), 0)
         );
     }
 
@@ -504,52 +377,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod view_tests {
-    use super::{ChipKind, take_from_terms};
-    use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-    use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px};
-
-    struct Harness {
-        terms: Entity<TextareaState>,
-        chips: Vec<ChipKind>,
-    }
-
-    impl Render for Harness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(div().w(px(300.)).h(px(120.)).child(Textarea::new(&self.terms).h_full()))
-        }
-    }
-
-    /// Typed into the field of search terms (drawn in a window never
-    /// shown), as the app does it: `@img` and a space become a chip, and
-    /// typing goes on where it stood.
-    #[gpui_kit::test]
-    fn typed_terms_give_chips(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (harness, cx) = cx.add_window_view(|window, cx| {
-            let terms = cx.new(|cx| TextareaState::new(window, cx));
-            cx.subscribe_in(&terms, window, |this: &mut Harness, terms, event: &InputEvent, window, cx| {
-                if let InputEvent::Change = event {
-                    let taken = take_from_terms(terms, window, cx);
-                    this.chips.extend(taken);
-                }
-            })
-            .detach();
-            Harness { terms, chips: Vec::new() }
-        });
-        let terms = harness.read_with(cx, |h, _| h.terms.clone());
-        cx.update(|window, cx| terms.update(cx, |t, cx| t.focus(window, cx)));
-        cx.simulate_input("rechnung");
-        cx.simulate_keystrokes("enter");
-        cx.simulate_input("@img");
-        cx.run_until_parked();
-        assert!(harness.read_with(cx, |h, _| h.chips.is_empty()), "still being typed");
-        cx.simulate_input(" ");
-        cx.run_until_parked();
-        assert_eq!(harness.read_with(cx, |h, _| h.chips.clone()), [ChipKind::Group("img")]);
-        cx.simulate_input("angebot");
-        cx.run_until_parked();
-        assert_eq!(terms.read_with(cx, |t, _| t.value().to_string()), "rechnung\nangebot");
-    }
-}

@@ -105,7 +105,6 @@
   "Multiple search terms, options, exclusions and file size": "Wiele wyszukiwanych fraz, opcje, wykluczenia i rozmiar pliku",
   "Whole words only": "Tylko całe wyrazy",
   "Search file contents": "Szukaj w zawartości plików",
-  "Search terms – one per line, one match is enough": "Wyszukiwane frazy – jedna na wiersz, wystarczy jedno trafienie",
   "Reset": "Resetuj",
   "Collapse": "Zwiń",
   "Cancel scan": "Przerwij skanowanie",
@@ -144,5 +143,9 @@
   "System ({language})": "System ({language})",
   "Takes effect when Platzwart starts again.": "Zadziała po ponownym uruchomieniu Platzwart.",
   "Zoom: {percent} % – also Ctrl + mouse wheel": "Powiększenie: {percent} % – także Ctrl + kółko myszy",
-  "{percent} % (normal)": "{percent} % (normalne)"
+  "{percent} % (normal)": "{percent} % (normalne)",
+  "Search term …": "Wyszukiwana fraza …",
+  "Search terms": "Wyszukiwane frazy",
+  "Search term – one of them is enough": "Wyszukiwana fraza – wystarczy jedna z nich",
+  "Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions": "Enter ją dodaje, wystarczy jedna · *.ext · folder/ · @grupa – ↓ pokazuje podpowiedzi"
 }

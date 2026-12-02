@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PaneRef, PanelId, panel_handle};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{
@@ -31,6 +31,7 @@ use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
+use crate::search_terms::{SearchTerms, SearchTermsEvent};
 use crate::console_panel::{self, ConsolePanel};
 use crate::i18n;
 use crate::tiles;
@@ -168,7 +169,8 @@ pub struct Platzwart {
 
     address: Entity<InputState>,
     search_line: Entity<InputState>,
-    terms: Entity<TextareaState>,
+    /// The search terms of the expanded search.
+    search_terms: Entity<SearchTerms>,
     exclusion_editor: Entity<ExclusionEditor>,
     flags: SearchFlags,
     search_expanded: bool,
@@ -253,7 +255,7 @@ impl Platzwart {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
         let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
         let search_help = cx.new(|cx| ChipHelp::new(&search_line, chip_help::Field::Search, 440., window, cx));
-        let terms = cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(tr!("Search terms – one per line, one match is enough")));
+        let search_terms = cx.new(|cx| SearchTerms::new(window, cx));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
         exclusion_editor.update(cx, |e, _| e.set_offers_reset(true));
         let initial_exclusions = {
@@ -396,13 +398,13 @@ impl Platzwart {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&terms, window, |this, terms, event: &InputEvent, window, cx| {
-                if let InputEvent::Change = event {
-                    // `@code`, `*.pdf` and `folder/` there become chips too.
-                    let chips = search_chips::take_from_terms(terms, window, cx);
-                    this.put_chips(chips, cx);
-                    this.schedule_search(window, cx);
-                }
+            cx.subscribe_in(&search_terms, window, |this, _, event: &SearchTermsEvent, window, cx| match event {
+                SearchTermsEvent::Changed { now: true } => this.run_search(cx),
+                SearchTermsEvent::Changed { now: false } => this.schedule_search(window, cx),
+                // `@code`, `*.pdf` and `folder/` there are the search field's chips.
+                SearchTermsEvent::Chip(kind) => this.add_chip(kind.clone(), cx),
+                SearchTermsEvent::ToggleChip(ix) => this.toggle_chip(*ix, cx),
+                SearchTermsEvent::RemoveChip(ix) => this.remove_chip(*ix, cx),
             }),
             cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {
                 ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
@@ -480,7 +482,7 @@ impl Platzwart {
             on_drop,
             address,
             search_line,
-            terms,
+            search_terms,
             exclusion_editor,
             flags: SearchFlags::default(),
             search_expanded: false,
@@ -1784,7 +1786,7 @@ impl Platzwart {
     fn search_options(&self, cx: &App) -> (SearchOptions, Exclusions) {
         let (extensions, folders) = search_chips::filters(&self.search_chips);
         let terms = if self.search_expanded {
-            self.terms.read(cx).value().lines().map(String::from).collect()
+            self.search_terms.read(cx).values(cx)
         } else {
             vec![self.search_line.read(cx).value().to_string()]
         };
@@ -1940,7 +1942,7 @@ impl Platzwart {
     fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_chips.clear();
         self.search_line.update(cx, |i, cx| i.set_value("", window, cx));
-        self.terms.update(cx, |i, cx| i.set_value("", window, cx));
+        self.search_terms.update(cx, |t, cx| t.clear(window, cx));
         // Emits Changed, which runs the (now empty) search.
         self.exclusion_editor.update(cx, |e, cx| e.clear(window, cx));
     }
@@ -2085,14 +2087,15 @@ impl Platzwart {
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_expanded = !self.search_expanded;
         if self.search_expanded {
-            // Carry the single line over into the multi-line field.
+            // The single line's text goes over to the terms.
             let line = self.search_line.read(cx).value().to_string();
-            if self.terms.read(cx).value().trim().is_empty() {
-                self.terms.update(cx, |t, cx| t.set_value(line, window, cx));
-            }
-            window.focus(&self.terms.focus_handle(cx), cx);
+            self.search_terms.update(cx, |t, cx| {
+                t.take_over(&line, window, cx);
+                t.focus(window, cx);
+            });
+            self.search_line.update(cx, |t, cx| t.set_value("", window, cx));
         } else {
-            let first = self.terms.read(cx).value().lines().next().unwrap_or_default().to_string();
+            let first = self.search_terms.read(cx).first(cx);
             self.search_line.update(cx, |t, cx| t.set_value(first, window, cx));
         }
         cx.notify();
@@ -2994,8 +2997,8 @@ impl Platzwart {
     }
 
     /// The search field: the arrow to expand (outside the text field, so it
-    /// works while the field is disabled by the expanded search), the text,
-    /// a magnifier. The options are in the expanded search.
+    /// works while the field is disabled by the expanded search), the chips
+    /// (expanded: with the terms there), the text, a magnifier. The options are in the expanded search.
     fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.search_line.focus_handle(cx).is_focused(window);
         let muted = cx.theme().muted_foreground;
@@ -3013,13 +3016,19 @@ impl Platzwart {
         // The built-in × empties the field (and so ends the search).
         let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded);
 
-        let chips: Vec<AnyElement> = self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect();
+        // Expanded, the chips are in the search terms below.
+        let chips: Vec<AnyElement> = if self.search_expanded {
+            Vec::new()
+        } else {
+            self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect()
+        };
         let types = self.render_groups_info(cx);
         let field_empty = self.search_line.read(cx).value().is_empty();
+        let wide = !chips.is_empty();
 
         let frame = field_frame(focused, cx)
             .relative()
-            .w(zoom::scaled(if self.search_chips.is_empty() { 440. } else { 560. }, cx))
+            .w(zoom::scaled(if wide { 560. } else { 440. }, cx))
             .pl_1()
             .pr_2()
             .gap_1()
@@ -3188,9 +3197,12 @@ impl Platzwart {
     }
 
     /// Expanded search: a card below the toolbar that pushes the panels
-    /// down and stays until it is folded in again. The search terms take
-    /// the card's full height, the options sit above them.
+    /// down and stays until it is folded in again. The search terms are a
+    /// field of chips like the exclusions beside them, the options below.
     fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // The search field's chips are shown with the terms.
+        let chips = self.search_chips.clone();
+        self.search_terms.update(cx, |t, cx| t.set_chips(&chips, cx));
         let theme = cx.theme().clone();
         let flags = self.flags;
         let option = |id: &'static str, icon: IconName, text: &'static str, on: bool| {
@@ -3225,9 +3237,9 @@ impl Platzwart {
                         v_flex()
                             .flex_1()
                             .min_w(px(260.))
-                            .gap_1()
-                            .child(options)
-                            .child(div().flex_1().min_h(zoom::scaled(96., cx)).child(Textarea::new(&self.terms).h_full())),
+                            .gap_3()
+                            .child(self.search_terms.clone())
+                            .child(options),
                     )
                     .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone())),
             )

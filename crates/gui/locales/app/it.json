@@ -67,7 +67,6 @@
   "Multiple search terms, options, exclusions and file size": "Più termini di ricerca, opzioni, esclusioni e dimensione file",
   "Whole words only": "Solo parole intere",
   "Search file contents": "Cerca nel contenuto dei file",
-  "Search terms – one per line, one match is enough": "Termini di ricerca – uno per riga, basta una corrispondenza",
   "Reset": "Reimposta",
   "Collapse": "Riduci",
   "Cancel scan": "Annulla scansione",
@@ -104,5 +103,9 @@
   "System ({language})": "Sistema ({language})",
   "Takes effect when Platzwart starts again.": "Ha effetto al prossimo avvio di Platzwart.",
   "Zoom: {percent} % – also Ctrl + mouse wheel": "Zoom: {percent} % – anche Ctrl + rotellina",
-  "{percent} % (normal)": "{percent} % (normale)"
+  "{percent} % (normal)": "{percent} % (normale)",
+  "Search term …": "Termine di ricerca …",
+  "Search terms": "Termini di ricerca",
+  "Search term – one of them is enough": "Termine di ricerca – ne basta uno",
+  "Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions": "Invio lo aggiunge, ne basta uno · *.ext · cartella/ · @gruppo – ↓ mostra suggerimenti"
 }
