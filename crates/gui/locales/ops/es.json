@@ -22,5 +22,21 @@
   "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera",
   "System": "Sistema",
   "Open folders and Win+E with Platzwart instead of Explorer": "Abrir carpetas y Win+E con Platzwart en lugar del Explorador",
-  "Open in Platzwart": "Abrir en Platzwart"
+  "Open in Platzwart": "Abrir en Platzwart",
+  "Copy {n} items": "Copiar {n} elementos",
+  "Copy {n} items|one": "Copiar {n} elemento",
+  "Delete {n} items": "Eliminar {n} elementos",
+  "Delete {n} items|one": "Eliminar {n} elemento",
+  "Move {n} items": "Mover {n} elementos",
+  "Move {n} items|one": "Mover {n} elemento",
+  "Rename {n} items": "Cambiar el nombre de {n} elementos",
+  "Rename {n} items|one": "Cambiar el nombre de {n} elemento",
+  "{n} items renamed": "Nombre cambiado: {n} elementos",
+  "{n} items renamed|one": "Nombre cambiado: {n} elemento",
+  "Could not rename {path}: {error}": "No se pudo cambiar el nombre de {path}: {error}",
+  "Could not undo “{action}”: {error}": "No se pudo deshacer «{action}»: {error}",
+  "Nothing to undo": "No hay nada que deshacer",
+  "Rename many …": "Cambiar nombre de varios…",
+  "Undo: {action} (Ctrl+Z)": "Deshacer: {action} (Ctrl+Z)",
+  "Undone: {action}": "Deshecho: {action}"
 }

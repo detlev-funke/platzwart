@@ -22,5 +22,21 @@
   "Restoring from the Trash is not supported on this system": "Wiederherstellen aus dem Papierkorb geht auf diesem System nicht",
   "System": "System",
   "Open folders and Win+E with Platzwart instead of Explorer": "Ordner und Win+E mit Platzwart statt Explorer öffnen",
-  "Open in Platzwart": "In Platzwart öffnen"
+  "Open in Platzwart": "In Platzwart öffnen",
+  "Copy {n} items": "{n} Elemente kopieren",
+  "Copy {n} items|one": "{n} Element kopieren",
+  "Delete {n} items": "{n} Elemente löschen",
+  "Delete {n} items|one": "{n} Element löschen",
+  "Move {n} items": "{n} Elemente verschieben",
+  "Move {n} items|one": "{n} Element verschieben",
+  "Rename {n} items": "{n} Elemente umbenennen",
+  "Rename {n} items|one": "{n} Element umbenennen",
+  "{n} items renamed": "{n} Elemente umbenannt",
+  "{n} items renamed|one": "{n} Element umbenannt",
+  "Could not rename {path}: {error}": "{path} konnte nicht umbenannt werden: {error}",
+  "Could not undo “{action}”: {error}": "„{action}“ konnte nicht rückgängig gemacht werden: {error}",
+  "Nothing to undo": "Nichts rückgängig zu machen",
+  "Rename many …": "Mehrere umbenennen …",
+  "Undo: {action} (Ctrl+Z)": "Rückgängig: {action} (Strg+Z)",
+  "Undone: {action}": "Rückgängig gemacht: {action}"
 }

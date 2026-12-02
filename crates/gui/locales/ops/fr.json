@@ -22,5 +22,21 @@
   "Restoring from the Trash is not supported on this system": "La restauration depuis la Corbeille n’est pas prise en charge sur ce système",
   "System": "Système",
   "Open folders and Win+E with Platzwart instead of Explorer": "Ouvrir les dossiers et Win+E avec Platzwart au lieu de l’Explorateur",
-  "Open in Platzwart": "Ouvrir dans Platzwart"
+  "Open in Platzwart": "Ouvrir dans Platzwart",
+  "Copy {n} items": "Copier {n} éléments",
+  "Copy {n} items|one": "Copier {n} élément",
+  "Delete {n} items": "Supprimer {n} éléments",
+  "Delete {n} items|one": "Supprimer {n} élément",
+  "Move {n} items": "Déplacer {n} éléments",
+  "Move {n} items|one": "Déplacer {n} élément",
+  "Rename {n} items": "Renommer {n} éléments",
+  "Rename {n} items|one": "Renommer {n} élément",
+  "{n} items renamed": "{n} éléments renommés",
+  "{n} items renamed|one": "{n} élément renommé",
+  "Could not rename {path}: {error}": "Impossible de renommer {path} : {error}",
+  "Could not undo “{action}”: {error}": "Impossible d’annuler « {action} » : {error}",
+  "Nothing to undo": "Rien à annuler",
+  "Rename many …": "Renommer plusieurs…",
+  "Undo: {action} (Ctrl+Z)": "Annuler : {action} (Ctrl+Z)",
+  "Undone: {action}": "Annulé : {action}"
 }

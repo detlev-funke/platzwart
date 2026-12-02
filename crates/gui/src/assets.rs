@@ -54,6 +54,7 @@ gpui_kit::assets::icon_assets!(
         Settings,
         Star,
         TextCursorInput,
+        Undo2,
         Trash,
         TrendingUp,
         Usb,

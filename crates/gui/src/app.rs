@@ -38,6 +38,8 @@ use crate::icons::{IconCache, SharedIcons};
 use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
+use crate::rename_panel::{RenameEvent, RenamePanel};
+use crate::undo;
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
 use crate::appearance;
@@ -167,6 +169,10 @@ pub struct Platzwart {
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
     archive_jobs: Vec<ArchiveJob>,
+    /// File operations that can be undone (Ctrl+Z).
+    history: undo::History,
+    /// Bulk renaming; docked at the bottom while in use.
+    rename: Entity<RenamePanel>,
     _ticker: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -225,6 +231,19 @@ impl Platzwart {
         panels::register(folders.entity_id(), frame(PanelKind::Folders));
         panels::register(treemap.entity_id(), frame(PanelKind::Treemap));
         panels::register(details.entity_id(), frame(PanelKind::Details));
+        let rename = cx.new(|cx| RenamePanel::new(window, cx));
+        panels::register(
+            rename.entity_id(),
+            PanelFrame {
+                title: tr!("Rename"),
+                on_close: Rc::new({
+                    let weak = weak.clone();
+                    move |window, cx| {
+                        weak.update(cx, |this, cx| this.close_rename_panel(window, cx)).ok();
+                    }
+                }),
+            },
+        );
         dock.update(cx, |area, cx| {
             area.set_center(DockLayout::tabs(), window, cx);
             area.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(folders.clone()), cx), window, cx);
@@ -241,6 +260,7 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
+            cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
                 DetailsEvent::Reveal(node) => {
@@ -341,6 +361,8 @@ impl Platzwart {
             settings_closed_at: None,
             zoom_slider,
             archive_jobs: Vec::new(),
+            history: undo::History::default(),
+            rename: rename.clone(),
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
@@ -768,7 +790,9 @@ impl Platzwart {
                 self.message = Some(trn!(paths.len(), "{n} path copied", "{n} paths copied").into());
             }
             Command::Properties => shell::properties(&path),
+            Command::Rename if targets.len() > 1 => self.open_rename_panel(&targets, window, cx),
             Command::Rename => self.open_rename_dialog(node, window, cx),
+            Command::RenameMany => self.open_rename_panel(&targets, window, cx),
             Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
             Command::Rescan => self.rescan(&[node], cx),
             Command::Trash => self.trash(&targets, window, cx),
@@ -828,6 +852,10 @@ impl Platzwart {
             .into(),
         );
 
+        // Where the entries end up, for undo (Explorer may pick other names
+        // on a conflict; those are skipped then).
+        let results: Vec<(PathBuf, PathBuf)> =
+            sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect();
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
             async move { platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer) }
@@ -841,6 +869,12 @@ impl Platzwart {
                         if clear_clipboard {
                             let _ = platzwart_shell::clear_file_clipboard();
                         }
+                        let entry = if op == FileOp::Move {
+                            (trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results))
+                        } else {
+                            (trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(results.into_iter().map(|(_, to)| to).collect()))
+                        };
+                        this.history.push(entry.0, entry.1);
                         if op == FileOp::Move {
                             trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
                         } else {
@@ -860,6 +894,7 @@ impl Platzwart {
     fn trash(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let mut done = 0;
+        let mut trashed = Vec::new();
         for &node in targets {
             if tree.borrow().node(node).parent == tree.borrow().root() {
                 continue; // Never a whole drive.
@@ -869,6 +904,7 @@ impl Platzwart {
                 Ok(()) => {
                     tree.borrow_mut().remove(node);
                     done += 1;
+                    trashed.push(path.clone());
                 }
                 Err(err) => {
                     self.message =
@@ -879,6 +915,10 @@ impl Platzwart {
         if done > 0 {
             self.message =
                 Some(trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into());
+            self.history.push(
+                trn!(done, "Delete {n} item", "Delete {n} items"),
+                undo::Entry::Trashed { paths: trashed, at: undo::now() },
+            );
             if tree.borrow().ancestors_and_self(self.current).any(|a| tree.borrow().node(a).removed) {
                 let alive = tree.borrow().ancestors_and_self(self.current).find(|&a| !tree.borrow().node(a).removed);
                 if let Some(alive) = alive {
@@ -956,6 +996,100 @@ impl Platzwart {
         window.focus(&input.focus_handle(cx), cx);
     }
 
+    // --- bulk rename and undo ----------------------------------------------------
+
+    /// Opens the rename panel (docked at the bottom) for `targets`.
+    fn open_rename_panel(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let paths: Vec<PathBuf> = {
+            let tree = tree.borrow();
+            targets.iter().filter(|&&n| tree.node(n).parent != tree.root()).map(|&n| tree.path(n)).collect()
+        };
+        let panel = self.rename.clone();
+        let docked = self.dock.read(cx).panel(PanelId::from(panel.entity_id())).is_some();
+        if !docked {
+            self.dock.update(cx, |area, cx| {
+                if area.has_dock(DockPlacement::Bottom) {
+                    area.add_panel_view(panel_handle(panel.clone()), DockPlacement::Bottom, None, window, cx);
+                } else {
+                    area.set_dock(DockPlacement::Bottom, DockLayout::tabs().panel_view(panel_handle(panel.clone()), cx), window, cx);
+                    area.set_dock_size(DockPlacement::Bottom, px(300.), window, cx);
+                }
+            });
+            self.tidy_docks(window, cx);
+        }
+        panel.update(cx, |p, cx| p.set_entries(paths, window, cx));
+        cx.notify();
+    }
+
+    fn close_rename_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.rename.clone();
+        self.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+        self.tidy_docks(window, cx);
+        cx.notify();
+    }
+
+    /// The rename panel renamed entries: remember it for undo, read the
+    /// folders again.
+    fn renamed(&mut self, applied: platzwart_core::rename::Applied, cx: &mut Context<Self>) {
+        let count = applied.moved.len();
+        self.message = Some(match applied.errors.first() {
+            None => trn!(count, "{n} item renamed", "{n} items renamed"),
+            Some((path, err)) => tr!("Could not rename {path}: {error}", path = path.display(), error = err),
+        }
+        .into());
+        let dirs: Vec<PathBuf> = applied
+            .moved
+            .iter()
+            .flat_map(|(from, to)| [from.parent(), to.parent()])
+            .flatten()
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        if count > 0 {
+            self.history.push(trn!(count, "Rename {n} item", "Rename {n} items"), undo::Entry::Moved(applied));
+        }
+        self.rescan_paths(&dirs, cx);
+        cx.notify();
+    }
+
+    /// Reads these folders again (those that are in the tree).
+    fn rescan_paths(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let mut nodes: Vec<NodeId> = {
+            let tree = tree.borrow();
+            dirs.iter().filter_map(|d| d.ancestors().find_map(|a| tree.find_path(a))).collect()
+        };
+        nodes.sort_unstable();
+        nodes.dedup();
+        if !nodes.is_empty() {
+            self.rescan(&nodes, cx);
+        }
+    }
+
+    /// Whether typing goes into a text field (address, search, a dialog …):
+    /// there Ctrl+Z belongs to the field.
+    fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
+        let in_lists = self.views.iter().any(|v| v.panel.focus_handle(cx).contains_focused(window, cx))
+            || self.folders.focus_handle(cx).contains_focused(window, cx);
+        window.focused(cx).is_some() && !in_lists
+    }
+
+    /// Undoes the last file operation.
+    fn undo_last(&mut self, cx: &mut Context<Self>) {
+        let Some((label, entry)) = self.history.pop() else {
+            self.message = Some(tr!("Nothing to undo").into());
+            return cx.notify();
+        };
+        match undo::reverse(&entry) {
+            Ok(dirs) => {
+                self.message = Some(tr!("Undone: {action}", action = label).into());
+                self.rescan_paths(&dirs, cx);
+            }
+            Err(err) => self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = err).into()),
+        }
+        cx.notify();
+    }
+
     fn finish_rename(&mut self, node: NodeId, new_name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let path = tree.borrow().path(node);
@@ -964,6 +1098,8 @@ impl Platzwart {
         }
         match shell::rename(&path, new_name) {
             Ok(_) => {
+                let new_path = path.with_file_name(new_name.trim());
+                self.history.push(tr!("Rename").to_string(), undo::moved(vec![(path.clone(), new_path)]));
                 tree.borrow_mut().rename(node, new_name.trim());
                 self.message = Some(tr!("Renamed to “{name}”", name = new_name.trim()).into());
                 self.tick(cx);
@@ -1317,6 +1453,7 @@ impl Platzwart {
         match result {
             Ok(()) => {
                 self.message = Some(tr!("Created: {path}", path = path.display()).into());
+                self.history.push(tr!("New").to_string(), undo::Entry::Created(vec![path.clone()]));
                 self.pending_select = Some(path);
                 self.rescan(&[folder], cx);
             }
@@ -1858,7 +1995,7 @@ impl Platzwart {
         let weak = cx.entity().downgrade();
         let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
         let first = selection.first().copied();
-        let one = (selection.len() == 1).then_some(first).flatten();
+
         let current = self.current;
         let in_folder = self.tree.as_ref().is_some_and(|t| current != t.borrow().root());
         let border = cx.theme().border;
@@ -1880,8 +2017,15 @@ impl Platzwart {
         let cut = command("cut", IconName::Scissors, tr!("Cut (Ctrl+X)"), Command::Cut, first);
         let copy = command("copy", IconName::Copy, tr!("Copy (Ctrl+C)"), Command::Copy, first);
         let paste = command("paste", IconName::ClipboardPaste, tr!("Paste (Ctrl+V)"), Command::Paste, in_folder.then_some(current));
-        let rename = command("rename", IconName::TextCursorInput, tr!("Rename (F2)"), Command::Rename, one);
+        let rename = command("rename", IconName::TextCursorInput, tr!("Rename (F2)"), Command::Rename, first);
         let delete = command("delete", IconName::Trash, tr!("Move to Recycle Bin (Del)"), Command::Trash, first);
+        let undo_label = self.history.last_label().map(|label| tr!("Undo: {action} (Ctrl+Z)", action = label));
+        let undo_button = Button::new("undo")
+            .ghost()
+            .icon(Icon::new(IconName::Undo2))
+            .tooltip(undo_label.clone().unwrap_or_else(|| tr!("Nothing to undo").to_string()))
+            .disabled(undo_label.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.undo_last(cx)));
 
         let table = self.table().cloned();
         let sort = Button::new("sort")
@@ -2004,6 +2148,7 @@ impl Platzwart {
             .child(paste)
             .child(rename)
             .child(delete)
+            .child(undo_button)
             .child(separator())
             .child(sort)
             .child(view)
@@ -2140,6 +2285,13 @@ impl Render for Platzwart {
                 let k = &event.keystroke;
                 let ctrl = k.modifiers.control || k.modifiers.platform;
                 // F5 reads the folder shown again (on "This PC": everything).
+                // Ctrl+Z undoes the last file operation – unless a text field has
+                // the focus, where it undoes typing.
+                if ctrl && k.key == "z" && !k.modifiers.shift && !this.text_field_focused(window, cx) {
+                    this.undo_last(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if k.key == "f5" && !ctrl {
                     let current = this.current;
                     if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {

@@ -22,5 +22,21 @@
   "Restoring from the Trash is not supported on this system": "Il ripristino dal Cestino non è supportato su questo sistema",
   "System": "Sistema",
   "Open folders and Win+E with Platzwart instead of Explorer": "Apri cartelle e Win+E con Platzwart invece di Esplora file",
-  "Open in Platzwart": "Apri in Platzwart"
+  "Open in Platzwart": "Apri in Platzwart",
+  "Copy {n} items": "Copia {n} elementi",
+  "Copy {n} items|one": "Copia {n} elemento",
+  "Delete {n} items": "Elimina {n} elementi",
+  "Delete {n} items|one": "Elimina {n} elemento",
+  "Move {n} items": "Sposta {n} elementi",
+  "Move {n} items|one": "Sposta {n} elemento",
+  "Rename {n} items": "Rinomina {n} elementi",
+  "Rename {n} items|one": "Rinomina {n} elemento",
+  "{n} items renamed": "{n} elementi rinominati",
+  "{n} items renamed|one": "{n} elemento rinominato",
+  "Could not rename {path}: {error}": "Impossibile rinominare {path}: {error}",
+  "Could not undo “{action}”: {error}": "Impossibile annullare «{action}»: {error}",
+  "Nothing to undo": "Niente da annullare",
+  "Rename many …": "Rinomina più elementi…",
+  "Undo: {action} (Ctrl+Z)": "Annulla: {action} (Ctrl+Z)",
+  "Undone: {action}": "Annullato: {action}"
 }

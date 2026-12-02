@@ -1012,6 +1012,7 @@ impl TableDelegate for FileList {
             .item(item(tr!("Compress to archive…"), Command::Archive))
             .separator()
             .item(item(tr!("Rename"), Command::Rename))
+            .item(item(tr!("Rename many …"), Command::RenameMany))
             .item(item(tr!("Delete"), Command::Trash));
         if let Some(new_item) = new_item {
             menu = menu.separator().item(new_item);

@@ -23,6 +23,8 @@ pub enum Command {
     Reveal,
     CopyPath,
     Rename,
+    /// Rename the selection by a rule (the rename panel).
+    RenameMany,
     Trash,
     Properties,
     /// Go to the parent of the folder shown in the list.

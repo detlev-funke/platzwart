@@ -22,5 +22,21 @@
   "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund",
   "System": "Systeem",
   "Open folders and Win+E with Platzwart instead of Explorer": "Mappen en Win+E openen met Platzwart in plaats van Verkenner",
-  "Open in Platzwart": "Openen in Platzwart"
+  "Open in Platzwart": "Openen in Platzwart",
+  "Copy {n} items": "{n} items kopiëren",
+  "Copy {n} items|one": "{n} item kopiëren",
+  "Delete {n} items": "{n} items verwijderen",
+  "Delete {n} items|one": "{n} item verwijderen",
+  "Move {n} items": "{n} items verplaatsen",
+  "Move {n} items|one": "{n} item verplaatsen",
+  "Rename {n} items": "{n} items hernoemen",
+  "Rename {n} items|one": "{n} item hernoemen",
+  "{n} items renamed": "{n} items hernoemd",
+  "{n} items renamed|one": "{n} item hernoemd",
+  "Could not rename {path}: {error}": "Kan {path} niet hernoemen: {error}",
+  "Could not undo “{action}”: {error}": "Kan ‘{action}’ niet ongedaan maken: {error}",
+  "Nothing to undo": "Niets om ongedaan te maken",
+  "Rename many …": "Meerdere hernoemen…",
+  "Undo: {action} (Ctrl+Z)": "Ongedaan maken: {action} (Ctrl+Z)",
+  "Undone: {action}": "Ongedaan gemaakt: {action}"
 }
