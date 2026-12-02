@@ -1,9 +1,10 @@
 //! The dock's look: gpui-component's skin, with Platzwart's own row on top
 //! of every tab group. The row
 //! - scales with the zoom and carries a light accent tint,
-//! - starts with a grip to drag the panel shown elsewhere, then the
-//!   panel's own buttons (the pin of a file panel) – short ways for the
-//!   mouse –, then the tabs when the group holds several panels,
+//! - starts with a grip to drag the panel shown elsewhere, then – for a
+//!   panel alone – its title, small and muted, then the panel's own buttons
+//!   (the pin of a file panel) – short ways for the mouse –, then the tabs
+//!   when the group holds several panels,
 //! - ends with a close button,
 //! - and has a context menu on each tab.
 
@@ -119,7 +120,22 @@ impl TabGroupRenderer for Tabs {
 
         // The grip, always first, drags the panel shown; tabs only for several.
         let active_ix = group.active_ix().min(group.panels().len().saturating_sub(1));
-        let grip = grip(group, if visible.contains(&active_ix) { active_ix } else { visible[0] }, cx);
+        let shown_ix = if visible.contains(&active_ix) { active_ix } else { visible[0] };
+        let grip = grip(group, shown_ix, cx);
+        // A panel alone names itself quietly; several have their tabs.
+        let title = (visible.len() == 1).then(|| {
+            div()
+                .id("panel-title")
+                .test_support()
+                .flex_shrink_1()
+                .min_w(px(0.))
+                .pr_2()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_xs()
+                .child(panel_title(group, shown_ix, cx))
+        });
         let tabs = (visible.len() > 1).then(|| {
             h_flex().h_full().children(visible.iter().map(|&ix| tab(group, ix, displayed, cx))).into_any_element()
         });
@@ -163,6 +179,7 @@ impl TabGroupRenderer for Tabs {
             .text_sm()
             .text_color(muted)
             .child(grip)
+            .children(title)
             .when(!buttons.is_empty(), |this| {
                 this.child(h_flex().h_full().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
             })
@@ -201,6 +218,16 @@ fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The name of panel `ix`: its tab name, else the title it was registered
+/// with, else its id.
+fn panel_title(group: &TabGroupContext, ix: usize, cx: &App) -> SharedString {
+    let panel = &group.panels()[ix];
+    PanelHandle::of(panel)
+        .and_then(|handle| handle.tab_name(cx))
+        .or_else(|| panels::frame(panel.panel_id(cx)).map(|f| f.title.into()))
+        .unwrap_or_else(|| panel.panel_name(cx).into())
+}
+
 /// One tab: click selects it, drag moves the panel, right click offers to
 /// close it.
 fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component::dock::PanelId>, cx: &App) -> AnyElement {
@@ -208,10 +235,7 @@ fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component
     let panel = &group.panels()[ix];
     let id = panel.panel_id(cx);
     let selected = Some(id) == displayed;
-    let title: SharedString = PanelHandle::of(panel)
-        .and_then(|handle| handle.tab_name(cx))
-        .or_else(|| panels::frame(id).map(|f| f.title.into()))
-        .unwrap_or_else(|| panel.panel_name(cx).into());
+    let title = panel_title(group, ix, cx);
     let drag = group.is_draggable().then(|| group.drag_panel(ix, cx)).flatten();
     let (fg, bg, accent, hover, target) = (theme.foreground, theme.background, theme.primary, theme.list_hover, theme.drop_target);
     let preview = title.clone();
@@ -351,6 +375,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("panel-grip").is_some());
+            assert!(window.try_find("panel-title").is_some(), "a panel alone shows its title");
             assert!(window.try_find(("tab", 0usize)).is_none());
             window.click("panel-close", cx);
         })
@@ -366,6 +391,7 @@ mod tests {
             assert!(window.try_find(("tab", 0usize)).is_some());
             assert!(window.try_find(("tab", 1usize)).is_some());
             assert!(window.try_find("panel-grip").is_some(), "the grip is always there");
+            assert!(window.try_find("panel-title").is_none(), "several have their tabs instead");
         })
         .unwrap();
     }
