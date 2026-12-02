@@ -7,6 +7,7 @@
 //! - [`search`] finds entries by name or by content.
 //! - [`format`] turns sizes and counts into display strings.
 //! - [`rename`] renames many entries at once by a rule, and undoes it.
+//! - [`watch`] notices changes made outside the app.
 
 pub mod browse;
 pub mod format;
@@ -15,6 +16,7 @@ pub mod scan;
 pub mod search;
 pub mod tree;
 pub mod treemap;
+pub mod watch;
 
 pub use scan::{Listing, Progress, ScanError, ScanRoot, Scanner, scan};
 pub use tree::{DirState, FsTree, Node, NodeId, NodeKind};

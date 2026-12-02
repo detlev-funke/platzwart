@@ -25,6 +25,7 @@ use platzwart_archive::{ArchiveSpec, Progress as ArchiveProgress};
 use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
+use platzwart_core::watch::{Change, Watcher};
 use platzwart_core::{FsTree, NodeId, Scanner, format, scan};
 use platzwart_shell::{FileOp, OpUi};
 
@@ -55,10 +56,9 @@ const TICK: Duration = Duration::from_millis(150);
 /// Time per tick spent applying scan results, so the UI stays responsive.
 const APPLY_BUDGET: Duration = Duration::from_millis(30);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
-const MAX_NAME_HITS: usize = 50_000;
-/// The flat list stops here (all files of a whole drive are too many to be
-/// useful).
-const MAX_FLAT: usize = 500_000;
+/// A folder that changed outside the app is read again only up to this
+/// many entries below it.
+const MAX_LIVE_RESCAN: u64 = 200_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelKind {
@@ -180,6 +180,10 @@ pub struct Platzwart {
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
     archive_jobs: Vec<ArchiveJob>,
+    /// Notices changes made outside the app in the folders shown.
+    watcher: Option<Watcher>,
+    /// Folders to read again once things have calmed down there.
+    refresh_due: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// File operations that can be undone (Ctrl+Z).
     history: undo::History,
     /// Bulk renaming; docked at the bottom while in use.
@@ -374,6 +378,8 @@ impl Platzwart {
             settings_closed_at: None,
             zoom_slider,
             archive_jobs: Vec::new(),
+            watcher: Watcher::new(),
+            refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
             rename: rename.clone(),
             _ticker: ticker,
@@ -560,8 +566,91 @@ impl Platzwart {
     }
 
     /// Pull scan results and search hits into the views.
+    /// Follows changes made outside the app in the folders the lists show
+    /// (in "Flat" mode: everything below the folder): a changed file gets its
+    /// new size at once, a removed one goes; for new or renamed entries the
+    /// folder is read again half a second after it calmed down (unless it
+    /// holds very much below it – then F5 does it).
+    fn follow_changes(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
+        let dirs: Vec<(PathBuf, bool)> = {
+            let tree = tree.borrow();
+            self.views
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, view)| match view.table.read(cx).delegate().mode() {
+                    ListMode::Folder(id) if *id != tree.root() => Some((tree.path(*id), false)),
+                    ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some((tree.path(self.current), true)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let Some(watcher) = self.watcher.as_mut() else { return };
+        watcher.set(&dirs);
+        let changes = watcher.changes();
+        let now = std::time::Instant::now();
+        let parent = |p: &std::path::Path| p.parent().map(std::path::Path::to_path_buf);
+        for change in changes {
+            match change {
+                Change::Modified(path) => {
+                    let node = tree.borrow().find_path(&path);
+                    match (node, std::fs::metadata(&path)) {
+                        (Some(node), Ok(meta)) if meta.is_file() => {
+                            let modified = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map_or(0, |d| d.as_secs() as i64);
+                            tree.borrow_mut().update_file(node, meta.len(), modified);
+                        }
+                        // Not known yet: the folder gets read again.
+                        (None, Ok(_)) => {
+                            if let Some(dir) = parent(&path) {
+                                self.refresh_due.insert(dir, now);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Change::Removed(path) => {
+                    // Saving often replaces a file; only what is really gone goes.
+                    if !path.exists() {
+                        let node = tree.borrow().find_path(&path);
+                        if let Some(node) = node {
+                            tree.borrow_mut().remove(node);
+                        }
+                    }
+                }
+                Change::Created(path) => {
+                    if let Some(dir) = parent(&path) {
+                        self.refresh_due.insert(dir, now);
+                    }
+                }
+                Change::Unknown(dir) => {
+                    self.refresh_due.insert(dir, now);
+                }
+            }
+        }
+        let calm = std::time::Duration::from_millis(500);
+        let due: Vec<PathBuf> = self.refresh_due.iter().filter(|(_, at)| at.elapsed() >= calm).map(|(dir, _)| dir.clone()).collect();
+        let mut nodes = Vec::new();
+        for dir in due {
+            self.refresh_due.remove(&dir);
+            let tree = tree.borrow();
+            if let Some(node) = tree.find_path(&dir) {
+                let n = tree.node(node);
+                if n.files + n.dirs < MAX_LIVE_RESCAN {
+                    nodes.push(node);
+                }
+            }
+        }
+        if !nodes.is_empty() {
+            self.rescan(&nodes, cx);
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
+        self.follow_changes(&tree, cx);
         let mut busy = !self.archive_jobs.is_empty();
 
         if let Some(scanner) = &mut self.main_scan {
@@ -801,9 +890,6 @@ impl Platzwart {
                     stack.push(child);
                 } else {
                     files.push(child);
-                    if files.len() >= MAX_FLAT {
-                        return files;
-                    }
                 }
             }
         }
@@ -1268,12 +1354,8 @@ impl Platzwart {
                 trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
             ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query)), summary, from_details: false }
         } else {
-            let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, MAX_NAME_HITS);
-            let summary = if hits.len() >= MAX_NAME_HITS {
-                tr!("{n} matches in {folder} (truncated)", n = format::count(hits.len() as u64), folder = scope_name)
-            } else {
-                trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name)
-            };
+            let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, usize::MAX);
+            let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
             ActiveSearch { scope, hits, contents: None, summary, from_details: false }
         };
         self.search = Some(active);

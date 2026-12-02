@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 rayon.workspace = true
 regex = "1"
+notify = "9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }

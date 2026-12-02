@@ -5481,6 +5481,7 @@ dependencies = [
 name = "platzwart-core"
 version = "0.1.0"
 dependencies = [
+ "notify",
  "rayon",
  "regex",
  "windows-sys 0.61.2",

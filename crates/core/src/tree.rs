@@ -343,6 +343,33 @@ impl FsTree {
         self.version += 1;
     }
 
+    /// A file changed outside the app: its new size and time. The totals
+    /// above it follow.
+    pub fn update_file(&mut self, id: NodeId, size: u64, modified: i64) {
+        let node = &mut self.nodes[id as usize];
+        if node.kind != NodeKind::File || node.removed || (node.size == size && node.modified == modified) {
+            return;
+        }
+        let old = node.size;
+        node.size = size;
+        node.modified = modified;
+        node.newest = modified;
+        let (hidden, parent) = (node.hidden, node.parent);
+        // A hidden entry was never counted.
+        let mut ancestor = if hidden { NO_NODE } else { parent };
+        while ancestor != NO_NODE {
+            let n = &mut self.nodes[ancestor as usize];
+            n.size = n.size.saturating_sub(old) + size;
+            ancestor = n.parent;
+        }
+        let mut ancestor = parent;
+        while ancestor != NO_NODE && self.nodes[ancestor as usize].newest < modified {
+            self.nodes[ancestor as usize].newest = modified;
+            ancestor = self.nodes[ancestor as usize].parent;
+        }
+        self.version += 1;
+    }
+
     pub(crate) fn token_counter(&self) -> Arc<AtomicU32> {
         self.next_token.clone()
     }

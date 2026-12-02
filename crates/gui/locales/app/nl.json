@@ -34,7 +34,6 @@
   "Invalid regular expression: {error}": "Ongeldige reguliere expressie: {error}",
   "Searching {n} files in {folder} …": "{n} bestanden in {folder} doorzoeken …",
   "Searching {n} files in {folder} …|one": "{n} bestand in {folder} doorzoeken …",
-  "{n} matches in {folder} (truncated)": "{n} resultaten in {folder} (ingekort)",
   "{n} matches in {folder}": "{n} resultaten in {folder}",
   "{n} matches in {folder}|one": "{n} resultaat in {folder}",
   "Compress to archive": "Comprimeren naar archief",

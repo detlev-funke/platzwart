@@ -56,7 +56,6 @@
   "Searching {n} files in {folder} …|one": "Przeszukiwanie {n} pliku w {folder} …",
   "Searching {n} files in {folder} …|few": "Przeszukiwanie {n} plików w {folder} …",
   "Searching {n} files in {folder} …|many": "Przeszukiwanie {n} plików w {folder} …",
-  "{n} matches in {folder} (truncated)": "{n} wyników w {folder} (lista skrócona)",
   "{n} matches in {folder}": "{n} wyników w {folder}",
   "{n} matches in {folder}|one": "{n} wynik w {folder}",
   "{n} matches in {folder}|few": "{n} wyniki w {folder}",

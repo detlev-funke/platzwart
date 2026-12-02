@@ -34,7 +34,6 @@
   "Invalid regular expression: {error}": "Expression régulière non valide : {error}",
   "Searching {n} files in {folder} …": "Recherche dans {n} fichiers de {folder} …",
   "Searching {n} files in {folder} …|one": "Recherche dans {n} fichier de {folder} …",
-  "{n} matches in {folder} (truncated)": "{n} résultats dans {folder} (liste tronquée)",
   "{n} matches in {folder}": "{n} résultats dans {folder}",
   "{n} matches in {folder}|one": "{n} résultat dans {folder}",
   "Compress to archive": "Compresser dans une archive",
