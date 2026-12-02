@@ -143,5 +143,6 @@
   "Select a file to see it here.": "Scegli un file per vederlo qui.",
   "The selected file: text and code, images, documents": "Il file selezionato: testo e codice, immagini, documenti",
   "Show source": "Mostra sorgente",
-  "Show formatted": "Mostra formattato"
+  "Show formatted": "Mostra formattato",
+  "Slide {number}": "Diapositiva {number}"
 }

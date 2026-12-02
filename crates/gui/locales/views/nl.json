@@ -143,5 +143,6 @@
   "Select a file to see it here.": "Kies een bestand om het hier te zien.",
   "The selected file: text and code, images, documents": "Het geselecteerde bestand: tekst en code, afbeeldingen, documenten",
   "Show source": "Bron tonen",
-  "Show formatted": "Opgemaakt tonen"
+  "Show formatted": "Opgemaakt tonen",
+  "Slide {number}": "Dia {number}"
 }

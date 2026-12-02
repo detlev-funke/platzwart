@@ -4,8 +4,9 @@
 //! Markdown formatted (or, at a click, as its source).
 //! Documents (PDF, Office, Outlook messages, web pages, …) the way Explorer's
 //! preview pane shows them: through the preview handler installed for the
-//! type, in a native window placed over the panel (Windows). Word documents
-//! without one (no Office installed) show their text, formatted.
+//! type, in a native window placed over the panel (Windows). Office and
+//! OpenDocument files without one (no Office installed) show their text,
+//! formatted: Word and Writer documents, slides, sheets.
 //! Everything else gets its name and an "Open" button.
 
 use std::cell::Cell;
@@ -44,6 +45,9 @@ dock_panel!(PreviewPanel, "preview", tr!("Preview"), {
 
 /// Text is shown up to this size; the rest is left out.
 const MAX_TEXT: u64 = 4 * 1024 * 1024;
+/// Formatted text (Markdown, documents) up to this size: laying it out
+/// takes longer than plain text.
+const MAX_FORMATTED: u64 = 256 * 1024;
 /// Waits this long after the selection changed, so that arrowing through a
 /// list stays quick.
 const SETTLE: Duration = Duration::from_millis(120);
@@ -68,7 +72,7 @@ enum Content {
     Text {
         text: SharedString,
         language: SharedString,
-        /// Left out beyond [`MAX_TEXT`].
+        /// Left out beyond [`MAX_TEXT`] (formatted: [`MAX_FORMATTED`]).
         truncated: bool,
         /// Markdown: `Some(true)` shown formatted, `Some(false)` as source.
         formatted: Option<bool>,
@@ -239,7 +243,7 @@ impl PreviewPanel {
     fn keep_native_placed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Content::Native(path), Some(pane)) = (&self.content, &self.pane) else { return false };
         if pane.status() == PreviewStatus::Failed {
-            // Read without previewer: a Word document still shows its text.
+            // Read without previewer: an office document still shows its text.
             let path = path.clone();
             pane.clear();
             self.content = Content::Loading;
@@ -268,7 +272,7 @@ fn ending(path: &Path) -> String {
 
 /// What reading a file found.
 enum Found {
-    /// `markdown`: shown formatted (a Markdown file, a Word document's text).
+    /// `markdown`: shown formatted (a Markdown file, an office document's text).
     Text { text: String, truncated: bool, markdown: bool },
     /// Its previewer shows it.
     Native,
@@ -276,19 +280,20 @@ enum Found {
 }
 
 /// Reads the file (blocking): as text, else through its previewer (if
-/// `native` and one is installed), else a Word document's text.
+/// `native` and one is installed), else an office document's text.
 fn find(path: &Path, native: bool) -> Found {
     let ending = ending(path);
     let previewer = native && PreviewPane::has_handler(path);
     let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
-    if as_text && let Some((text, truncated)) = read_text(path) {
-        return Found::Text { text, truncated, markdown: MARKDOWN.contains(&ending.as_str()) };
+    let markdown = MARKDOWN.contains(&ending.as_str());
+    if as_text && let Some((text, truncated)) = read_text(path, if markdown { MAX_FORMATTED } else { MAX_TEXT }) {
+        return Found::Text { text, truncated, markdown };
     }
     if previewer {
         return Found::Native;
     }
-    if platzwart_archive::is_word(path)
-        && let Ok(document) = platzwart_archive::read_word(path, MAX_TEXT as usize)
+    if platzwart_archive::is_document(path)
+        && let Ok(document) = platzwart_archive::read_document(path, MAX_FORMATTED as usize)
         && !document.blocks.is_empty()
     {
         return Found::Text { text: document_markdown(&document), truncated: document.truncated, markdown: true };
@@ -296,20 +301,36 @@ fn find(path: &Path, native: bool) -> Found {
     Found::Nothing
 }
 
-/// A Word document's text as Markdown, its text kept literally. List items
-/// keep Word's labels ("1.a)"), so they are lines of their own, indented,
-/// rather than Markdown lists.
+/// An office document's text as Markdown, its text kept literally. List
+/// items keep their labels ("1.a)"), so they are lines of their own,
+/// indented, rather than Markdown lists. Slides are separated by rules.
 fn document_markdown(document: &Document) -> String {
     let mut out = String::new();
     let mut after_item = false;
     for block in &document.blocks {
         let item = matches!(block, Block::ListItem { .. });
-        if !out.is_empty() {
+        let first = out.is_empty();
+        if !first {
             // Items of a list follow each other line by line (hard breaks).
             out.push_str(if item && after_item { "\\\n" } else { "\n\n" });
         }
         after_item = item;
         match block {
+            Block::Slide { number, title } => {
+                if !first {
+                    out.push_str("---\n\n");
+                }
+                out.push_str("## ");
+                literal(&mut out, &tr!("Slide {number}", number = number));
+                if let Some(title) = title {
+                    out.push_str(" – ");
+                    literal(&mut out, title);
+                }
+            }
+            Block::Sheet(name) => {
+                out.push_str("## ");
+                literal(&mut out, name);
+            }
             Block::Heading { level, text } => {
                 out.push_str(&"#".repeat(usize::from(*level)));
                 out.push(' ');
@@ -347,6 +368,13 @@ fn document_markdown(document: &Document) -> String {
         }
     }
     out.push('\n');
+    out
+}
+
+#[cfg(test)]
+fn literal_string(text: &str) -> String {
+    let mut out = String::new();
+    literal(&mut out, text);
     out
 }
 
@@ -424,16 +452,16 @@ fn language_of(path: &Path) -> String {
     }
 }
 
-/// The start of a text file (up to [`MAX_TEXT`]) and whether there is more;
+/// The start of a text file (up to `limit`) and whether there is more;
 /// `None` for binary files (a NUL byte early on) or unreadable ones.
-fn read_text(path: &Path) -> Option<(String, bool)> {
+fn read_text(path: &Path, limit: u64) -> Option<(String, bool)> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut bytes = Vec::with_capacity(len.min(MAX_TEXT) as usize);
-    file.take(MAX_TEXT).read_to_end(&mut bytes).ok()?;
+    let mut bytes = Vec::with_capacity(len.min(limit) as usize);
+    file.take(limit).read_to_end(&mut bytes).ok()?;
     let text = decode(&bytes)?;
-    Some((text, len > MAX_TEXT))
+    Some((text, len > limit))
 }
 
 /// UTF-8 (with or without BOM) or UTF-16 with BOM; `None` for binary data.
@@ -532,7 +560,8 @@ impl Render for PreviewPanel {
                                 .text_xs()
                                 .text_color(muted)
                                 .when(*truncated, |this| {
-                                    this.child(tr!("Only the first {size} are shown.", size = format::bytes(MAX_TEXT)))
+                                    let limit = if formatted.is_some() { MAX_FORMATTED } else { MAX_TEXT };
+                                    this.child(tr!("Only the first {size} are shown.", size = format::bytes(limit)))
                                 })
                                 .child(div().flex_1())
                                 .when_some(*formatted, |this, formatted| {
@@ -615,6 +644,26 @@ mod tests {
              | A\\|1 | B |\n| --- | --- |\n| C |  |\n"
         );
         assert_eq!(percent_decoded("Bilder/mein%20Foto.png%"), "Bilder/mein Foto.png%");
+    }
+
+    /// Slides begin with a heading (and, after the first, a rule); sheets
+    /// with their name.
+    #[test]
+    fn slides_and_sheets_as_markdown() {
+        let slide = |n: usize| super::literal_string(&tr!("Slide {number}", number = n));
+        let document = Document {
+            blocks: vec![
+                Block::Slide { number: 1, title: Some("Agenda".into()) },
+                Block::Paragraph("Text".into()),
+                Block::Slide { number: 2, title: None },
+                Block::Sheet("Umsatz 2024".into()),
+            ],
+            truncated: false,
+        };
+        assert_eq!(
+            document_markdown(&document),
+            format!("## {} – Agenda\n\nText\n\n---\n\n## {}\n\n## Umsatz 2024\n", slide(1), slide(2))
+        );
     }
 
     /// Without Office (no previewer asked for) a Word document shows its

@@ -30,7 +30,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-pub use document::{Block, Document, is_word, read_word};
+pub use document::{Block, Document, is_document, read_document};
 pub use extract::{Extracted, Kind as ExtractKind, extract};
 pub use paths::common_base;
 pub use progress::{Phase, Progress};
