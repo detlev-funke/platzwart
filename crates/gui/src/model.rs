@@ -155,6 +155,19 @@ pub fn extension(name: &str) -> Option<String> {
     name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty()).map(|(_, e)| e.to_lowercase())
 }
 
+/// Folders of Git repositories are named in Git's orange, with a branch mark.
+pub fn repository_color() -> Hsla {
+    rgb(0xF0_50_33).into()
+}
+
+/// The branch mark after a repository's name.
+pub fn repository_mark() -> impl IntoElement {
+    gpui_kit::component::Icon::new(IconName::GitBranch)
+        .size(rems(0.75))
+        .flex_shrink_0()
+        .text_color(repository_color())
+}
+
 /// A symbol for the entry until (or where) the system icon is not available.
 pub fn icon_for(tree: &FsTree, id: NodeId, expanded: bool) -> IconName {
     let node = tree.node(id);

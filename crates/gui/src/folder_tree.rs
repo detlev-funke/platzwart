@@ -682,9 +682,10 @@ impl FolderTree {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_color(fg)
+                    .text_color(if node.repository { model::repository_color() } else { fg })
                     .child(model::display_name(tree, node_id).to_string()),
             )
+            .when(node.repository, |this| this.child(model::repository_mark()))
             .child(
                 div()
                     .flex_shrink_0()

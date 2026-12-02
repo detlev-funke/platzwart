@@ -38,6 +38,7 @@ gpui_kit::assets::icon_assets!(
         Film,
         Folder,
         FolderInput,
+        GitBranch,
         FolderOpen,
         FolderSearch,
         Funnel,

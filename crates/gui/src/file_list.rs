@@ -1083,8 +1083,10 @@ impl TableDelegate for FileList {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .when(node.kind == NodeKind::Link, |this| this.text_color(muted))
+                            .when(node.repository, |this| this.text_color(model::repository_color()))
                             .child(format!("{text}{suffix}")),
-                    );
+                    )
+                    .when(node.repository, |this| this.child(model::repository_mark()));
                 h_flex()
                     .w_full()
                     .overflow_hidden()

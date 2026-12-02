@@ -62,6 +62,9 @@ pub struct Node {
     /// Left out by the exclusions (itself or a folder above it); views
     /// skip it and it counts for nothing in the totals.
     pub hidden: bool,
+    /// A folder with a `.git` entry: a Git repository (or a worktree or
+    /// submodule of one).
+    pub repository: bool,
     /// Logical size in bytes; for a directory the sum of everything below it
     /// that the exclusions leave visible.
     pub size: u64,
@@ -163,6 +166,7 @@ impl FsTree {
             has_errors: false,
             removed: false,
             hidden: false,
+            repository: false,
             size,
             files: 0,
             dirs: 0,
@@ -190,7 +194,9 @@ impl FsTree {
         let parent_hidden = self.nodes[id as usize].hidden;
         // Sizes and counts only include entries the exclusions leave visible.
         let (mut bytes, mut files, mut visible_dirs, mut subdirs) = (0u64, 0u64, 0u64, 0u32);
+        let mut repository = false;
         for entry in listing.entries {
+            repository |= entry.name == ".git";
             let is_dir = entry.kind == NodeKind::Dir;
             let hidden = parent_hidden
                 || self.filter.as_ref().is_some_and(|f| f.excludes(&entry.name, is_dir, entry.size));
@@ -219,6 +225,7 @@ impl FsTree {
         node.child_count = count;
         node.state = DirState::Listed;
         node.pending_subdirs = subdirs;
+        node.repository = repository;
         let dirs = visible_dirs;
 
         // The newest change below spreads up while it is newer than what the
@@ -414,6 +421,7 @@ impl FsTree {
         node.first_child = 0;
         node.child_count = 0;
         node.has_errors = false;
+        node.repository = false;
         node.state = DirState::Pending;
 
         // Every ancestor that was complete waits for this directory again.
@@ -636,6 +644,28 @@ mod tests {
         assert_eq!(tree.node(deep).size, 1);
         assert_eq!((tree.node(0).size, tree.node(0).files), (16, 3));
         assert!(tree.live_children(deep).all(|c| c != x));
+    }
+
+    /// A folder with a `.git` entry (folder, or file for worktrees) is a
+    /// repository; reading it again finds out anew.
+    #[test]
+    fn marks_git_repositories() {
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        tree.apply(Listing { token: 0, entries: vec![dir("projekt", 1), dir("worktree", 2), dir("andere", 3)], errors: 0 });
+        tree.apply(Listing { token: 1, entries: vec![dir(".git", 4), file("main.rs", 1)], errors: 0 });
+        tree.apply(Listing { token: 2, entries: vec![file(".git", 1)], errors: 0 });
+        tree.apply(Listing { token: 3, entries: vec![file("git.txt", 1)], errors: 0 });
+        tree.apply(Listing { token: 4, entries: Vec::new(), errors: 0 });
+        let find = |name: &str| tree.find_path(&Path::new(root_path).join(name)).unwrap();
+        let (projekt, worktree, andere) = (find("projekt"), find("worktree"), find("andere"));
+        assert!(tree.node(projekt).repository && tree.node(worktree).repository && !tree.node(andere).repository);
+        assert!(!tree.node(1).repository);
+
+        let token = tree.reset_dir(worktree).unwrap();
+        assert!(!tree.node(worktree).repository);
+        tree.apply(Listing { token, entries: vec![file("readme", 1)], errors: 0 });
+        assert!(!tree.node(worktree).repository);
     }
 
     #[test]
