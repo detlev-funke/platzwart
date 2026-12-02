@@ -70,6 +70,7 @@ gpui_kit::assets::icon_assets!(
         Lock,
         LockOpen,
         Settings,
+        ShieldCheck,
         SquareTerminal,
         Star,
         TextCursorInput,

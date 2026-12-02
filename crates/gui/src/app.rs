@@ -178,6 +178,8 @@ pub struct Platzwart {
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
+    /// Locked folders already asked about (this run).
+    access_asked: std::collections::HashSet<PathBuf>,
     /// A folder to open on the next frame (where a window is at hand).
     open_soon: Option<NodeId>,
     settings_open: bool,
@@ -463,6 +465,7 @@ impl Platzwart {
             exclusions: initial_exclusions,
             pending_select: None,
             start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
+            access_asked: std::collections::HashSet::new(),
             open_soon: None,
             settings_open: false,
             settings_closed_at: None,
@@ -901,7 +904,65 @@ impl Platzwart {
         }
         self.set_address(node, window, cx);
         self.update_details(cx);
+        // A folder that may not be read: offer to open it with administrator
+        // rights (only when opened, never while scanning; once per folder).
+        let path = tree.borrow().path(node);
+        if node != tree.borrow().root() && shell::is_locked(&path) && self.access_asked.insert(path.clone()) {
+            self.offer_elevation(path, window, cx);
+        }
         cx.notify();
+    }
+
+    /// "No access": a dialog offering a Platzwart with administrator rights
+    /// there (Windows asks first) – or only a note where that cannot be.
+    fn offer_elevation(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        if !shell::can_elevate() {
+            self.message = Some(tr!("No access to “{name}”.", name = name).into());
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (path, weak) = (path.clone(), weak.clone());
+            dialog
+                .title(tr!("No access"))
+                .w(px(460.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(tr!("Platzwart may not open “{name}”.", name = name))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!(
+                            "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is."
+                        ))),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("elevate-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(
+                            Button::new("elevate-ok")
+                                .primary()
+                                .icon(Icon::new(IconName::ShieldCheck))
+                                .label(tr!("Open as administrator"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    match shell::open_elevated(&path) {
+                                        Err(err) if err.kind() != std::io::ErrorKind::Interrupted => {
+                                            weak.update(cx, |this, cx| {
+                                                this.message = Some(tr!("Could not start as administrator: {error}", error = err).into());
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        }
+                                        _ => {}
+                                    }
+                                }),
+                        ),
+                )
+        });
     }
 
     /// Back (`forward == false`) or forward in the history, skipping

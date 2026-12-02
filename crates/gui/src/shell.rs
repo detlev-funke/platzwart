@@ -61,6 +61,39 @@ mod windows {
         s.as_ref().encode_wide().chain([0]).collect()
     }
 
+    /// Whether the process runs with administrator rights.
+    pub fn is_elevated() -> bool {
+        // SAFETY: no arguments; it only reads the process token.
+        unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+    }
+
+    pub fn open_elevated(path: &Path) -> std::io::Result<()> {
+        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        const ERROR_CANCELLED: i32 = 1223;
+        let exe = std::env::current_exe()?;
+        let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(super::quoted_argument(path)));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: verb.as_ptr(),
+            lpFile: file.as_ptr(),
+            lpParameters: parameters.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: `info` is filled as documented; its strings are
+        // NUL-terminated UTF-16 and outlive the call.
+        if unsafe { ShellExecuteExW(&mut info) } != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_CANCELLED) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        Err(err)
+    }
+
     /// The system's "Open with" chooser; it opens the file with the program
     /// picked. (The verb "openas" for ShellExecute does nothing on current
     /// Windows for files that have a program already.) The dialog is modal,
@@ -95,6 +128,46 @@ mod windows {
     }
 }
 
+/// Whether the folder may not be read (access denied, not just missing).
+pub fn is_locked(path: &Path) -> bool {
+    matches!(std::fs::read_dir(path), Err(err) if err.kind() == io::ErrorKind::PermissionDenied)
+}
+
+/// Whether Platzwart can start itself with administrator rights: on
+/// Windows, unless it runs with them already.
+pub fn can_elevate() -> bool {
+    #[cfg(windows)]
+    {
+        !windows::is_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Starts Platzwart once more, with administrator rights, showing `path`;
+/// Windows asks first (User Account Control). `Interrupted` if the user
+/// said no there.
+pub fn open_elevated(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::open_elevated(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// `path` as one argument on a Windows command line: quoted, and a final
+/// backslash doubled (`"C:\\"`), else it would escape the closing quote.
+fn quoted_argument(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.ends_with('\\') { format!("\"{text}\\\"") } else { format!("\"{text}\"") }
+}
+
 /// The "Open with" chooser. Does nothing where unsupported.
 pub fn open_with(path: &Path) {
     #[cfg(windows)]
@@ -109,4 +182,46 @@ pub fn properties(path: &Path) {
     windows::properties(path);
     #[cfg(not(windows))]
     let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_locked, quoted_argument};
+    use std::path::Path;
+
+    #[test]
+    fn command_line_arguments() {
+        assert_eq!(quoted_argument(Path::new("D:/Daten/Mit Leerzeichen")), "\"D:/Daten/Mit Leerzeichen\"");
+        // A drive root ends in a backslash: doubled, it does not escape the quote.
+        let root = std::path::PathBuf::from(format!("C:{}", std::path::MAIN_SEPARATOR));
+        if cfg!(windows) {
+            assert_eq!(quoted_argument(&root), format!("\"C:{0}{0}\"", std::path::MAIN_SEPARATOR));
+        }
+    }
+
+    /// A folder the user may not read is locked; a missing one is not.
+    #[cfg(windows)]
+    #[test]
+    fn locked_folders() {
+        use std::os::windows::process::CommandExt as _;
+        let dir = std::env::temp_dir().join(format!("platzwart-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_locked(&dir));
+        assert!(!is_locked(&dir.join("gibt es nicht")));
+        let user = std::env::var("USERNAME").unwrap();
+        let icacls = |args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(args)
+                .creation_flags(0x0800_0000)
+                .output()
+                .unwrap()
+        };
+        let deny = format!("{user}:(RX)");
+        assert!(icacls(&["/deny", &deny]).status.success());
+        let locked = is_locked(&dir);
+        assert!(icacls(&["/remove:d", &user]).status.success());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(locked, "reading should have been denied");
+    }
 }

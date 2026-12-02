@@ -73,5 +73,11 @@
   "encrypted": "verschlüsselt",
   "not encrypted: {error}": "nicht verschlüsselt: {error}",
   "yours": "deiner",
-  "No search group of this name (any more)": "Keine Suchgruppe (mehr) mit diesem Namen"
+  "No search group of this name (any more)": "Keine Suchgruppe (mehr) mit diesem Namen",
+  "No access to “{name}”.": "Kein Zugriff auf „{name}“.",
+  "No access": "Kein Zugriff",
+  "Platzwart may not open “{name}”.": "Platzwart darf „{name}“ nicht öffnen.",
+  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows kann den Ordner mit Administratorrechten öffnen – in einem zweiten Platzwart-Fenster. Dieses bleibt, wie es ist.",
+  "Open as administrator": "Als Administrator öffnen",
+  "Could not start as administrator: {error}": "Start als Administrator fehlgeschlagen: {error}"
 }

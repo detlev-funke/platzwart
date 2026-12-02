@@ -77,5 +77,11 @@
   "encrypted": "zaszyfrowano",
   "not encrypted: {error}": "nie zaszyfrowano: {error}",
   "yours": "twój",
-  "No search group of this name (any more)": "Brak (już) grupy wyszukiwania o tej nazwie"
+  "No search group of this name (any more)": "Brak (już) grupy wyszukiwania o tej nazwie",
+  "No access to “{name}”.": "Brak dostępu do „{name}”.",
+  "No access": "Brak dostępu",
+  "Platzwart may not open “{name}”.": "Platzwart nie może otworzyć „{name}”.",
+  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows może go otworzyć z uprawnieniami administratora – w drugim oknie Platzwart. To okno zostaje bez zmian.",
+  "Open as administrator": "Otwórz jako administrator",
+  "Could not start as administrator: {error}": "Nie udało się uruchomić jako administrator: {error}"
 }

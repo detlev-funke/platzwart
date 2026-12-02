@@ -73,5 +73,11 @@
   "encrypted": "chiffré",
   "not encrypted: {error}": "non chiffré : {error}",
   "yours": "la vôtre",
-  "No search group of this name (any more)": "Aucun groupe de recherche de ce nom (ou plus)"
+  "No search group of this name (any more)": "Aucun groupe de recherche de ce nom (ou plus)",
+  "No access to “{name}”.": "Pas d’accès à « {name} ».",
+  "No access": "Pas d’accès",
+  "Platzwart may not open “{name}”.": "Platzwart n’a pas le droit d’ouvrir « {name} ».",
+  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows peut l’ouvrir avec les droits d’administrateur, dans une deuxième fenêtre Platzwart. Celle-ci reste telle quelle.",
+  "Open as administrator": "Ouvrir en tant qu’administrateur",
+  "Could not start as administrator: {error}": "Impossible de démarrer en administrateur : {error}"
 }

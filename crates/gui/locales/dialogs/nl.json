@@ -73,5 +73,11 @@
   "encrypted": "versleuteld",
   "not encrypted: {error}": "niet versleuteld: {error}",
   "yours": "van jou",
-  "No search group of this name (any more)": "Geen zoekgroep (meer) met deze naam"
+  "No search group of this name (any more)": "Geen zoekgroep (meer) met deze naam",
+  "No access to “{name}”.": "Geen toegang tot ‘{name}’.",
+  "No access": "Geen toegang",
+  "Platzwart may not open “{name}”.": "Platzwart mag ‘{name}’ niet openen.",
+  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows kan de map openen met beheerdersrechten – in een tweede Platzwart-venster. Dit venster blijft zoals het is.",
+  "Open as administrator": "Openen als beheerder",
+  "Could not start as administrator: {error}": "Starten als beheerder mislukt: {error}"
 }
