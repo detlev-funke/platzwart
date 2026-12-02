@@ -6,9 +6,11 @@
 //! - [`browse`] decides what to scan (all local drives).
 //! - [`search`] finds entries by name or by content.
 //! - [`format`] turns sizes and counts into display strings.
+//! - [`rename`] renames many entries at once by a rule, and undoes it.
 
 pub mod browse;
 pub mod format;
+pub mod rename;
 pub mod scan;
 pub mod search;
 pub mod tree;
