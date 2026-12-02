@@ -80,6 +80,10 @@ pub struct FileList {
     sort: SortOrder,
     grouped: bool,
     hidden_cols: HashSet<Col>,
+    /// The order of the columns in a folder and in a flat list; moving a
+    /// column title changes it.
+    folder_order: Vec<Col>,
+    flat_order: Vec<Col>,
     widths: HashMap<Col, Pixels>,
     /// Per column, the values to show (from the header's context menu).
     value_filters: HashMap<Col, HashSet<String>>,
@@ -118,6 +122,8 @@ impl FileList {
             sort: SortOrder { col: Col::Name, descending: false },
             grouped: false,
             hidden_cols: HIDDEN_AT_FIRST.iter().copied().collect(),
+            folder_order: FOLDER_COLUMNS.to_vec(),
+            flat_order: FLAT_COLUMNS.to_vec(),
             widths: HashMap::new(),
             value_filters: HashMap::new(),
             unfiltered: Vec::new(),
@@ -468,10 +474,17 @@ impl FileList {
 
     // --- display ----------------------------------------------------------------
 
-    fn all_columns(&self) -> &'static [Col] {
+    fn all_columns(&self) -> &[Col] {
         match self.mode {
-            ListMode::Folder(_) => FOLDER_COLUMNS,
-            ListMode::Flat(_) => FLAT_COLUMNS,
+            ListMode::Folder(_) => &self.folder_order,
+            ListMode::Flat(_) => &self.flat_order,
+        }
+    }
+
+    fn order_mut(&mut self) -> &mut Vec<Col> {
+        match self.mode {
+            ListMode::Folder(_) => &mut self.folder_order,
+            ListMode::Flat(_) => &mut self.flat_order,
         }
     }
 
@@ -763,6 +776,19 @@ fn count_bucket(count: u64) -> String {
     }
 }
 
+/// Moves the shown column `col_ix` to position `to_ix` (counted once it is
+/// taken out) in `order`, which also holds the hidden columns.
+fn move_column_in(order: &mut Vec<Col>, shown: &[Col], col_ix: usize, to_ix: usize) {
+    let (Some(&moved), Some(&beside)) = (shown.get(col_ix), shown.get(to_ix)) else { return };
+    if moved == beside {
+        return;
+    }
+    order.retain(|&c| c != moved);
+    let Some(at) = order.iter().position(|&c| c == beside) else { return };
+    // To the right it lands after its new neighbour, to the left before it.
+    order.insert(if to_ix > col_ix { at + 1 } else { at }, moved);
+}
+
 fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
     // Folders first, like Explorer, for every column.
     let files_last = |id: &NodeId| !tree.node(*id).is_dir();
@@ -784,6 +810,14 @@ fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder) {
 }
 
 impl TableDelegate for FileList {
+    /// A column title was dragged from shown position `col_ix` to `to_ix`
+    /// (its position once it is taken out). Hidden columns may sit in between,
+    /// so it goes next to the column it lands beside.
+    fn move_column(&mut self, col_ix: usize, to_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        let shown = self.columns();
+        move_column_in(self.order_mut(), &shown, col_ix, to_ix);
+    }
+
     fn columns_count(&self, _: &App) -> usize {
         self.columns().len()
     }
@@ -1193,4 +1227,31 @@ fn finish_edit(table: &mut TableState<FileList>, apply: bool, window: &mut Windo
     }
     window.focus(&table.focus_handle(cx), cx);
     cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Col, FOLDER_COLUMNS, move_column_in};
+
+    fn shown(order: &[Col]) -> Vec<Col> {
+        order.iter().copied().filter(|&c| c != Col::Created).collect()
+    }
+
+    #[test]
+    fn a_dragged_column_lands_where_it_was_dropped() {
+        // Name to the right, between Type and Size (the table asks for 2).
+        let mut order = FOLDER_COLUMNS.to_vec();
+        let now = shown(&order);
+        move_column_in(&mut order, &now, 0, 2);
+        assert_eq!(shown(&order), [Col::Modified, Col::Type, Col::Name, Col::Size, Col::Share, Col::Files]);
+        // Files to the left, to position 1.
+        let now = shown(&order);
+        move_column_in(&mut order, &now, 5, 1);
+        assert_eq!(shown(&order), [Col::Modified, Col::Files, Col::Type, Col::Name, Col::Size, Col::Share]);
+        // To the very end, past the hidden "Date created".
+        let now = shown(&order);
+        move_column_in(&mut order, &now, 0, 5);
+        assert_eq!(shown(&order), [Col::Files, Col::Type, Col::Name, Col::Size, Col::Share, Col::Modified]);
+        assert!(order.contains(&Col::Created), "hidden columns stay");
+    }
 }
