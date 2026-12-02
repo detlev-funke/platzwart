@@ -179,6 +179,8 @@ pub struct Platzwart {
     /// When the flat list was last put together (it follows a growing tree,
     /// but not on every tick).
     flat_built: Option<FlatBuilt>,
+    /// "Flat" was switched on by a search (and goes off with it).
+    flat_by_search: bool,
     /// Folders shown before (back) and after going back (forward), like Explorer.
     back: Vec<NodeId>,
     forward: Vec<NodeId>,
@@ -387,6 +389,7 @@ impl Platzwart {
             current: 0,
             flat: false,
             flat_built: None,
+            flat_by_search: false,
             back: Vec::new(),
             forward: Vec::new(),
             message: None,
@@ -875,7 +878,10 @@ impl Platzwart {
         let count = nodes.len() as u64;
         let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
         self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true });
-        self.flat = true;
+        if !self.flat {
+            self.flat = true;
+            self.flat_by_search = true;
+        }
         self.apply_search_filter(cx);
         self.views[ix].table.update(cx, |t, cx| {
             let list = t.delegate_mut();
@@ -938,6 +944,8 @@ impl Platzwart {
 
     fn toggle_flat(&mut self, cx: &mut Context<Self>) {
         self.flat = !self.flat;
+        // Switched by hand: stays so when the search ends.
+        self.flat_by_search = false;
         self.refresh_list(self.active, cx);
         cx.notify();
     }
@@ -1428,6 +1436,12 @@ impl Platzwart {
             ActiveSearch { scope, hits, contents: None, summary, from_details: false }
         };
         self.search = Some(active);
+        // Matches are expected as one list: "Flat" goes on for the search
+        // (and off again when it is cleared, unless switched by hand).
+        if !self.flat {
+            self.flat = true;
+            self.flat_by_search = true;
+        }
         self.apply_search_filter(cx);
     }
 
@@ -1451,6 +1465,9 @@ impl Platzwart {
     fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.search = None;
         self.pending_search = None;
+        if std::mem::take(&mut self.flat_by_search) {
+            self.flat = false;
+        }
         let current = self.current;
         self.folders.update(cx, |f, cx| f.set_filter(None, cx));
         for (ix, view) in self.views.iter().enumerate() {
