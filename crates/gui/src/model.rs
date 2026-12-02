@@ -46,6 +46,9 @@ pub enum Command {
 /// Runs a [`Command`]; set by the app on the views that offer menus.
 pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
 
+/// Renames an entry to a name typed in place (F2 in the file list).
+pub type RenameHandler = Rc<dyn Fn(NodeId, String, &mut Window, &mut App)>;
+
 /// Files or folders dragged inside the app. Dropped on a folder they are
 /// copied or moved there; dropped on Quick access, folders are pinned.
 #[derive(Clone)]

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,7 +17,8 @@ use platzwart_core::{FsTree, NodeId, NodeKind, format};
 use crate::folder_tree::folder_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
-    self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
+    self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, RenameHandler,
+    SharedTree,
 };
 use crate::shell;
 
@@ -83,6 +85,10 @@ pub struct FileList {
     anchor: Option<NodeId>,
     cursor: Option<NodeId>,
     on_command: Option<CommandHandler>,
+    /// Applies a name typed in place (F2).
+    on_rename: Option<RenameHandler>,
+    /// The name being edited in place: the entry and its text field.
+    editing: Option<Editing>,
     on_drop: Option<DropHandler>,
     icons: Option<SharedIcons>,
     /// Set by the name cell's mouse-down, read by the row's right after.
@@ -112,6 +118,8 @@ impl FileList {
             anchor: None,
             cursor: None,
             on_command: None,
+            on_rename: None,
+            editing: None,
             on_drop: None,
             icons: None,
             press_on_name: false,
@@ -127,6 +135,15 @@ impl FileList {
     pub fn set_handlers(&mut self, command: CommandHandler, drop: DropHandler) {
         self.on_command = Some(command);
         self.on_drop = Some(drop);
+    }
+
+    pub fn set_rename_handler(&mut self, handler: RenameHandler) {
+        self.on_rename = Some(handler);
+    }
+
+    /// Whether a name is being edited in place (keys go to the text field).
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
     }
 
     pub fn set_tree(&mut self, tree: SharedTree) {
@@ -892,6 +909,22 @@ impl TableDelegate for FileList {
                     _ => "",
                 };
                 let icon_color = if node.is_dir() { theme.primary } else { muted };
+                // Being renamed in place: a text field instead of the name.
+                if let Some(editing) = self.editing.as_ref().filter(|e| e.node == node_id) {
+                    return h_flex()
+                        .id(("rename", row_ix))
+                        .w_full()
+                        .gap_1p5()
+                        // Clicks in the field stay there (no selecting, no marquee).
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icons::icon_element(
+                            self.icons.as_ref().and_then(|i| IconCache::for_node(i, &tree, node_id, false, cx)),
+                            model::icon_for(&tree, node_id, false),
+                            icon_color,
+                        ))
+                        .child(div().flex_1().min_w(px(0.)).child(Input::new(&editing.input).small()))
+                        .into_any_element();
+                }
                 let dragged = if self.selection.contains(&node_id) { self.selection() } else { vec![node_id] };
                 let drag = DragEntries::from_nodes(&tree, dragged);
                 // Only icon and name are the "file": they select and drag.
@@ -1035,4 +1068,52 @@ impl TableDelegate for FileList {
     fn cell_text(&self, row_ix: usize, col_ix: usize, cx: &App) -> String {
         self.cell_label(row_ix, col_ix, cx).map(|s| s.to_string()).unwrap_or_default()
     }
+}
+
+/// A name being edited in place.
+struct Editing {
+    node: NodeId,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// Starts editing the name of `node` in place (F2): the name without its
+/// extension is selected, like in Explorer. Enter or leaving the field
+/// applies it, Escape (see `cancel_edit`) does not.
+pub fn start_edit(table: &mut TableState<FileList>, node: NodeId, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
+    let Some(tree) = table.delegate().tree.clone() else { return };
+    let (name, is_dir) = {
+        let tree = tree.borrow();
+        (tree.name(node).to_string(), tree.node(node).is_dir())
+    };
+    let stem = if is_dir { name.len() } else { name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len()) };
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+    input.update(cx, |i, cx| i.set_selected_range(0..stem, cx));
+    let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| {
+        if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
+            finish_edit(table, true, window, cx);
+        }
+    });
+    window.focus(&input.focus_handle(cx), cx);
+    table.delegate_mut().editing = Some(Editing { node, input, _subscription: subscription });
+    cx.notify();
+}
+
+/// Escape: stops editing without renaming.
+pub fn cancel_edit(table: &mut TableState<FileList>, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
+    finish_edit(table, false, window, cx);
+}
+
+fn finish_edit(table: &mut TableState<FileList>, apply: bool, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
+    let Some(editing) = table.delegate_mut().editing.take() else { return };
+    let name = editing.input.read(cx).value().trim().to_string();
+    if apply
+        && !name.is_empty()
+        && let Some(handler) = table.delegate().on_rename.clone()
+    {
+        let node = editing.node;
+        window.defer(cx, move |window, cx| handler(node, name, window, cx));
+    }
+    window.focus(&table.focus_handle(cx), cx);
+    cx.notify();
 }

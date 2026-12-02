@@ -404,6 +404,10 @@ impl Platzwart {
         table.update(cx, |t, _| {
             let list = t.delegate_mut();
             list.set_handlers(self.on_command.clone(), self.on_drop.clone());
+            let weak = weak.clone();
+            list.set_rename_handler(Rc::new(move |node, name, window, cx| {
+                weak.update(cx, |this, cx| this.finish_rename(node, &name, window, cx)).ok();
+            }));
             list.set_icons(self.icons.clone());
         });
         panel.update(cx, |p, _| {
@@ -866,7 +870,11 @@ impl Platzwart {
             }
             Command::Properties => shell::properties(&path),
             Command::Rename if targets.len() > 1 => self.open_rename_panel(&targets, window, cx),
-            Command::Rename => self.open_rename_dialog(node, window, cx),
+            Command::Rename => {
+                if !self.start_inline_rename(node, window, cx) {
+                    self.open_rename_dialog(node, window, cx);
+                }
+            }
             Command::RenameMany => self.open_rename_panel(&targets, window, cx),
             Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
             Command::Rescan => self.rescan(&[node], cx),
@@ -1027,6 +1035,17 @@ impl Platzwart {
         self.transfer(op, paths, dest, false, cx);
     }
 
+    /// Renames in place in the active list, if `node` is in it.
+    fn start_inline_rename(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(table) = self.table().cloned() else { return false };
+        let Some(row) = table.read(cx).delegate().row_of(node) else { return false };
+        table.update(cx, |t, cx| {
+            t.scroll_to_row(row, cx);
+            crate::file_list::start_edit(t, node, window, cx);
+        });
+        true
+    }
+
     fn open_rename_dialog(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         if tree.borrow().node(node).parent == tree.borrow().root() {
@@ -1146,7 +1165,9 @@ impl Platzwart {
     fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
         let in_lists = self.views.iter().any(|v| v.panel.focus_handle(cx).contains_focused(window, cx))
             || self.folders.focus_handle(cx).contains_focused(window, cx);
-        window.focused(cx).is_some() && !in_lists
+        // A name edited in place is a text field inside a list.
+        let editing = self.views.iter().any(|v| v.table.read(cx).delegate().is_editing());
+        editing || (window.focused(cx).is_some() && !in_lists)
     }
 
     /// Undoes the last file operation.

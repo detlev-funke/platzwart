@@ -83,6 +83,15 @@ impl FilesPanel {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // While a name is edited in place, the keys belong to its text field;
+        // Escape stops editing.
+        if self.table.read(cx).delegate().is_editing() {
+            if keystroke.key == "escape" {
+                self.table.update(cx, |t, cx| crate::file_list::cancel_edit(t, window, cx));
+                cx.stop_propagation();
+            }
+            return;
+        }
         let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
         let shift = keystroke.modifiers.shift;
         let page = 20;
