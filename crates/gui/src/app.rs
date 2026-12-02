@@ -579,10 +579,9 @@ impl Platzwart {
 
     /// Pull scan results and search hits into the views.
     /// Follows changes made outside the app in the folders the lists show: a
-    /// changed file gets its
-    /// new size at once, a removed one goes; for new or renamed entries the
-    /// folder is read again half a second after it calmed down (unless it
-    /// holds very much below it – then F5 does it).
+    /// changed file gets its new size at once, a removed one goes; for new or
+    /// renamed entries the folder is read again half a second after it calmed
+    /// down (unless it holds very much below it – then F5 does it).
     fn follow_changes(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
         let dirs: Vec<(PathBuf, bool)> = {
             let tree = tree.borrow();
