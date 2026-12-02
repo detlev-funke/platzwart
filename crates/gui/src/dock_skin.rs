@@ -1,10 +1,10 @@
 //! The dock's look: gpui-component's skin, with Platzwart's own row on top
 //! of every tab group. The row
 //! - scales with the zoom and carries a light accent tint,
-//! - shows the tabs when a group holds several panels, or a grip to drag
-//!   the panel elsewhere when it holds one,
-//! - starts with the panel's own buttons (the pin of a file panel) and
-//!   ends with a close button,
+//! - starts with a grip to drag the panel shown elsewhere, then the
+//!   panel's own buttons (the pin of a file panel) – short ways for the
+//!   mouse –, then the tabs when the group holds several panels,
+//! - ends with a close button,
 //! - and has a context menu on each tab.
 
 use std::rc::Rc;
@@ -117,13 +117,12 @@ impl TabGroupRenderer for Tabs {
         let node = group.node().as_u64() as usize;
         let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
 
-        let leading = match visible.as_slice() {
-            [ix] => grip(group, *ix, cx),
-            _ => h_flex()
-                .h_full()
-                .children(visible.iter().map(|&ix| tab(group, ix, displayed, cx)))
-                .into_any_element(),
-        };
+        // The grip, always first, drags the panel shown; tabs only for several.
+        let active_ix = group.active_ix().min(group.panels().len().saturating_sub(1));
+        let grip = grip(group, if visible.contains(&active_ix) { active_ix } else { visible[0] }, cx);
+        let tabs = (visible.len() > 1).then(|| {
+            h_flex().h_full().children(visible.iter().map(|&ix| tab(group, ix, displayed, cx))).into_any_element()
+        });
 
         // The rest of the row: room to drop a panel behind the last tab.
         let space = div().id(("tab-space", node)).flex_1().h_full().when(group.is_droppable(), |this| {
@@ -163,19 +162,18 @@ impl TabGroupRenderer for Tabs {
             .border_color(border)
             .text_sm()
             .text_color(muted)
-            // The panel's own buttons (the pin) on the left, where the mouse
-            // usually comes from; closing stays on the far right.
+            .child(grip)
             .when(!buttons.is_empty(), |this| {
-                this.child(h_flex().h_full().pl_1().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
+                this.child(h_flex().h_full().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
             })
-            .child(leading)
+            .children(tabs)
             .child(space)
             .child(h_flex().h_full().px_1().children(close))
             .into_any_element()
     }
 }
 
-/// The single panel of a group: a grip to drag it to another place.
+/// The grip: drags the panel shown to another place.
 fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let panel = &group.panels()[ix];
@@ -191,7 +189,7 @@ fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
         .tooltip(move |window, cx| {
             Tooltip::new(tr!("{title} – drag to dock it elsewhere", title = title)).build(window, cx)
         })
-        .child(Icon::new(IconName::GripHorizontal).xsmall())
+        .child(Icon::new(IconName::Grip).xsmall())
         .when_some(drag, |this, drag| {
             this.on_drag(drag, move |drag, offset, _, cx| {
                 cx.stop_propagation();
@@ -367,7 +365,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tab", 0usize)).is_some());
             assert!(window.try_find(("tab", 1usize)).is_some());
-            assert!(window.try_find("panel-grip").is_none());
+            assert!(window.try_find("panel-grip").is_some(), "the grip is always there");
         })
         .unwrap();
     }

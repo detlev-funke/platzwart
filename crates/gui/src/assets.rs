@@ -35,6 +35,7 @@ gpui_kit::assets::icon_assets!(
         Folder,
         FolderOpen,
         Funnel,
+        Grip,
         GripHorizontal,
         HardDrive,
         House,
