@@ -1,7 +1,8 @@
 //! "Preview": the file selected, as large as the panel. Text and source code
 //! in a read-only editor with line numbers and syntax highlighting (about two
-//! hundred languages, by the file's ending), images fitted into the panel,
-//! Markdown formatted (or, at a click, as its source).
+//! hundred languages, by the file's ending), images fitted into the panel.
+//! Markdown, web pages and SVG drawings rendered – or, switched at the top,
+//! as their source. Archives as a table of what they hold.
 //! Documents (PDF, Office, Outlook messages, web pages, …) the way Explorer's
 //! preview pane shows them: through the preview handler installed for the
 //! type, in a native window placed over the panel (Windows). Office and
@@ -10,15 +11,17 @@
 //! Everything else gets its name and an "Open" button.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::ops::Range;
@@ -55,16 +58,103 @@ const MAX_FORMATTED: u64 = 256 * 1024;
 const SETTLE: Duration = Duration::from_millis(120);
 /// How often the native window checks its place and whether something covers it.
 const WATCH: Duration = Duration::from_millis(40);
+/// A previewer still starting after this long is given up: the file is
+/// shown without it (some hang, the old web page previewer for one).
+const NATIVE_PATIENCE: Duration = Duration::from_secs(8);
 /// Endings shown as images.
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "tga", "qoi"];
 /// Endings never shown as text, even if they look like it at first.
 const NOT_TEXT: &[&str] = &[
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "zip", "7z", "rar", "gz", "exe", "dll", "msg",
 ];
-/// Text formats better shown rendered, where a previewer is installed.
-const RENDERED: &[&str] = &["html", "htm", "mht", "mhtml", "xps", "svg"];
+/// Formats only their previewer shows well (web archives, XPS).
+const RENDERED: &[&str] = &["mht", "mhtml", "xps"];
 /// Endings of Markdown files, shown formatted.
 const MARKDOWN: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
+/// Endings of web pages, shown rendered (by the app, not a previewer).
+const HTML: &[&str] = &["html", "htm", "xhtml"];
+
+/// Text that is shown rendered, and (but documents) as its source too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Form {
+    Markdown,
+    Html,
+    Svg,
+    /// An office document's text, as Markdown: rendered only.
+    Document,
+}
+
+impl Form {
+    fn of(path: &Path) -> Option<Self> {
+        let ending = ending(path);
+        if MARKDOWN.contains(&ending.as_str()) {
+            Some(Form::Markdown)
+        } else if HTML.contains(&ending.as_str()) {
+            Some(Form::Html)
+        } else {
+            (ending == "svg").then_some(Form::Svg)
+        }
+    }
+
+    fn has_source(self) -> bool {
+        self != Form::Document
+    }
+
+    /// The highlighter's language for its source.
+    fn language(self) -> &'static str {
+        match self {
+            Form::Markdown | Form::Document => "markdown",
+            Form::Html => "html",
+            Form::Svg => "xml",
+        }
+    }
+}
+
+/// What an archive holds, as a table.
+struct Archive {
+    contents: Contents,
+    /// The entries in the order shown.
+    order: Rc<Vec<usize>>,
+    sort: SortBy,
+    descending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortBy {
+    Path,
+    Kind,
+    Size,
+}
+
+impl Archive {
+    fn new(contents: Contents) -> Self {
+        let mut archive = Self { contents, order: Rc::default(), sort: SortBy::Path, descending: false };
+        archive.sort_by(SortBy::Path, false);
+        archive
+    }
+
+    fn sort_by(&mut self, sort: SortBy, descending: bool) {
+        let entries = &self.contents.entries;
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        match sort {
+            SortBy::Path => order.sort_by_cached_key(|&ix| entries[ix].path.to_lowercase()),
+            SortBy::Kind => order.sort_by_cached_key(|&ix| (!entries[ix].is_dir, kind_of(&entries[ix].path), entries[ix].path.to_lowercase())),
+            SortBy::Size => order.sort_by_key(|&ix| (entries[ix].size, entries[ix].is_dir)),
+        }
+        if descending {
+            order.reverse();
+        }
+        self.order = Rc::new(order);
+        self.sort = sort;
+        self.descending = descending;
+    }
+}
+
+/// An entry's ending, as its type.
+fn kind_of(path: &str) -> String {
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, ext)| ext.to_lowercase()).unwrap_or_default()
+}
 
 enum Content {
     /// Nothing selected, or a folder.
@@ -76,8 +166,10 @@ enum Content {
         language: SharedString,
         /// Left out beyond [`MAX_TEXT`] (formatted: [`MAX_FORMATTED`]).
         truncated: bool,
-        /// Markdown: `Some(true)` shown formatted, `Some(false)` as source.
+        /// Rendered (`Some(true)`) or as source (`Some(false)`); plain
+        /// text: `None`.
         formatted: Option<bool>,
+        form: Option<Form>,
         /// Made when first shown (they need the window).
         editor: Option<Entity<EditorState>>,
         view: Option<Entity<TextViewState>>,
@@ -85,7 +177,7 @@ enum Content {
     /// Drawn by the installed preview handler in a native window.
     Native(PathBuf),
     /// What an archive holds.
-    Archive(Contents),
+    Archive(Archive),
     /// No preview for this kind of file.
     Other(PathBuf),
 }
@@ -110,8 +202,11 @@ pub struct PreviewPanel {
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What the native pane was last told: rectangle and visibility.
     placed: Option<((i32, i32, i32, i32), bool)>,
-    /// Markdown is shown as source (the user switched to it).
-    markdown_source: bool,
+    /// Forms shown as their source (the user switched to it; it stays so
+    /// for the next files).
+    as_source: HashSet<Form>,
+    /// When the native pane was given its file.
+    native_since: Option<Instant>,
     archive_scroll: UniformListScrollHandle,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
@@ -129,7 +224,8 @@ impl PreviewPanel {
             start_native: false,
             area: Rc::new(Cell::new(None)),
             placed: None,
-            markdown_source: false,
+            as_source: HashSet::new(),
+            native_since: None,
             archive_scroll: UniformListScrollHandle::new(),
             _task: None,
             _watch: None,
@@ -184,11 +280,12 @@ impl PreviewPanel {
                     return;
                 }
                 this.content = match found {
-                    Found::Text { text, truncated, markdown } => Content::Text {
+                    Found::Text { text, truncated, form } => Content::Text {
                         text: text.into(),
-                        language: if markdown { "markdown".into() } else { language_of(&path).into() },
+                        language: form.map_or_else(|| language_of(&path), |f| f.language().to_string()).into(),
                         truncated,
-                        formatted: markdown.then_some(!this.markdown_source),
+                        formatted: form.map(|f| !this.as_source.contains(&f)),
+                        form,
                         editor: None,
                         view: None,
                     },
@@ -196,7 +293,7 @@ impl PreviewPanel {
                         this.start_native = true;
                         Content::Native(path)
                     }
-                    Found::Archive(contents) => Content::Archive(contents),
+                    Found::Archive(contents) => Content::Archive(Archive::new(contents)),
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -205,11 +302,27 @@ impl PreviewPanel {
         }));
     }
 
-    /// Markdown: switches between formatted and source (kept for the next files).
-    fn toggle_markdown(&mut self, cx: &mut Context<Self>) {
-        if let Content::Text { formatted: Some(formatted), .. } = &mut self.content {
-            *formatted = !*formatted;
-            self.markdown_source = !*formatted;
+    /// Rendered or as source (kept for the next files of the kind).
+    fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
+        if let Content::Text { formatted: Some(formatted), form: Some(form), .. } = &mut self.content
+            && form.has_source()
+        {
+            *formatted = !source;
+            let form = *form;
+            if source {
+                self.as_source.insert(form);
+            } else {
+                self.as_source.remove(&form);
+            }
+            cx.notify();
+        }
+    }
+
+    /// An archive's table sorted by this column (again: the other way).
+    fn sort_archive(&mut self, by: SortBy, cx: &mut Context<Self>) {
+        if let Content::Archive(archive) = &mut self.content {
+            let descending = archive.sort == by && !archive.descending;
+            archive.sort_by(by, descending);
             cx.notify();
         }
     }
@@ -221,6 +334,7 @@ impl PreviewPanel {
         }
         self.start_native = false;
         self.placed = None;
+        self.native_since = None;
         self._watch = None;
     }
 
@@ -237,6 +351,7 @@ impl PreviewPanel {
             })
             .clone();
         self.placed = None;
+        self.native_since = Some(Instant::now());
         pane.show(path);
         self._watch = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -252,10 +367,16 @@ impl PreviewPanel {
     /// One step of keeping the native pane in place; false once it is over.
     fn keep_native_placed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Content::Native(path), Some(pane)) = (&self.content, &self.pane) else { return false };
-        if pane.status() == PreviewStatus::Failed {
+        let status = pane.status();
+        let stuck = status == PreviewStatus::Loading && self.native_since.is_some_and(|t| t.elapsed() > NATIVE_PATIENCE);
+        if status == PreviewStatus::Failed || stuck {
             // Read without previewer: an office document still shows its text.
             let path = path.clone();
             pane.clear();
+            if stuck {
+                // Its thread may hang in the previewer: a new pane next time.
+                self.pane = None;
+            }
             self.content = Content::Loading;
             self.load(path, false, cx);
             cx.notify();
@@ -282,8 +403,9 @@ fn ending(path: &Path) -> String {
 
 /// What reading a file found.
 enum Found {
-    /// `markdown`: shown formatted (a Markdown file, an office document's text).
-    Text { text: String, truncated: bool, markdown: bool },
+    /// `form`: shown rendered (Markdown, a web page, SVG, an office
+    /// document's text).
+    Text { text: String, truncated: bool, form: Option<Form> },
     /// Its previewer shows it.
     Native,
     /// An archive's entries.
@@ -297,9 +419,9 @@ fn find(path: &Path, native: bool) -> Found {
     let ending = ending(path);
     let previewer = native && PreviewPane::has_handler(path);
     let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
-    let markdown = MARKDOWN.contains(&ending.as_str());
-    if as_text && let Some((text, truncated)) = read_text(path, if markdown { MAX_FORMATTED } else { MAX_TEXT }) {
-        return Found::Text { text, truncated, markdown };
+    let form = Form::of(path);
+    if as_text && let Some((text, truncated)) = read_text(path, if form.is_some() { MAX_FORMATTED } else { MAX_TEXT }) {
+        return Found::Text { text, truncated, form };
     }
     if previewer {
         return Found::Native;
@@ -308,7 +430,7 @@ fn find(path: &Path, native: bool) -> Found {
         && let Ok(document) = platzwart_archive::read_document(path, MAX_FORMATTED as usize)
         && !document.blocks.is_empty()
     {
-        return Found::Text { text: document_markdown(&document), truncated: document.truncated, markdown: true };
+        return Found::Text { text: document_markdown(&document), truncated: document.truncated, form: Some(Form::Document) };
     }
     if platzwart_archive::ExtractKind::of(path).is_some()
         && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES)
@@ -498,54 +620,105 @@ fn decode(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// An archive's entries: a line with what it holds, then path and size of
-/// each (folders muted).
-fn render_archive(contents: &Contents, scroll: &UniformListScrollHandle, theme: &gpui_kit::component::Theme) -> AnyElement {
-    let files = contents.entries.iter().filter(|e| !e.is_dir).count();
-    let bytes: u64 = contents.entries.iter().map(|e| e.size).sum();
+/// A row of the archive table: name, folder, type, size, is a folder.
+type ArchiveRow = (SharedString, SharedString, SharedString, SharedString, bool);
+
+/// Height of a row of the archive table at 100 % zoom.
+const ARCHIVE_ROW: f32 = 22.0;
+
+/// An archive's entries as a table – name (with its folder), type, size –
+/// sorted by a click on a column's head, with a scrollbar; above it a line
+/// with what it holds.
+fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut Context<PreviewPanel>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let entries = &archive.contents.entries;
+    let files = entries.iter().filter(|e| !e.is_dir).count();
+    let bytes: u64 = entries.iter().map(|e| e.size).sum();
     let summary = trn!(files, "{n} file, {size} unpacked", "{n} files, {size} unpacked", size = format::bytes(bytes));
-    let summary = if contents.truncated { format!("{summary} · {}", tr!("only the first {n} entries", n = format::count(MAX_ENTRIES as u64))) } else { summary };
-    let rows: Rc<Vec<(SharedString, String, bool)>> = Rc::new(
-        contents
-            .entries
+    let summary = if archive.contents.truncated {
+        format!("{summary} · {}", tr!("only the first {n} entries", n = format::count(MAX_ENTRIES as u64)))
+    } else {
+        summary
+    };
+    // Name, folder, type, size, is a folder – made once per frame for the rows shown.
+    let rows: Rc<Vec<ArchiveRow>> = Rc::new(
+        archive
+            .order
             .iter()
-            .map(|e| (SharedString::from(e.path.trim_end_matches('/').to_string()), if e.is_dir { String::new() } else { format::bytes(e.size) }, e.is_dir))
+            .map(|&ix| {
+                let e = &entries[ix];
+                let path = e.path.trim_end_matches('/');
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let kind = if e.is_dir { tr!("Folder").to_string() } else { kind_of(path).to_uppercase() };
+                let size = if e.is_dir { String::new() } else { format::bytes(e.size) };
+                (name.to_string().into(), folder.to_string().into(), kind.into(), size.into(), e.is_dir)
+            })
             .collect(),
     );
-    let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+    let (muted, fg, border, head_bg) = (theme.muted_foreground, theme.foreground, theme.border, theme.secondary);
+    let lines = crate::lines::enabled(cx);
+    let row_height = crate::zoom::scaled(ARCHIVE_ROW, cx);
+    let (kind_width, size_width) = (crate::zoom::scaled(72., cx), crate::zoom::scaled(84., cx));
+    let hover = theme.list_hover;
+    let head = |id: &'static str, label: &'static str, by: SortBy, cx: &mut Context<PreviewPanel>| {
+        let arrow = (archive.sort == by).then_some(if archive.descending { "▼" } else { "▲" });
+        h_flex()
+            .id(id)
+            .h_full()
+            .px_2()
+            .gap_1()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(label)
+            .children(arrow.map(|a| div().text_color(fg).child(a)))
+            .on_click(cx.listener(move |this, _, _, cx| this.sort_archive(by, cx)))
+    };
+    let header = h_flex()
+        .h(row_height)
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(muted)
+        .bg(head_bg)
+        .border_b_1()
+        .border_color(border)
+        .child(head("archive-head-name", tr!("Name"), SortBy::Path, cx).flex_1().min_w(px(0.)))
+        .child(head("archive-head-type", tr!("Type"), SortBy::Kind, cx).w(kind_width).flex_shrink_0())
+        .child(head("archive-head-size", tr!("Size"), SortBy::Size, cx).w(size_width).flex_shrink_0().justify_end());
     let count = rows.len();
+    let list = uniform_list("archive-entries", count, move |range: Range<usize>, _, _| {
+        range
+            .filter_map(|ix| rows.get(ix).cloned().map(|row| (ix, row)))
+            .map(|(ix, (name, folder, kind, size, is_dir))| {
+                h_flex()
+                    .id(("archive-row", ix))
+                    .debug_selector(move || format!("archive-row-{ix}"))
+                    .h(row_height)
+                    .text_xs()
+                    .when(lines, |this| this.border_b_1().border_color(border.opacity(0.5)))
+                    .when(!lines && ix % 2 == 1, |this| this.bg(head_bg.opacity(0.35)))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px_2()
+                            .gap_1p5()
+                            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).xsmall().text_color(muted))
+                            .child(div().flex_shrink_0().max_w(relative(0.7)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if is_dir { muted } else { fg }).child(name))
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(folder)),
+                    )
+                    .child(div().w(kind_width).flex_shrink_0().px_2().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(kind))
+                    .child(div().w(size_width).flex_shrink_0().px_2().text_right().text_color(muted).child(size))
+                    .into_any_element()
+            })
+            .collect()
+    })
+    .track_scroll(scroll)
+    .size_full();
     v_flex()
         .size_full()
         .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
-        .child(
-            uniform_list("archive-entries", count, move |range: Range<usize>, _, _| {
-                range
-                    .filter_map(|ix| rows.get(ix).cloned())
-                    .map(|(path, size, is_dir)| {
-                        h_flex()
-                            .px_2()
-                            .h(px(22.))
-                            .gap_2()
-                            .text_xs()
-                            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).xsmall().text_color(muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_color(if is_dir { muted } else { fg })
-                                    .child(path),
-                            )
-                            .child(div().flex_shrink_0().text_color(muted).child(size))
-                            .into_any_element()
-                    })
-                    .collect()
-            })
-            .track_scroll(scroll)
-            .flex_1(),
-        )
+        .child(header)
+        .child(div().id("archive-table").relative().flex_1().min_h_0().child(list).vertical_scrollbar(scroll))
         .into_any_element()
 }
 
@@ -578,12 +751,16 @@ impl Render for PreviewPanel {
                 .p_2()
                 .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
-            Content::Text { text, language, truncated, formatted, editor, view } => {
-                let shown: AnyElement = if *formatted == Some(true) {
+            Content::Text { text, language, truncated, formatted, form, editor, view } => {
+                let shown: AnyElement = if *formatted == Some(true) && *form == Some(Form::Svg) {
+                    let path = self.shown.clone().unwrap_or_default();
+                    div().flex_1().min_h_0().p_2().child(img(path).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+                } else if *formatted == Some(true) {
+                    let html = *form == Some(Form::Html);
                     let view = view
                         .get_or_insert_with(|| {
                             let text = text.clone();
-                            cx.new(|cx| TextViewState::markdown(&text, cx))
+                            cx.new(|cx| if html { TextViewState::html(&text, cx) } else { TextViewState::markdown(&text, cx) })
                         })
                         .clone();
                     let folder = self.shown.as_deref().and_then(Path::parent).map(Path::to_path_buf);
@@ -601,7 +778,8 @@ impl Render for PreviewPanel {
                         )
                         .into_any_element()
                 } else {
-                    let markdown = formatted.is_some();
+                    // Prose wraps and needs no line numbers; code the other way.
+                    let markdown = matches!(form, Some(Form::Markdown | Form::Document));
                     let editor = editor
                         .get_or_insert_with(|| {
                             let (text, language) = (text.clone(), language.clone());
@@ -616,31 +794,48 @@ impl Render for PreviewPanel {
                         .clone();
                     Editor::new(&editor).readonly(true).bordered(false).flex_1().min_h_0().into_any_element()
                 };
+                let switch = form.filter(|f| f.has_source()).map(|_| {
+                    let rendered = *formatted == Some(true);
+                    h_flex()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .gap_0p5()
+                        .justify_end()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            Button::new("preview-rendered")
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(IconName::Eye))
+                                .label(tr!("Rendered"))
+                                .selected(rendered)
+                                .on_click(cx.listener(|this, _, _, cx| this.set_source(false, cx))),
+                        )
+                        .child(
+                            Button::new("preview-source")
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(IconName::Code))
+                                .label(tr!("Source"))
+                                .selected(!rendered)
+                                .on_click(cx.listener(|this, _, _, cx| this.set_source(true, cx))),
+                        )
+                });
                 v_flex()
                     .size_full()
+                    .children(switch)
                     .child(shown)
-                    .when(*truncated || formatted.is_some(), |this| {
+                    .when(*truncated, |this| {
+                        let limit = if formatted.is_some() { MAX_FORMATTED } else { MAX_TEXT };
                         this.child(
-                            h_flex()
+                            div()
                                 .px_2()
                                 .py_1()
-                                .gap_2()
                                 .text_xs()
                                 .text_color(muted)
-                                .when(*truncated, |this| {
-                                    let limit = if formatted.is_some() { MAX_FORMATTED } else { MAX_TEXT };
-                                    this.child(tr!("Only the first {size} are shown.", size = format::bytes(limit)))
-                                })
-                                .child(div().flex_1())
-                                .when_some(*formatted, |this, formatted| {
-                                    this.child(
-                                        Button::new("preview-markdown")
-                                            .xsmall()
-                                            .ghost()
-                                            .label(if formatted { tr!("Show source") } else { tr!("Show formatted") })
-                                            .on_click(cx.listener(|this, _, _, cx| this.toggle_markdown(cx))),
-                                    )
-                                }),
+                                .child(tr!("Only the first {size} are shown.", size = format::bytes(limit))),
                         )
                     })
                     .into_any_element()
@@ -656,7 +851,7 @@ impl Render for PreviewPanel {
                     .child(canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .into_any_element()
             }
-            Content::Archive(contents) => render_archive(contents, &self.archive_scroll, &theme),
+            Content::Archive(archive) => render_archive(archive, &self.archive_scroll, cx),
             Content::Other(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let open = path.clone();
@@ -685,7 +880,7 @@ impl Render for PreviewPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Found, PreviewPanel, SETTLE, decode, document_markdown, find, language_of, percent_decoded};
+    use super::{Content, Form, Found, PreviewPanel, SETTLE, SortBy, decode, document_markdown, find, language_of, percent_decoded};
     use gpui_kit::{AppContext as _, TestAppContext};
     use platzwart_archive::{Block, Document};
     use std::path::Path;
@@ -759,11 +954,17 @@ mod tests {
         platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
         let docx = dir.join("Bericht.docx");
         std::fs::rename(&zip, &docx).unwrap();
-        assert!(matches!(find(&docx, false), Found::Text { text, markdown: true, truncated: false } if text == "Hallo Welt\n"));
+        assert!(matches!(find(&docx, false), Found::Text { text, form: Some(Form::Document), truncated: false } if text == "Hallo Welt\n"));
 
         let readme = dir.join("README.md");
         std::fs::write(&readme, "# Titel\n").unwrap();
-        assert!(matches!(find(&readme, false), Found::Text { markdown: true, .. }));
+        assert!(matches!(find(&readme, false), Found::Text { form: Some(Form::Markdown), .. }));
+        // Web pages and drawings are the app's to render, previewer or not.
+        let (page, drawing) = (dir.join("seite.html"), dir.join("bild.svg"));
+        std::fs::write(&page, "<h1>Titel</h1><p>Text</p>").unwrap();
+        std::fs::write(&drawing, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        assert!(matches!(find(&page, true), Found::Text { form: Some(Form::Html), .. }));
+        assert!(matches!(find(&drawing, true), Found::Text { form: Some(Form::Svg), .. }));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -810,7 +1011,7 @@ mod tests {
     }
 
     /// Markdown comes formatted; switched to its source, the next Markdown
-    /// file comes as source too.
+    /// file comes as source too – a web page still rendered.
     #[gpui_kit::test]
     fn markdown_formatted_or_source(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("platzwart-preview-md-{}", std::process::id()));
@@ -831,13 +1032,22 @@ mod tests {
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
         assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(true));
-        panel.update(cx, |p, cx| p.toggle_markdown(cx));
+        panel.update(cx, |p, cx| p.set_source(true, cx));
         assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
 
         panel.update(cx, |p, cx| p.show(Some(second.clone()), false, cx));
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
         assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
+
+        let page = dir.join("c.html");
+        std::fs::write(&page, "<p>C</p>").unwrap();
+        panel.update(cx, |p, cx| p.show(Some(page.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert!(matches!(&p.content, Content::Text { formatted: Some(true), form: Some(Form::Html), language, .. } if language.as_ref() == "html"));
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -859,13 +1069,40 @@ mod tests {
         assert_eq!(area.size.height, gpui_kit::px(600.));
     }
 
-    /// An archive shows what it holds.
-    #[test]
-    fn archives_list_their_entries() {
+    /// A web page is drawn rendered – no previewer, no "Loading" – and,
+    /// switched, as its source (in a window that is never shown).
+    #[gpui_kit::test]
+    fn web_pages_rendered_and_as_source(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("seite.html");
+        std::fs::write(&page, "<html><body><h1>Titel</h1><p>Ein <b>Absatz</b>.</p><table><tr><td>A</td><td>B</td></tr></table><img src=\"bild.png\"></body></html>").unwrap();
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        panel.update(cx, |p, cx| p.show(Some(page.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            let what = match &p.content { Content::Text { formatted, form, view, .. } => format!("text {formatted:?} {form:?} view={}", view.is_some()), Content::Loading => "loading".into(), Content::Native(_) => "native".into(), _ => "other".into() };
+            assert!(matches!(&p.content, Content::Text { formatted: Some(true), form: Some(Form::Html), view: Some(_), .. }), "rendered: {what}");
+        });
+        panel.update(cx, |p, cx| p.set_source(true, cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert!(matches!(&p.content, Content::Text { formatted: Some(false), editor: Some(_), .. }), "source drawn");
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An archive shows what it holds, as a table: sorted by name, a click
+    /// on a column's head sorts by it, another the other way.
+    #[gpui_kit::test]
+    fn archives_list_their_entries(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("platzwart-preview-zip-{}", std::process::id()));
         let source = dir.join("inhalt");
         std::fs::create_dir_all(&source).unwrap();
         std::fs::write(source.join("liesmich.txt"), "Hallo").unwrap();
+        std::fs::write(source.join("gross.bin"), vec![7u8; 4000]).unwrap();
         let zip = dir.join("paket.zip");
         let spec = platzwart_archive::ArchiveSpec {
             output: zip.clone(),
@@ -879,6 +1116,26 @@ mod tests {
             Found::Archive(contents) => assert!(contents.entries.iter().any(|e| e.path == "inhalt/liesmich.txt" && e.size == 5)),
             _ => panic!("not listed"),
         }
+
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        panel.update(cx, |p, cx| p.show(Some(zip.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        let names = |p: &PreviewPanel| match &p.content {
+            Content::Archive(archive) => archive.order.iter().map(|&ix| archive.contents.entries[ix].path.clone()).collect::<Vec<_>>(),
+            _ => panic!("not an archive"),
+        };
+        let first = panel.read_with(cx, |p, _| names(p));
+        assert!(first.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "{first:?}");
+        panel.update(cx, |p, cx| p.sort_archive(SortBy::Size, cx));
+        panel.update(cx, |p, cx| p.sort_archive(SortBy::Size, cx));
+        let by_size = panel.read_with(cx, |p, _| names(p));
+        assert_eq!(by_size[0], "inhalt/gross.bin", "largest first");
+        // Drawn: the head and the rows.
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("archive-row-0").is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

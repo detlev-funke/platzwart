@@ -111,7 +111,6 @@
   "Largest files – click to go there": "Grootste bestanden – klik om erheen te gaan",
   "All {n} files as a table": "Alle {n} bestanden als tabel",
   "All {n} files as a table|one": "{n} bestand als tabel",
-  "Loading preview…": "Voorbeeld laden…",
   "Very many entries – statistics truncated.": "Zeer veel items – statistiek ingekort.",
   "{what} in {place}": "{what} in {place}",
   "Files without an extension": "Bestanden zonder extensie",
@@ -142,8 +141,6 @@
   "Preview": "Voorbeeld",
   "Select a file to see it here.": "Kies een bestand om het hier te zien.",
   "The selected file: text and code, images, documents": "Het geselecteerde bestand: tekst en code, afbeeldingen, documenten",
-  "Show source": "Bron tonen",
-  "Show formatted": "Opgemaakt tonen",
   "Slide {number}": "Dia {number}",
   "A console in the folder shown – choose the shell:": "Een console in de getoonde map – kies de shell:",
   "A shell in the folder shown: PowerShell, Command Prompt and more": "Een shell in de getoonde map: PowerShell, Opdrachtprompt en meer",
@@ -240,5 +237,7 @@
   "{n} files sent to {device} ({size})|one": "{n} bestand verstuurd naar {device} ({size})",
   "“{device}” wants to send {n} files ({size}):": "‘{device}’ wil {n} bestanden versturen ({size}):",
   "“{device}” wants to send {n} files ({size}):|one": "‘{device}’ wil {n} bestand versturen ({size}):",
-  "New host …": "Nieuwe host instellen …"
+  "New host …": "Nieuwe host instellen …",
+  "Rendered": "Weergave",
+  "Source": "Bron"
 }

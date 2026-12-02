@@ -119,7 +119,6 @@
   "All {n} files as a table|one": "{n} plik jako tabela",
   "All {n} files as a table|few": "Wszystkie {n} pliki jako tabela",
   "All {n} files as a table|many": "Wszystkie {n} plików jako tabela",
-  "Loading preview…": "Wczytywanie podglądu…",
   "Very many entries – statistics truncated.": "Bardzo dużo wpisów – statystyki skrócone.",
   "{what} in {place}": "{what} w {place}",
   "Files without an extension": "Pliki bez rozszerzenia",
@@ -152,8 +151,6 @@
   "Preview": "Podgląd",
   "Select a file to see it here.": "Wybierz plik, aby go tu zobaczyć.",
   "The selected file: text and code, images, documents": "Wybrany plik: tekst i kod, obrazy, dokumenty",
-  "Show source": "Pokaż źródło",
-  "Show formatted": "Pokaż sformatowane",
   "Slide {number}": "Slajd {number}",
   "A console in the folder shown – choose the shell:": "Konsola w pokazanym folderze – wybierz powłokę:",
   "A shell in the folder shown: PowerShell, Command Prompt and more": "Powłoka w pokazanym folderze: PowerShell, Wiersz polecenia i inne",
@@ -264,5 +261,7 @@
   "{n} files sent to {device} ({size})|many": "Wysłano {n} plików do {device} ({size})",
   "“{device}” wants to send {n} files ({size}):|few": "„{device}” chce wysłać {n} pliki ({size}):",
   "“{device}” wants to send {n} files ({size}):|many": "„{device}” chce wysłać {n} plików ({size}):",
-  "New host …": "Skonfiguruj nowy host …"
+  "New host …": "Skonfiguruj nowy host …",
+  "Rendered": "Widok",
+  "Source": "Źródło"
 }

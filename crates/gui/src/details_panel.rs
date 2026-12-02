@@ -1,10 +1,8 @@
 //! "Details": what is selected (or, with nothing selected, the folder shown):
 //! counts, total size, newest and oldest change, the split by file type and
-//! the largest files. A single file gets a preview — the image, or the start
-//! of a text file.
+//! the largest files. Previews are the "Preview" panel's.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::tooltip::Tooltip;
@@ -33,7 +31,6 @@ const MAX_VISITED: usize = 3_000_000;
 const RECOUNT_EVERY: Duration = Duration::from_secs(1);
 const TYPE_ROWS: usize = 8;
 const LARGEST: usize = 6;
-const PREVIEW_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
 struct Stats {
@@ -48,13 +45,6 @@ struct Stats {
     truncated: bool,
 }
 
-enum Preview {
-    None,
-    Loading,
-    Image(PathBuf),
-    Text(String),
-}
-
 pub struct DetailsPanel {
     tree: Option<SharedTree>,
     icons: Option<SharedIcons>,
@@ -65,8 +55,6 @@ pub struct DetailsPanel {
     stats: Stats,
     key: Option<(Vec<NodeId>, NodeId, u64)>,
     counted_at: Option<Instant>,
-    preview: Preview,
-    _preview_task: Option<Task<()>>,
 }
 
 impl DetailsPanel {
@@ -80,8 +68,6 @@ impl DetailsPanel {
             stats: Stats::default(),
             key: None,
             counted_at: None,
-            preview: Preview::None,
-            _preview_task: None,
         }
     }
 
@@ -108,39 +94,9 @@ impl DetailsPanel {
         self.stats = count(&tree.borrow(), if nodes.is_empty() { std::slice::from_ref(&folder) } else { &nodes });
         self.counted_at = Some(Instant::now());
         self.key = Some((nodes.clone(), folder, version));
-        if !same_subject {
-            self.load_preview(&tree.borrow(), &nodes, cx);
-        }
         self.nodes = nodes;
         self.folder = folder;
         cx.notify();
-    }
-
-    fn load_preview(&mut self, tree: &FsTree, nodes: &[NodeId], cx: &mut Context<Self>) {
-        self._preview_task = None;
-        self.preview = Preview::None;
-        let [node] = nodes else { return };
-        if tree.node(*node).kind != NodeKind::File {
-            return;
-        }
-        let path = tree.path(*node);
-        match model::extension(tree.name(*node)).as_deref() {
-            Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff") => {
-                self.preview = Preview::Image(path);
-            }
-            _ => {
-                self.preview = Preview::Loading;
-                let read = cx.background_executor().spawn(async move { read_text_start(&path) });
-                self._preview_task = Some(cx.spawn(async move |this, cx| {
-                    let text = read.await;
-                    this.update(cx, |this, cx| {
-                        this.preview = text.map_or(Preview::None, Preview::Text);
-                        cx.notify();
-                    })
-                    .ok();
-                }));
-            }
-        }
     }
 
     /// What the statistics are about: the selection, or the folder.
@@ -310,39 +266,10 @@ impl DetailsPanel {
                 )
         });
 
-        let preview = match &self.preview {
-            Preview::None => None,
-            Preview::Loading => Some(div().text_xs().text_color(muted).child(tr!("Loading preview…")).into_any_element()),
-            Preview::Image(path) => Some(
-                div()
-                    .w_full()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .p_1()
-                    .child(img(path.clone()).w_full().max_h(px(360.)).object_fit(ObjectFit::Contain))
-                    .into_any_element(),
-            ),
-            Preview::Text(text) => Some(
-                div()
-                    .w_full()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    .p_2()
-                    .text_xs()
-                    .font_family(if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" })
-                    .child(text.clone())
-                    .into_any_element(),
-            ),
-        };
-
         v_flex()
             .gap_4()
             .p_3()
             .child(heading)
-            .children(preview)
             .child(facts)
             .children(types)
             .children(largest)
@@ -431,20 +358,6 @@ fn files_below(tree: &FsTree, roots: &[NodeId], keep: impl Fn(&str) -> bool) -> 
         }
     }
     files
-}
-
-/// The start of a text file, or `None` for binary files.
-fn read_text_start(path: &std::path::Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut buf = vec![0u8; PREVIEW_BYTES];
-    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
-    buf.truncate(n);
-    if buf.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let lines: Vec<&str> = text.lines().take(60).collect();
-    Some(lines.join("\n"))
 }
 
 impl Focusable for DetailsPanel {

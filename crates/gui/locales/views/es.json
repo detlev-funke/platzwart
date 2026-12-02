@@ -111,7 +111,6 @@
   "Largest files – click to go there": "Archivos más grandes – haga clic para ir allí",
   "All {n} files as a table": "Los {n} archivos como tabla",
   "All {n} files as a table|one": "{n} archivo como tabla",
-  "Loading preview…": "Cargando vista previa…",
   "Very many entries – statistics truncated.": "Demasiadas entradas – estadísticas truncadas.",
   "{what} in {place}": "{what} en {place}",
   "Files without an extension": "Archivos sin extensión",
@@ -142,8 +141,6 @@
   "Preview": "Vista previa",
   "Select a file to see it here.": "Elige un archivo para verlo aquí.",
   "The selected file: text and code, images, documents": "El archivo seleccionado: texto y código, imágenes, documentos",
-  "Show source": "Mostrar código fuente",
-  "Show formatted": "Mostrar con formato",
   "Slide {number}": "Diapositiva {number}",
   "A console in the folder shown – choose the shell:": "Una consola en la carpeta mostrada – elige el shell:",
   "A shell in the folder shown: PowerShell, Command Prompt and more": "Un shell en la carpeta mostrada: PowerShell, Símbolo del sistema y más",
@@ -240,5 +237,7 @@
   "{n} files sent to {device} ({size})|one": "{n} archivo enviado a {device} ({size})",
   "“{device}” wants to send {n} files ({size}):": "«{device}» quiere enviar {n} archivos ({size}):",
   "“{device}” wants to send {n} files ({size}):|one": "«{device}» quiere enviar {n} archivo ({size}):",
-  "New host …": "Configurar un host nuevo …"
+  "New host …": "Configurar un host nuevo …",
+  "Rendered": "Vista",
+  "Source": "Código fuente"
 }
