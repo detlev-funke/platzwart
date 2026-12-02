@@ -2463,6 +2463,21 @@ impl Platzwart {
                 }
             });
 
+        // The rename panel: open with the selection, or close it.
+        let rename_open = self.dock.read(cx).panel(PanelId::from(self.rename.entity_id())).is_some();
+        let rename_many = Button::new("rename-many")
+            .ghost()
+            .icon(Icon::new(IconName::ReplaceAll))
+            .label(tr!("Rename many"))
+            .selected(rename_open)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if rename_open {
+                    this.close_rename_panel(window, cx);
+                } else {
+                    let selection = this.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+                    this.open_rename_panel(&selection, window, cx);
+                }
+            }));
         // Views next to "Details", with short names.
         let treemap_open = self.panel_open(PanelKind::Treemap, cx);
         let treemap = Button::new("treemap")
@@ -2512,6 +2527,7 @@ impl Platzwart {
             .child(more)
             .child(div().flex_1())
             .child(flat)
+            .child(rename_many)
             .child(groups)
             .child(treemap)
             .child(details)

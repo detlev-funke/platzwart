@@ -52,6 +52,7 @@ gpui_kit::assets::icon_assets!(
         Plus,
         RefreshCw,
         Regex,
+        ReplaceAll,
         Scissors,
         Search,
         Settings,
