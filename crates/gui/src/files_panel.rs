@@ -1028,7 +1028,7 @@ mod tests {
 
         // Pinned, the tab keeps the plain folder name: the pin button tells it.
         let name = |cx: &mut gpui_kit::VisualTestContext| {
-            panel.read_with(cx, |p, cx| gpui_kit::component::dock::Panel::tab_name(p, cx))
+            panel.read_with(cx, gpui_kit::component::dock::Panel::tab_name)
         };
         let before = name(cx);
         panel.update(cx, |p, _| p.pinned = true);
