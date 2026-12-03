@@ -46,6 +46,7 @@ mod shell;
 mod tiles;
 mod trash_dialog;
 mod treemap_view;
+mod version;
 mod visits;
 
 use gpui_kit::*;

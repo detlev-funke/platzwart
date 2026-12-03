@@ -2931,7 +2931,19 @@ impl Platzwart {
                                 cx.notify();
                             }))),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line)),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line))
+                    // Which Platzwart this is (CHANGELOG.md tells what it brought).
+                    .child(
+                        div()
+                            .id("settings-version")
+                            .mt_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Platzwart {}", crate::version::VERSION)),
+                    ),
             )
             .with_priority(1)
         });

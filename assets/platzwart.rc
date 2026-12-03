@@ -1,2 +1,35 @@
-// Windows resources for platzwart.exe. gpui loads icon ID 1 as the window icon.
-1 ICON "platzwart.ico"
+// Windows resources for platzwart.exe – a template: crates/gui/build.rs fills
+// in the icon's path and the version (Cargo's, from the workspace's
+// Cargo.toml) and compiles the result.
+//
+// gpui loads icon ID 1 as the window icon.
+1 ICON "@ICON@"
+
+// What Explorer shows under Properties → Details, and Task Manager as the
+// program's name.
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@
+PRODUCTVERSION @VERSION_COMMAS@
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Platzwart"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "platzwart"
+            VALUE "OriginalFilename", "platzwart.exe"
+            VALUE "ProductName", "Platzwart"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
