@@ -7,7 +7,8 @@
 //! Marking text with the mouse (double click: a word, triple: lines);
 //! Ctrl+C copies a marking (else it interrupts), Ctrl+V pastes, a right
 //! click copies a marking or pastes, like the Windows console. The wheel
-//! and Shift+PgUp/PgDn scroll back.
+//! and Shift+PgUp/PgDn scroll back. Tab and Shift+Tab go to the shell
+//! (completion), not to the next control.
 
 use std::borrow::Cow;
 use std::cell::Cell as StdCell;
@@ -271,11 +272,34 @@ pub struct ConsolePanel {
     /// Scrolling by less than a line adds up.
     scrolled: f32,
     message: Option<String>,
+    /// Tab and Shift+Tab (`true`) as they reached the console.
+    #[cfg(test)]
+    tabs: Vec<bool>,
+}
+
+actions!(console, [SendTab, SendBackTab]);
+
+/// Tab and Shift+Tab go to the shell (completion), not to the next
+/// control: bound in the console, they come before the window's own.
+fn bind_tab(cx: &mut App) {
+    struct Bound;
+    impl Global for Bound {}
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    cx.bind_keys([
+        KeyBinding::new("tab", SendTab, Some("Console")),
+        KeyBinding::new("shift-tab", SendBackTab, Some("Console")),
+    ]);
 }
 
 impl ConsolePanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        bind_tab(cx);
         Self {
+            #[cfg(test)]
+            tabs: Vec::new(),
             focus: cx.focus_handle(),
             sessions: Vec::new(),
             active: 0,
@@ -437,6 +461,13 @@ impl ConsolePanel {
             cx.notify();
             return;
         }
+        self.type_key(k, cx);
+        let _ = window;
+    }
+
+    /// The key to the shell of the tab shown, as a terminal sends it.
+    fn type_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.get(self.active) else { return };
         let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = key_bytes(k, app_cursor) {
             {
@@ -447,7 +478,19 @@ impl ConsolePanel {
             session.write(bytes);
             cx.notify();
         }
-        let _ = window;
+    }
+
+    /// [Tab] (Shift: `back`) to the shell – with none started yet, the
+    /// window's own: to the next control.
+    fn send_tab(&mut self, back: bool, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.tabs.push(back);
+        if self.sessions.is_empty() {
+            cx.propagate();
+            return;
+        }
+        let modifiers = Modifiers { shift: back, ..Modifiers::default() };
+        self.type_key(&Keystroke { modifiers, key: "tab".into(), key_char: None }, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -765,6 +808,8 @@ impl Render for ConsolePanel {
             .track_focus(&self.focus)
             .size_full()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+            .on_action(cx.listener(|this, _: &SendTab, _, cx| this.send_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &SendBackTab, _, cx| this.send_tab(true, cx)))
             .when(!self.sessions.is_empty(), |this| this.child(self.render_tabs(cx)))
             .children(message.map(|text| div().px_2().py_1().text_xs().text_color(theme.danger).child(text)))
             .child(body)
@@ -1061,6 +1106,29 @@ mod tests {
 
     fn keys(text: &'static str, app_cursor: bool) -> Option<Vec<u8>> {
         key_bytes(&Keystroke::parse(text).unwrap(), app_cursor)
+    }
+
+    /// [Tab] and Shift+[Tab] in the console come to it (for the shell),
+    /// not to the window, which would go to the next control (drawn in a
+    /// window never shown, without a shell).
+    #[gpui_kit::test]
+    fn tab_reaches_the_console(cx: &mut gpui_kit::TestAppContext) {
+        use super::ConsolePanel;
+        use gpui_kit::{AppContext as _, Focusable as _, VisualTestContext};
+        cx.update(gpui_kit::init);
+        let console = cx.new(ConsolePanel::new);
+        let window = cx.add_window({
+            let console = console.clone();
+            move |window, cx| gpui_kit::base::Root::new(console, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let focus = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focus(&console.read(cx).focus_handle(cx), cx));
+        focus(cx);
+        cx.simulate_keystrokes("tab");
+        focus(cx);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(console.read_with(cx, |c, _| c.tabs.clone()), [false, true]);
     }
 
     #[test]
