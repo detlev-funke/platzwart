@@ -33,7 +33,8 @@ impl Default for Layout {
 impl Layout {
     /// The saved layout, or `None` the first time.
     pub fn load() -> Option<Self> {
-        let text = std::fs::read_to_string(file()?).ok()?;
+        // Tests start with the default layout.
+        let text = std::fs::read_to_string(file().filter(|_| !cfg!(test))?).ok()?;
         Some(Self::parse(&text))
     }
 

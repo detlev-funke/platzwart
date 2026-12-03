@@ -116,5 +116,7 @@
   "Office lock files": "File di blocco di Office",
   "Often left out": "Spesso esclusi",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Mentre scrivi, un elenco sotto il campo suggerisce gruppi ed estensioni, ciascuno con il suo contenuto; ↓ in un campo vuoto li mostra tutti.",
-  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un gruppo personale riunisce chip sotto un nome; il suo codice è il nome senza spazi («Mio C++» è @MioC++). Crealo qui, oppure attiva dei chip nel campo di ricerca e scegli «Salva come gruppo …» dietro il pulsante informazioni. Per usarlo, digita il suo codice nel campo di ricerca o nelle esclusioni."
+  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un gruppo personale riunisce chip sotto un nome; il suo codice è il nome senza spazi («Mio C++» è @MioC++). Crealo qui, oppure attiva dei chip nel campo di ricerca e scegli «Salva come gruppo …» dietro il pulsante informazioni. Per usarlo, digita il suo codice nel campo di ricerca o nelle esclusioni.",
+  "Search and filters off – Esc turns them on again": "Ricerca e filtri disattivati – Esc li riattiva",
+  "Search and filters on again": "Ricerca e filtri di nuovo attivi"
 }

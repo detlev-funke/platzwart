@@ -110,7 +110,8 @@ impl Saved {
     /// file format, not UI texts.
     fn load() -> Self {
         let mut saved = Self::default();
-        let Some(text) = Self::file().and_then(|f| std::fs::read_to_string(f).ok()) else { return saved };
+        // Tests start without the user's exclusions.
+        let Some(text) = Self::file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok()) else { return saved };
         for line in text.lines() {
             let mut parts = line.splitn(3, '\t');
             let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else { continue };

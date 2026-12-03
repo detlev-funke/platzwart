@@ -116,5 +116,7 @@
   "Office lock files": "Office-vergrendelbestanden",
   "Often left out": "Vaak uitgesloten",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Tijdens het typen stelt een lijst onder het veld groepen en extensies voor, elk met wat erin zit; ↓ in een leeg veld toont ze allemaal.",
-  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Een eigen groep bundelt chips onder één naam; de code is de naam zonder spaties (‘Mijn C++’ is @MijnC++). Maak hem hier aan, of zet chips aan in het zoekveld en kies ‘Opslaan als groep …’ achter de infoknop daar. Om hem te gebruiken typ je de code in het zoekveld of bij de uitsluitingen."
+  "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Een eigen groep bundelt chips onder één naam; de code is de naam zonder spaties (‘Mijn C++’ is @MijnC++). Maak hem hier aan, of zet chips aan in het zoekveld en kies ‘Opslaan als groep …’ achter de infoknop daar. Om hem te gebruiken typ je de code in het zoekveld of bij de uitsluitingen.",
+  "Search and filters off – Esc turns them on again": "Zoeken en filters uit – Esc zet ze weer aan",
+  "Search and filters on again": "Zoeken en filters weer aan"
 }

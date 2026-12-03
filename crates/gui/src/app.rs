@@ -155,6 +155,20 @@ struct Arriving {
     scope: Option<Option<PathBuf>>,
 }
 
+/// What [Esc] put aside: the search and the filters (see
+/// `Platzwart::toggle_filters`).
+struct Parked {
+    line: String,
+    terms: Vec<(String, bool)>,
+    typed: String,
+    chips: Vec<Chip>,
+    exclusions_on: bool,
+    /// The search ran in this folder.
+    scope: Option<NodeId>,
+    /// A list from the details panel: where, its files and what it is.
+    details: Option<(NodeId, Vec<NodeId>, String)>,
+}
+
 /// One "Files" panel and its table.
 struct FileView {
     panel: Entity<FilesPanel>,
@@ -199,6 +213,8 @@ pub struct Platzwart {
     start_path: Option<PathBuf>,
     /// Handed over by the Platzwart that started this one, still to come.
     arriving: Option<Arriving>,
+    /// The search and the filters [Esc] put aside, for [Esc] again.
+    parked: Option<Parked>,
     /// The remote host panels open.
     remote_panels: Vec<Entity<RemotePanel>>,
     /// LocalSend (started on request).
@@ -571,6 +587,7 @@ impl Platzwart {
             pending_select: None,
             start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
             arriving: None,
+            parked: None,
             remote_panels: Vec::new(),
             nearby,
             access_asked: std::collections::HashSet::new(),
@@ -595,7 +612,10 @@ impl Platzwart {
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
-        app.start_scan(window, cx);
+        // Tests give a tree of their own (see `use_tree`).
+        if !cfg!(test) {
+            app.start_scan(window, cx);
+        }
         app.new_view(window, cx);
         app.restore_layout(window, cx);
         window.focus(&app.folders.focus_handle(cx), cx);
@@ -790,6 +810,12 @@ impl Platzwart {
         let (roots, excluded) = browse::scan_roots();
         self.scanned_drives = roots.len();
         let (tree, scanner) = scan::start(roots, excluded);
+        self.main_scan = Some(scanner);
+        self.use_tree(tree, window, cx);
+    }
+
+    /// A new tree for all views (the scan of all drives fills it).
+    fn use_tree(&mut self, tree: FsTree, window: &mut Window, cx: &mut Context<Self>) {
         let tree: SharedTree = Rc::new(std::cell::RefCell::new(tree));
         // A new tree: what was left out one by one (by the old one's nodes) is found anew.
         let by_name = self.exclusions.as_deref().map(|e| Exclusions { nodes: Default::default(), ..e.clone() });
@@ -797,7 +823,6 @@ impl Platzwart {
         // Lists edited elsewhere meanwhile are read again.
         crate::marks::forget();
 
-        self.main_scan = Some(scanner);
         self.rescans.clear();
         self.scan_time = None;
         self.scan_cancelled = false;
@@ -805,6 +830,11 @@ impl Platzwart {
         self.message = None;
         self.last_version = 0;
         self.tree = Some(tree.clone());
+        // What Esc put aside keeps its words, not the old tree's folders.
+        if let Some(parked) = &mut self.parked {
+            parked.scope = None;
+            parked.details = None;
+        }
         self.current = 0;
 
         self.folders.update(cx, |f, cx| f.set_tree(tree.clone(), cx));
@@ -2401,6 +2431,73 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// Whether a search, a chip, a list from the details panel or the
+    /// exclusions restrict what is shown.
+    fn filters_on(&self, cx: &App) -> bool {
+        let typed = if self.search_expanded {
+            let (terms, typed) = self.search_terms.read(cx).state(cx);
+            !terms.is_empty() || !typed.is_empty()
+        } else {
+            !self.search_line.read(cx).value().is_empty()
+        };
+        typed || !self.search_chips.is_empty() || self.search.is_some() || self.exclusion_editor.read(cx).is_active()
+    }
+
+    /// [Esc]: the search and all filters off, put aside; [Esc] again (with
+    /// none set meanwhile) brings them back, the search where it was.
+    fn toggle_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filters_on(cx) {
+            let (terms, typed) = self.search_terms.read(cx).state(cx);
+            let search = self.search.as_ref();
+            self.parked = Some(Parked {
+                line: self.search_line.read(cx).value().to_string(),
+                terms,
+                typed,
+                chips: std::mem::take(&mut self.search_chips),
+                exclusions_on: self.exclusion_editor.read(cx).is_active(),
+                scope: search.filter(|s| !s.from_details).map(|s| s.scope),
+                details: search.filter(|s| s.from_details).map(|s| (s.scope, s.hits.clone(), s.summary.clone())),
+            });
+            self.search_line.update(cx, |input, cx| input.set_value("", window, cx));
+            self.search_terms.update(cx, |terms, cx| terms.clear(window, cx));
+            // Off, but kept as they are.
+            self.exclusion_editor.update(cx, |e, cx| e.restore_active(false, cx));
+            let (_, exclusions) = self.search_options(cx);
+            self.apply_exclusions(exclusions, cx);
+            self.clear_search(cx);
+            self.message = Some(tr!("Search and filters off – Esc turns them on again").into());
+        } else if let Some(parked) = self.parked.take() {
+            self.search_line.update(cx, |input, cx| input.set_value(parked.line, window, cx));
+            self.search_terms.update(cx, |terms, cx| terms.restore(parked.terms, &parked.typed, window, cx));
+            self.search_chips = parked.chips;
+            if parked.exclusions_on {
+                self.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
+            }
+            let tree_has = |node: NodeId| self.tree.as_ref().is_some_and(|t| !t.borrow().node(node).removed);
+            match parked.details.filter(|(scope, ..)| tree_has(*scope)) {
+                Some((scope, hits, summary)) => {
+                    self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true });
+                    if !self.flat {
+                        self.flat = true;
+                        self.flat_by_search = true;
+                    }
+                    let (_, exclusions) = self.search_options(cx);
+                    self.apply_exclusions(exclusions, cx);
+                    self.apply_search_filter(cx);
+                }
+                None => {
+                    if let Some(scope) = parked.scope.filter(|&s| tree_has(s)) {
+                        self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
+                    }
+                    // Also the exclusions alone (no search: none runs).
+                    self.run_search(cx);
+                }
+            }
+            self.message = Some(tr!("Search and filters on again").into());
+        }
+        cx.notify();
+    }
+
     fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_chips.clear();
         self.search_line.update(cx, |i, cx| i.set_value("", window, cx));
@@ -3215,6 +3312,7 @@ impl Platzwart {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             this.toggle_settings(window, cx);
+                            cx.stop_propagation();
                         }
                     }))
                     // A click anywhere else closes the card (but not a click on the
@@ -4326,6 +4424,16 @@ impl Render for Platzwart {
                     cx.stop_propagation();
                 }
             }))
+            // [Esc] no one else took (a name edited, full screen, a menu …):
+            // the search and filters off, and on again – not while renaming
+            // many, where Esc belongs to its fields.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let k = &event.keystroke;
+                if k.key == "escape" && !k.modifiers.modified() && !this.rename.focus_handle(cx).contains_focused(window, cx) {
+                    this.toggle_filters(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             // The back and forward buttons of the mouse.
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
@@ -4393,5 +4501,80 @@ mod tests {
         assert!(leaves(&tree, fotos, top), "the parent");
         assert!(leaves(&tree, fotos, tree.root()), "This PC");
         assert!(leaves(&tree, fotos, at("musik")), "a sibling");
+    }
+}
+
+#[cfg(test)]
+mod esc_tests {
+    use super::{Origin, Platzwart};
+    use crate::search_chips::{Chip, ChipKind};
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
+
+    /// [Esc] puts the search, its chips and the exclusions aside – the
+    /// list shows the folder again – and [Esc] again brings them back, the
+    /// search where it ran (the whole app in a window never shown, on a
+    /// folder of its own instead of the drives).
+    #[gpui_kit::test]
+    fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in ["fotos/strand.jpg", "fotos/notiz.txt", "musik/lied.mp3"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let fotos = tree.find_path(&root.join("fotos")).unwrap();
+        let strand = tree.find_path(&root.join("fotos/strand.jpg")).unwrap();
+        let mut app = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut platzwart = Platzwart::new(window, cx);
+                platzwart.use_tree(tree, window, cx);
+                platzwart
+            });
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("the app");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        // In "fotos": "strand", pictures only, the exclusions on.
+        app.update_in(cx, |app, window, cx| {
+            app.open_folder(fotos, Origin::Other, window, cx);
+            app.search_line.update(cx, |input, cx| input.set_value("strand", window, cx));
+            app.search_chips.push(Chip { kind: ChipKind::parse("*.jpg").expect("a chip"), on: true });
+            app.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
+            app.run_search(cx);
+            window.focus(&app.views[app.active].panel.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut VisualTestContext| {
+            app.read_with(cx, |app, cx| {
+                let search = app.search.as_ref().map(|s| (s.scope, s.hits.contains(&strand)));
+                let line = app.search_line.read(cx).value().to_string();
+                (search, line, app.search_chips.len(), app.exclusion_editor.read(cx).is_active(), app.flat)
+            })
+        };
+        assert_eq!(state(cx), (Some((fotos, true)), "strand".into(), 1, true, true), "searched, flat");
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (None, String::new(), 0, false, false), "all off");
+        assert!(app.read_with(cx, |app, _| app.message.is_some()), "told how they come back");
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (Some((fotos, true)), "strand".into(), 1, true, true), "all back");
+
+        // And off again, from the search field; with nothing on and
+        // nothing aside, Esc does nothing.
+        app.update_in(cx, |app, window, cx| window.focus(&app.search_line.focus_handle(cx), cx));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx).0, None);
+        app.update(cx, |app, _| app.parked = None);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (None, String::new(), 0, false, false));
     }
 }
