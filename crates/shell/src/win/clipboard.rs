@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -25,7 +26,7 @@ use windows_sys::Win32::System::Ole::{
 use windows_sys::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
 
 use super::path;
-use crate::ClipboardFiles;
+use crate::{ClipboardFiles, ClipboardFormat};
 
 const CF_HDROP_FORMAT: u32 = CF_HDROP as u32;
 
@@ -159,6 +160,108 @@ fn preferred_drop_effect_format() -> io::Result<u32> {
     }
 }
 
+pub(crate) fn clipboard_sequence() -> u32 {
+    // SAFETY: plain query without preconditions.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+pub(crate) fn clipboard_formats() -> io::Result<Vec<ClipboardFormat>> {
+    let clipboard = Clipboard::open()?;
+    let mut formats = Vec::new();
+    let mut format = 0;
+    loop {
+        // SAFETY: the clipboard is open on this thread (`clipboard`).
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            break;
+        }
+        let size = block(&clipboard, format).map(|(_, size)| size);
+        formats.push(ClipboardFormat { id: format, name: format_name(format), size });
+    }
+    Ok(formats)
+}
+
+pub(crate) fn clipboard_data(format: u32, limit: usize) -> io::Result<Vec<u8>> {
+    let clipboard = Clipboard::open()?;
+    let Some((handle, size)) = block(&clipboard, format) else {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "not a memory block on the clipboard"));
+    };
+    // SAFETY: `handle` is the clipboard's HGLOBAL block of `size` bytes,
+    // valid while the clipboard is open; GlobalLock returns null or a
+    // pointer to it.
+    unsafe {
+        let data = GlobalLock(handle);
+        if data.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), size.min(limit)).to_vec();
+        GlobalUnlock(handle);
+        Ok(bytes)
+    }
+}
+
+/// Formats handed over as GDI objects, not as memory blocks.
+fn is_gdi_object(format: u32) -> bool {
+    matches!(format, 2 | 9 | 14 | 0x80 | 0x82 | 0x8E)
+}
+
+/// The memory block of `format` and its size; `None` for GDI objects and
+/// formats that are not there.
+fn block(_open: &Clipboard, format: u32) -> Option<(HGLOBAL, usize)> {
+    if is_gdi_object(format) {
+        return None;
+    }
+    // SAFETY: the clipboard is open (`_open`); the handle belongs to the
+    // clipboard and stays valid while it is open.
+    let handle = unsafe { GetClipboardData(format) };
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: not a GDI format, so an HGLOBAL block.
+    Some((handle, unsafe { GlobalSize(handle) }))
+}
+
+/// The name of a clipboard format: Windows' for the predefined ones, else
+/// the one it was registered with.
+pub(crate) fn format_name(format: u32) -> String {
+    let predefined = match format {
+        1 => "CF_TEXT",
+        2 => "CF_BITMAP",
+        3 => "CF_METAFILEPICT",
+        4 => "CF_SYLK",
+        5 => "CF_DIF",
+        6 => "CF_TIFF",
+        7 => "CF_OEMTEXT",
+        8 => "CF_DIB",
+        9 => "CF_PALETTE",
+        10 => "CF_PENDATA",
+        11 => "CF_RIFF",
+        12 => "CF_WAVE",
+        13 => "CF_UNICODETEXT",
+        14 => "CF_ENHMETAFILE",
+        15 => "CF_HDROP",
+        16 => "CF_LOCALE",
+        17 => "CF_DIBV5",
+        0x80 => "CF_OWNERDISPLAY",
+        0x81 => "CF_DSPTEXT",
+        0x82 => "CF_DSPBITMAP",
+        0x83 => "CF_DSPMETAFILEPICT",
+        0x8E => "CF_DSPENHMETAFILE",
+        _ => "",
+    };
+    if !predefined.is_empty() {
+        return predefined.to_string();
+    }
+    let mut name = [0u16; 256];
+    // SAFETY: `name` has room for the 256 characters passed.
+    let len = unsafe { GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32) };
+    if len > 0 {
+        String::from_utf16_lossy(&name[..len as usize])
+    } else {
+        format!("#{format}")
+    }
+}
+
 /// The first four bytes of an HGLOBAL clipboard format, e.g. a drop effect.
 fn read_dword(_open: &Clipboard, format: u32) -> Option<u32> {
     // SAFETY: plain query without preconditions.
@@ -273,6 +376,16 @@ impl Drop for GlobalMem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The predefined formats go by their names; asking does not open the
+    /// clipboard.
+    #[test]
+    fn names_of_predefined_formats() {
+        assert_eq!(format_name(13), "CF_UNICODETEXT");
+        assert_eq!(format_name(15), "CF_HDROP");
+        assert_eq!(format_name(17), "CF_DIBV5");
+        assert!(is_gdi_object(2) && is_gdi_object(14) && !is_gdi_object(13) && !is_gdi_object(8));
+    }
 
     /// Builds the CF_HDROP block in memory and reads it back with the
     /// shell's own parser — without touching the real clipboard.

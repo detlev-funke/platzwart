@@ -254,6 +254,38 @@ pub fn files_from_clipboard() -> Option<ClipboardFiles> {
     sys::files_from_clipboard()
 }
 
+/// One of the forms the clipboard holds its content in (a program usually
+/// offers several: text, HTML, an image …).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardFormat {
+    /// Its number, for [`clipboard_data`].
+    pub id: u32,
+    /// Its name: `CF_UNICODETEXT`, `HTML Format`, `PNG` …
+    pub name: String,
+    /// Bytes it takes; `None` for content handed over as a GDI object (a
+    /// bitmap, a metafile).
+    pub size: Option<usize>,
+}
+
+/// A number that changes whenever the clipboard does (0 where unknown):
+/// cheap, so it can be asked often. Does not open the clipboard.
+pub fn clipboard_sequence() -> u32 {
+    sys::clipboard_sequence()
+}
+
+/// The forms on the clipboard, in the order the program that put them there
+/// prefers them. Opens the clipboard; asking a form's size may make the
+/// program that owns it render it first, so call it off the UI thread.
+pub fn clipboard_formats() -> io::Result<Vec<ClipboardFormat>> {
+    sys::clipboard_formats()
+}
+
+/// The first `limit` bytes of the clipboard's `format` (one of
+/// [`clipboard_formats`]); [`io::ErrorKind::Unsupported`] for a GDI object.
+pub fn clipboard_data(format: u32, limit: usize) -> io::Result<Vec<u8>> {
+    sys::clipboard_data(format, limit)
+}
+
 /// Empties the clipboard if (and only if) it currently holds files. Explorer
 /// clears the clipboard after the files of a "cut" were pasted (moved); call
 /// this after completing such a paste so the stale paths cannot be pasted a

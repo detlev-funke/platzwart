@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{ClipboardFiles, FileOp, Icon, IconSize, MenuEntry, OpOutcome, OpUi, PreviewStatus};
+use crate::{ClipboardFiles, ClipboardFormat, FileOp, Icon, IconSize, MenuEntry, OpOutcome, OpUi, PreviewStatus};
 
 pub(crate) struct PreviewPane;
 
@@ -76,6 +76,18 @@ pub(crate) fn copy_files_to_clipboard(_paths: &[PathBuf], _cut: bool) -> io::Res
 
 pub(crate) fn files_from_clipboard() -> Option<ClipboardFiles> {
     None
+}
+
+pub(crate) fn clipboard_sequence() -> u32 {
+    0
+}
+
+pub(crate) fn clipboard_formats() -> io::Result<Vec<ClipboardFormat>> {
+    Err(unsupported())
+}
+
+pub(crate) fn clipboard_data(_format: u32, _limit: usize) -> io::Result<Vec<u8>> {
+    Err(unsupported())
 }
 
 pub(crate) fn clear_file_clipboard() -> io::Result<bool> {
