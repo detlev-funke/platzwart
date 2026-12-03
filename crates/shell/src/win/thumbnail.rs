@@ -18,7 +18,8 @@ use crate::Icon;
 pub(crate) fn thumbnail(file: &Path, size: u32, only_thumbnail: bool) -> Option<Icon> {
     com::ensure_initialized();
     let wide = path::wide_nul(file.as_os_str())?;
-    let size = size.clamp(16, 1024) as i32;
+    // Up to the largest size the system's thumbnail cache keeps.
+    let size = size.clamp(16, 2560) as i32;
     // SAFETY: COM is initialized on this thread; `wide` is NUL-terminated
     // and outlives the call.
     let factory: IShellItemImageFactory =

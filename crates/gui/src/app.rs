@@ -264,7 +264,8 @@ impl Platzwart {
         };
 
         let tile_slider = cx.new(|_| {
-            SliderState::new().min(tiles::MIN_SIZE).max(tiles::MAX_SIZE).step(8.).default_value(tiles::view().size)
+            // The share of the list's width a tile takes, in percent.
+            SliderState::new().min(tiles::MIN_SHARE).max(tiles::MAX_SHARE).step(1.).default_value(tiles::view().share)
         });
         let cache_step = content_memory::step_of(content_memory::size_mb(cx)) as f32;
         let cache_slider = cx.new(|_| {
@@ -434,10 +435,10 @@ impl Platzwart {
             }),
             cx.subscribe(&tile_slider, |this, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                if let SliderValue::Single(size) = value
-                    && (*size - tiles::view().size).abs() >= 1.0
+                if let SliderValue::Single(share) = value
+                    && (*share - tiles::view().share).abs() >= 0.5
                 {
-                    tiles::set_view(tiles::View { size: *size, ..tiles::view() });
+                    tiles::set_view(tiles::View { share: *share, ..tiles::view() });
                     this.refresh_views(cx);
                 }
             }),
@@ -2645,10 +2646,10 @@ impl Platzwart {
     fn render_view_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = tiles::view();
         // Ctrl + wheel over the tiles changes the size too: the slider follows.
-        if let SliderValue::Single(size) = self.tile_slider.read(cx).value()
-            && (size - view.size).abs() >= 1.0
+        if let SliderValue::Single(share) = self.tile_slider.read(cx).value()
+            && (share - view.share).abs() >= 0.5
         {
-            self.tile_slider.update(cx, |s, cx| s.set_value(view.size, window, cx));
+            self.tile_slider.update(cx, |s, cx| s.set_value(view.share, window, cx));
         }
         h_flex()
             .gap_0p5()

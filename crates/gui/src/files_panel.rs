@@ -499,9 +499,11 @@ const TILE_LABEL: f32 = 34.0;
 impl FilesPanel {
     /// The entries as tiles in rows, as many per row as fit.
     fn render_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let size = crate::zoom::scaled(tiles::view().size, cx);
-        let tile_width = size + px(2. * TILE_PAD);
         let width = self.tiles_area.get().map_or(px(800.), |b| b.size.width);
+        // The tile's share of the width, up to one tile across.
+        let min_edge = f32::from(crate::zoom::scaled(tiles::MIN_EDGE, cx));
+        let size = px(tiles::view().edge(f32::from(width), TILE_PAD, TILE_GAP, min_edge));
+        let tile_width = size + px(2. * TILE_PAD);
         let columns = (f32::from(width - px(2. * TILE_PAD) + px(TILE_GAP)) / f32::from(tile_width + px(TILE_GAP))).floor().max(1.) as usize;
         self.tile_columns = columns;
         let count = self.table.read(cx).delegate().len();
@@ -535,8 +537,7 @@ impl FilesPanel {
                 }
                 let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
                 if delta != 0.0 {
-                    let view = tiles::view();
-                    tiles::set_view(tiles::View { size: view.size + delta.signum() * 16., ..view });
+                    tiles::set_view(tiles::view().scaled(delta.signum()));
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -815,7 +816,7 @@ mod tests {
         tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0 });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = Rc::new(RefCell::new(tree));
-        tiles::set_view(tiles::View { tiles: true, size: 100. });
+        tiles::set_view(tiles::View { tiles: true, share: 20. });
 
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
@@ -836,7 +837,7 @@ mod tests {
         // The first frame measures the new width; the next lays out by it.
         panel.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        // Tiles of 120 px with 6 px between them: five fit into 700 px.
+        // Each tile a fifth of the width: five a row.
         let columns = panel.read_with(cx, |p, _| p.tile_columns);
         assert_eq!(columns, 5);
 
