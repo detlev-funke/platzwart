@@ -184,6 +184,19 @@ impl ExclusionEditor {
     }
 
     /// The main switch: whether the exclusions apply at all.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// The main switch as handed over, without telling anyone (the app
+    /// applies the exclusions itself, then).
+    pub fn restore_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        self.update_exclusions();
+        cx.notify();
+    }
+
+    /// See [`Self::is_active`].
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;

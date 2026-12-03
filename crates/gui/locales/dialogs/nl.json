@@ -77,7 +77,8 @@
   "No access to “{name}”.": "Geen toegang tot ‘{name}’.",
   "No access": "Geen toegang",
   "Platzwart may not open “{name}”.": "Platzwart mag ‘{name}’ niet openen.",
-  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows kan de map openen met beheerdersrechten – in een tweede Platzwart-venster. Dit venster blijft zoals het is.",
   "Open as administrator": "Openen als beheerder",
-  "Could not start as administrator: {error}": "Starten als beheerder mislukt: {error}"
+  "Could not start as administrator: {error}": "Starten als beheerder mislukt: {error}",
+  "Windows can open it with administrator rights: Platzwart starts again with them and goes on where you are now; this window closes.": "Windows kan de map openen met beheerdersrechten: Platzwart start dan opnieuw met die rechten en gaat verder waar je nu bent; dit venster sluit.",
+  "Platzwart did not start with administrator rights.": "Platzwart is niet met beheerdersrechten gestart."
 }

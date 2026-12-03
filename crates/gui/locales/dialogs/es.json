@@ -77,7 +77,8 @@
   "No access to “{name}”.": "Sin acceso a «{name}».",
   "No access": "Sin acceso",
   "Platzwart may not open “{name}”.": "Platzwart no puede abrir «{name}».",
-  "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is.": "Windows puede abrirla con derechos de administrador, en una segunda ventana de Platzwart. Esta se queda como está.",
   "Open as administrator": "Abrir como administrador",
-  "Could not start as administrator: {error}": "No se pudo iniciar como administrador: {error}"
+  "Could not start as administrator: {error}": "No se pudo iniciar como administrador: {error}",
+  "Windows can open it with administrator rights: Platzwart starts again with them and goes on where you are now; this window closes.": "Windows puede abrirla con derechos de administrador: Platzwart se reinicia con ellos y sigue donde estás ahora; esta ventana se cierra.",
+  "Platzwart did not start with administrator rights.": "Platzwart no se inició con derechos de administrador."
 }

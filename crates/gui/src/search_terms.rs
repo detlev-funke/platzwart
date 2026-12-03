@@ -102,6 +102,18 @@ impl SearchTerms {
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
 
+    /// The terms, each on or off, and the text being typed (to hand over).
+    pub fn state(&self, cx: &App) -> (Vec<(String, bool)>, String) {
+        (self.terms.iter().map(|t| (t.text.clone(), t.on)).collect(), self.input.read(cx).value().to_string())
+    }
+
+    /// Back to what `state` gave (handed over); no search starts by it.
+    pub fn restore(&mut self, terms: Vec<(String, bool)>, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.terms = terms.into_iter().map(|(text, on)| Term { text, on }).collect();
+        self.input.update(cx, |i, cx| i.set_value(typed.to_string(), window, cx));
+        cx.notify();
+    }
+
     /// All terms and the typed text go (the search's "Reset").
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terms.clear();
@@ -370,6 +382,29 @@ mod tests {
         cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    /// Handed over and taken back: the terms with their state and the
+    /// text being typed – without a search being asked for.
+    #[gpui_kit::test]
+    fn state_handed_over(cx: &mut TestAppContext) {
+        let (terms, seen, cx) = mount(cx);
+        cx.simulate_input("rechnung");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("mahn");
+        cx.run_until_parked();
+        click(cx, "term-0");
+        let state = cx.update(|_, cx| terms.read(cx).state(cx));
+        assert_eq!(state, (vec![("rechnung".to_string(), false)], "mahn".to_string()));
+
+        cx.update(|window, cx| terms.update(cx, |t, cx| t.clear(window, cx)));
+        cx.run_until_parked();
+        let before = seen.borrow().len();
+        cx.update(|window, cx| terms.update(cx, |t, cx| t.restore(state.0.clone(), &state.1, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| terms.read(cx).state(cx)), state);
+        assert_eq!(cx.update(|_, cx| terms.read(cx).values(cx)), ["mahn"]);
+        assert_eq!(seen.borrow().len(), before, "no search asked for");
     }
 
     /// Backspace in the empty field takes the last term, then the last of

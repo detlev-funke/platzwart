@@ -38,6 +38,7 @@ use crate::tiles;
 use crate::preview_panel::{PreviewEvent, PreviewPanel};
 use crate::remote_panel::RemotePanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
+use crate::handover::{self, Handover};
 use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Section};
@@ -143,6 +144,17 @@ struct ActiveSearch {
     from_details: bool,
 }
 
+/// What came over from the Platzwart that started this one and waits for
+/// the scan (see `Platzwart::take_over`).
+struct Arriving {
+    /// The other file lists' folders: list, folder.
+    views: Vec<(usize, PathBuf)>,
+    back: Vec<Option<PathBuf>>,
+    forward: Vec<Option<PathBuf>>,
+    /// A search ran, in this folder (`None` inside: "This PC").
+    scope: Option<Option<PathBuf>>,
+}
+
 /// One "Files" panel and its table.
 struct FileView {
     panel: Entity<FilesPanel>,
@@ -185,6 +197,8 @@ pub struct Platzwart {
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
+    /// Handed over by the Platzwart that started this one, still to come.
+    arriving: Option<Arriving>,
     /// The remote host panels open.
     remote_panels: Vec<Entity<RemotePanel>>,
     /// LocalSend (started on request).
@@ -555,6 +569,7 @@ impl Platzwart {
             exclusions: initial_exclusions,
             pending_select: None,
             start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
+            arriving: None,
             remote_panels: Vec::new(),
             nearby,
             access_asked: std::collections::HashSet::new(),
@@ -931,6 +946,7 @@ impl Platzwart {
             busy = true;
             !scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET)
         });
+        self.arrive(&tree, cx);
 
         let mut hits_changed = false;
         let mut finished_contents = None;
@@ -1220,7 +1236,7 @@ impl Platzwart {
                         .text_sm()
                         .child(tr!("Platzwart may not open “{name}”.", name = name))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!(
-                            "Windows can open it with administrator rights – in a second Platzwart window. This one stays as it is."
+                            "Windows can open it with administrator rights: Platzwart starts again with them and goes on where you are now; this window closes."
                         ))),
                 )
                 .footer(
@@ -1236,17 +1252,40 @@ impl Platzwart {
                                 .label(tr!("Open as administrator"))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    let started = shell::open_elevated(path.clone(), crate::explorer_menu::window_handle(window));
+                                    let Some(app) = weak.upgrade() else { return };
+                                    let say = |weak: &WeakEntity<Platzwart>, text: String, cx: &mut AsyncApp| {
+                                        weak.update(cx, |this, cx| {
+                                            this.message = Some(text.into());
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    };
+                                    // What this run holds goes over; once the new one
+                                    // has it, this one ends.
+                                    let file = match app.read(cx).handover(window, cx).write() {
+                                        Ok(file) => file,
+                                        Err(err) => {
+                                            let text = tr!("Could not start as administrator: {error}", error = err);
+                                            app.update(cx, |this, cx| {
+                                                this.message = Some(text.into());
+                                                cx.notify();
+                                            });
+                                            return;
+                                        }
+                                    };
+                                    let started =
+                                        shell::open_elevated(path.clone(), file.clone(), crate::explorer_menu::window_handle(window));
                                     let weak = weak.clone();
                                     cx.spawn(async move |cx| {
-                                        if let Err(err) = started.await
-                                            && err.kind() != std::io::ErrorKind::Interrupted
-                                        {
-                                            weak.update(cx, |this, cx| {
-                                                this.message = Some(tr!("Could not start as administrator: {error}", error = err).into());
-                                                cx.notify();
-                                            })
-                                            .ok();
+                                        let result = started.await;
+                                        if let Ok(true) = result {
+                                            return cx.update(|cx| cx.quit());
+                                        }
+                                        crate::handover::remove(&file);
+                                        match result {
+                                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                                            Err(err) => say(&weak, tr!("Could not start as administrator: {error}", error = err), cx),
+                                            Ok(_) => say(&weak, tr!("Platzwart did not start with administrator rights.").to_string(), cx),
                                         }
                                     })
                                     .detach();
@@ -1254,6 +1293,163 @@ impl Platzwart {
                         ),
                 )
         });
+    }
+
+    /// What this run holds beyond the settings, for the Platzwart that goes
+    /// on in its place (see `crate::handover`).
+    fn handover(&self, window: &Window, cx: &App) -> Handover {
+        let tree = self.tree.as_ref().map(|t| t.borrow());
+        let folder = |node: NodeId| tree.as_ref().filter(|t| node != t.root()).map(|t| t.path(node));
+        let (terms, typed) = self.search_terms.read(cx).state(cx);
+        let search = handover::Search {
+            line: self.search_line.read(cx).value().to_string(),
+            expanded: self.search_expanded,
+            terms,
+            typed,
+            chips: self.search_chips.iter().map(|c| (c.kind.label(), c.on)).collect(),
+            regex: self.flags.regex,
+            case_sensitive: self.flags.case_sensitive,
+            whole_word: self.flags.whole_word,
+            contents: self.flags.contents,
+            // A list from the details panel is no search to repeat.
+            scope: self.search.as_ref().filter(|s| !s.from_details).map(|s| folder(s.scope)),
+        };
+        let views = self
+            .views
+            .iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let list = view.table.read(cx).delegate();
+                let shown = match list.mode() {
+                    ListMode::Folder(node) if ix != self.active => *node,
+                    _ => self.current,
+                };
+                handover::View {
+                    folder: folder(shown),
+                    pinned: view.panel.read(cx).pinned,
+                    sort: list.sort_choices().into_iter().find(|(_, sorted)| *sorted).map(|(title, _)| title.to_string()),
+                    descending: list.is_descending(),
+                }
+            })
+            .collect();
+        Handover {
+            settings: browse::config_dir(),
+            window: Some(window.window_bounds()),
+            search,
+            exclusions_on: self.exclusion_editor.read(cx).is_active(),
+            flat: self.flat && !self.flat_by_search,
+            views,
+            active: self.active,
+            back: self.back.iter().map(|&n| folder(n)).collect(),
+            forward: self.forward.iter().map(|&n| folder(n)).collect(),
+        }
+    }
+
+    /// Goes on where the Platzwart that started this one was (see
+    /// `crate::handover`): what can be set now is set now; folders once the
+    /// scan has found them, the way back and the search once it is done.
+    pub fn take_over(&mut self, handover: Handover, window: &mut Window, cx: &mut Context<Self>) {
+        let search = handover.search;
+        self.flags = SearchFlags {
+            regex: search.regex,
+            case_sensitive: search.case_sensitive,
+            whole_word: search.whole_word,
+            contents: search.contents,
+        };
+        self.search_expanded = search.expanded;
+        self.search_line.update(cx, |input, cx| input.set_value(search.line.clone(), window, cx));
+        self.search_terms.update(cx, |terms, cx| terms.restore(search.terms, &search.typed, window, cx));
+        self.search_chips =
+            search.chips.iter().filter_map(|(label, on)| ChipKind::parse(label).map(|kind| Chip { kind, on: *on })).collect();
+        if handover.exclusions_on {
+            // Quietly: told, the app would search at once – in a tree
+            // just begun.
+            self.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
+            let (_, exclusions) = self.search_options(cx);
+            self.apply_exclusions(exclusions, cx);
+        }
+        if handover.flat {
+            self.flat = true;
+            self.flat_by_search = false;
+        }
+        // As many file lists, sorted the same way; the active one shows the
+        // folder from the command line.
+        while self.views.len() < handover.views.len() {
+            self.new_view(window, cx);
+        }
+        let mut folders = Vec::new();
+        for (ix, view) in handover.views.into_iter().enumerate() {
+            let FileView { panel, table } = &self.views[ix];
+            panel.update(cx, |p, cx| {
+                p.pinned = view.pinned;
+                cx.notify();
+            });
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                if let Some(sort) = &view.sort {
+                    list.sort_by_title(sort);
+                }
+                list.set_descending(view.descending);
+                t.refresh(cx);
+            });
+            if ix != handover.active
+                && let Some(folder) = view.folder
+            {
+                folders.push((ix, folder));
+            }
+        }
+        self.active = handover.active.min(self.views.len().saturating_sub(1));
+        self.arriving = Some(Arriving { views: folders, back: handover.back, forward: handover.forward, scope: search.scope });
+        cx.notify();
+    }
+
+    /// What came over (see `take_over`), as far as the scan has found it:
+    /// the other lists' folders one by one; once it is done, the way back
+    /// and forward and the search.
+    fn arrive(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
+        let Some(arriving) = &mut self.arriving else { return };
+        let views = &self.views;
+        arriving.views.retain(|(ix, folder)| {
+            let Some(node) = tree.borrow().find_path(folder) else { return true };
+            if let Some(view) = views.get(*ix) {
+                view.table.update(cx, |t, cx| {
+                    t.delegate_mut().set_mode(ListMode::Folder(node));
+                    t.refresh(cx);
+                });
+            }
+            false
+        });
+        if self.main_scan.is_some() {
+            return;
+        }
+        let Some(arriving) = self.arriving.take() else { return };
+        let find = |folder: &Option<PathBuf>| {
+            let tree = tree.borrow();
+            folder.as_ref().map_or(Some(tree.root()), |f| tree.find_path(f))
+        };
+        // Folders opened meanwhile come after those handed over.
+        let navigated = !self.back.is_empty();
+        let mut back: Vec<NodeId> = arriving.back.iter().filter_map(find).collect();
+        back.append(&mut self.back);
+        self.back = back;
+        if !navigated {
+            self.forward = arriving.forward.iter().filter_map(find).collect();
+        }
+        match arriving.scope {
+            // The search again, where it was (unless one was started meanwhile).
+            Some(scope) if self.search.is_none() => {
+                let scope = find(&scope).unwrap_or_else(|| tree.borrow().root());
+                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
+                self.run_search(cx);
+            }
+            // Lists among the exclusions: their files, now all found.
+            _ if self.exclusion_editor.read(cx).is_active() => {
+                let (_, exclusions) = self.search_options(cx);
+                self.apply_exclusions(exclusions, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Back (`forward == false`) or forward in the history, skipping
@@ -3961,14 +4157,16 @@ impl Render for Platzwart {
         // The settings card lies over the right dock: the native preview hides.
         let covered = self.settings_open;
         self.preview.update(cx, |p, _| p.set_covered(covered));
-        // The folder from the command line, now that it is scanned.
+        // The folder from the command line, now that it is scanned. (Handed
+        // over, it is where the way back goes on from: not one step of it.)
         if let Some(node) = self.open_soon.take() {
             cx.defer_in(window, move |this, window, cx| {
                 let is_dir = this.tree.as_ref().is_some_and(|t| t.borrow().node(node).is_dir());
+                let origin = if this.arriving.is_some() { Origin::History } else { Origin::Other };
                 if is_dir {
-                    this.open_folder(node, Origin::Other, window, cx);
+                    this.open_folder(node, origin, window, cx);
                 } else if let Some(parent) = this.parent_of(node) {
-                    this.open_folder(parent, Origin::Other, window, cx);
+                    this.open_folder(parent, origin, window, cx);
                     this.select_in_list(node, cx);
                 }
             });

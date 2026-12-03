@@ -166,19 +166,24 @@ mod windows {
         }
     }
 
-    /// Waits until the user has answered Windows' question – on a thread
-    /// of its own, never the window's (see `super::open_elevated`).
-    /// `owner`: the native handle of the window asking.
-    pub fn open_elevated(path: &Path, owner: isize) -> std::io::Result<()> {
+    /// Waits until the user has answered Windows' question, then until the
+    /// new Platzwart has taken the handover – on a thread of its own, never
+    /// the window's (see `super::open_elevated`). `owner`: the native handle
+    /// of the window asking.
+    pub fn open_elevated(path: &Path, handover: &Path, owner: isize) -> std::io::Result<bool> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE;
-        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         const ERROR_CANCELLED: i32 = 1223;
         let exe = std::env::current_exe()?;
-        let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(super::quoted_argument(path)));
+        let arguments =
+            format!("{} {} {}", super::quoted_argument(path), crate::handover::FLAG, super::quoted_argument(handover));
+        let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(arguments));
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
             hwnd: owner as _,
             lpVerb: verb.as_ptr(),
             lpFile: file.as_ptr(),
@@ -197,7 +202,18 @@ mod windows {
                 CoUninitialize();
             }
             if started {
-                return Ok(());
+                let process = info.hProcess;
+                let taken = crate::handover::wait_taken(handover, crate::handover::WITHIN, |pause| {
+                    if process.is_null() {
+                        std::thread::sleep(pause);
+                        return false;
+                    }
+                    WaitForSingleObject(process, pause.as_millis() as u32) == WAIT_OBJECT_0
+                });
+                if !process.is_null() {
+                    CloseHandle(process);
+                }
+                return Ok(taken);
             }
             if err.raw_os_error() == Some(ERROR_CANCELLED) {
                 return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
@@ -272,24 +288,28 @@ pub fn enable_backup_reading() -> bool {
     }
 }
 
-/// Starts Platzwart once more, with administrator rights, showing `path`;
-/// Windows asks first (User Account Control). `Interrupted` if the user
-/// said no there. `owner`: the native handle of the window asking.
+/// Starts Platzwart once more, with administrator rights, showing `path`
+/// and taking over what `handover` (a file, see [`crate::handover`])
+/// holds; Windows asks first (User Account Control). Whether the new one
+/// took it over – then this one may go; `false` if it ended before or took
+/// too long. `Interrupted` if the user said no. `owner`: the native handle
+/// of the window asking.
 ///
 /// While Windows asks, the thread that asked keeps handling the messages
 /// of its windows – on the window's own thread that would run gpui again in
 /// the middle of the click that asked, which it does not survive (Platzwart
 /// closed, and with it went the start). So the question waits on a thread
-/// of its own.
-pub fn open_elevated(path: PathBuf, owner: isize) -> impl Future<Output = io::Result<()>> {
+/// of its own. (Only once it has come back may this one end: until then
+/// the new one waits, held by Windows.)
+pub fn open_elevated(path: PathBuf, handover: PathBuf, owner: isize) -> impl Future<Output = io::Result<bool>> {
     on_own_thread("elevate", move || {
         #[cfg(windows)]
         {
-            windows::open_elevated(&path, owner)
+            windows::open_elevated(&path, &handover, owner)
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, owner);
+            let _ = (path, handover, owner);
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     })

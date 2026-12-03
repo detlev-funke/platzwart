@@ -38,6 +38,7 @@ mod file_list;
 mod files_panel;
 mod folder_tree;
 mod group_dialog;
+mod handover;
 mod host_dialog;
 mod hosts;
 mod marks;
@@ -58,8 +59,14 @@ mod visits;
 use gpui_kit::*;
 
 fn main() {
+    // Started by another Platzwart ("Open as administrator"): its settings
+    // and where it was. Before anything reads the settings.
+    let handover = handover::from_args();
+    if let Some(settings) = handover.as_ref().and_then(|(_, h)| h.settings.clone()) {
+        platzwart_core::browse::use_config_dir(settings);
+    }
     crash_log::install();
-    gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
+    gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
         i18n::init();
         // Started with administrator rights ("Open as administrator"): read
@@ -74,12 +81,12 @@ fn main() {
         })
         .detach();
 
+        let (handover_file, handover) = handover.unzip();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1500.), px(900.)),
-                cx,
-            ))),
+            // Handed over: where the window of the one before was.
+            window_bounds: handover.as_ref().and_then(|h| h.window).or_else(|| {
+                Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1500.), px(900.)), cx)))
+            }),
             titlebar: Some(TitlebarOptions {
                 title: Some("Platzwart".into()),
                 ..Default::default()
@@ -92,9 +99,19 @@ fn main() {
             lines::restore(cx);
             content_memory::restore(cx);
             preview_limit::restore(cx);
-            cx.new(|cx| app::Platzwart::new(window, cx))
+            cx.new(|cx| {
+                let mut app = app::Platzwart::new(window, cx);
+                if let Some(handover) = handover {
+                    app.take_over(handover, window, cx);
+                }
+                app
+            })
         })
         .expect("failed to open window");
         cx.activate(true);
+        // The window is there: the one before may go.
+        if let Some(file) = handover_file {
+            handover::remove(&file);
+        }
     });
 }
