@@ -1236,16 +1236,20 @@ impl Platzwart {
                                 .label(tr!("Open as administrator"))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    match shell::open_elevated(&path) {
-                                        Err(err) if err.kind() != std::io::ErrorKind::Interrupted => {
+                                    let started = shell::open_elevated(path.clone(), crate::explorer_menu::window_handle(window));
+                                    let weak = weak.clone();
+                                    cx.spawn(async move |cx| {
+                                        if let Err(err) = started.await
+                                            && err.kind() != std::io::ErrorKind::Interrupted
+                                        {
                                             weak.update(cx, |this, cx| {
                                                 this.message = Some(tr!("Could not start as administrator: {error}", error = err).into());
                                                 cx.notify();
                                             })
                                             .ok();
                                         }
-                                        _ => {}
-                                    }
+                                    })
+                                    .detach();
                                 }),
                         ),
                 )

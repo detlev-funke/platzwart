@@ -166,7 +166,11 @@ mod windows {
         }
     }
 
-    pub fn open_elevated(path: &Path) -> std::io::Result<()> {
+    /// Waits until the user has answered Windows' question – on a thread
+    /// of its own, never the window's (see `super::open_elevated`).
+    /// `owner`: the native handle of the window asking.
+    pub fn open_elevated(path: &Path, owner: isize) -> std::io::Result<()> {
+        use windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE;
         use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         const ERROR_CANCELLED: i32 = 1223;
@@ -175,22 +179,31 @@ mod windows {
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOASYNC,
+            hwnd: owner as _,
             lpVerb: verb.as_ptr(),
             lpFile: file.as_ptr(),
             lpParameters: parameters.as_ptr(),
             nShow: SW_SHOWNORMAL,
             ..Default::default()
         };
-        // SAFETY: `info` is filled as documented; its strings are
-        // NUL-terminated UTF-16 and outlive the call.
-        if unsafe { ShellExecuteExW(&mut info) } != 0 {
-            return Ok(());
+        // SAFETY: COM as ShellExecuteEx asks for it, on this thread only;
+        // `info` is filled as documented, its strings are NUL-terminated
+        // UTF-16 and outlive the call.
+        unsafe {
+            let initialized = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0;
+            let started = ShellExecuteExW(&mut info) != 0;
+            let err = std::io::Error::last_os_error();
+            if initialized {
+                CoUninitialize();
+            }
+            if started {
+                return Ok(());
+            }
+            if err.raw_os_error() == Some(ERROR_CANCELLED) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            Err(err)
         }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(ERROR_CANCELLED) {
-            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
-        }
-        Err(err)
     }
 
     /// The system's "Open with" chooser; it opens the file with the program
@@ -261,16 +274,39 @@ pub fn enable_backup_reading() -> bool {
 
 /// Starts Platzwart once more, with administrator rights, showing `path`;
 /// Windows asks first (User Account Control). `Interrupted` if the user
-/// said no there.
-pub fn open_elevated(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        windows::open_elevated(path)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+/// said no there. `owner`: the native handle of the window asking.
+///
+/// While Windows asks, the thread that asked keeps handling the messages
+/// of its windows – on the window's own thread that would run gpui again in
+/// the middle of the click that asked, which it does not survive (Platzwart
+/// closed, and with it went the start). So the question waits on a thread
+/// of its own.
+pub fn open_elevated(path: PathBuf, owner: isize) -> impl Future<Output = io::Result<()>> {
+    on_own_thread("elevate", move || {
+        #[cfg(windows)]
+        {
+            windows::open_elevated(&path, owner)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, owner);
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    })
+}
+
+/// Runs `work` on a thread of its own, now; its result, once there.
+fn on_own_thread<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> impl Future<Output = io::Result<T>> {
+    let (done, result) = async_channel::bounded(1);
+    let started = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = done.send_blocking(work());
+    });
+    async move {
+        started?;
+        result.recv().await.unwrap_or_else(|_| Err(io::Error::other("the thread ended without a result")))
     }
 }
 
@@ -299,8 +335,44 @@ pub fn properties(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_locked, program_command, quoted_argument};
+    use super::{is_locked, on_own_thread, program_command, quoted_argument};
     use std::path::{Path, PathBuf};
+
+    /// The work runs on another thread – started at once, not when the
+    /// result is first asked for – and its result, errors too, comes back.
+    #[test]
+    fn work_on_a_thread_of_its_own() {
+        let here = std::thread::current().id();
+        let (ran, waits) = std::sync::mpsc::channel();
+        let there = on_own_thread("test-work", move || {
+            ran.send(()).unwrap();
+            Ok(std::thread::current().id())
+        });
+        waits.recv_timeout(std::time::Duration::from_secs(10)).expect("started before being awaited");
+        assert_ne!(block_on(there).unwrap(), here);
+        let failed = on_own_thread("test-work", || Err::<(), _>(std::io::Error::from(std::io::ErrorKind::Interrupted)));
+        assert_eq!(block_on(failed).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    /// Waits for `future` on this thread.
+    fn block_on<F: Future>(future: F) -> F::Output {
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct Unpark(std::thread::Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+                return output;
+            }
+            std::thread::park();
+        }
+    }
 
     /// The backup privilege is switched on exactly with administrator
     /// rights (tests run without: the token lacks it, nothing changes).
