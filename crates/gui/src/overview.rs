@@ -1,4 +1,4 @@
-//! "What Platzwart can do": twelve tiles, one feature each – its title on
+//! "What Platzwart can do": thirteen tiles, one feature each – its title on
 //! top, a torn-off glimpse of it and two short lines. The glimpses are
 //! drawn here, with made-up entries, so they follow the language, light or
 //! dark and the zoom. A click on a tile moves all tiles into one column
@@ -50,7 +50,10 @@ struct Feature {
     steps: Vec<&'static str>,
 }
 
-fn features() -> [Feature; 12] {
+/// How many tiles there are.
+const FEATURES: usize = 13;
+
+fn features() -> [Feature; FEATURES] {
     [
         Feature {
             icon: IconName::ChartPie,
@@ -148,16 +151,34 @@ fn features() -> [Feature; 12] {
             ],
         },
         Feature {
-            icon: IconName::Images,
-            title: tr!("Photos and marks"),
-            lines: [tr!("Date taken, camera, dimensions"), tr!("[1] … [9] put files on lists")],
+            icon: IconName::Camera,
+            title: tr!("Photo data"),
+            lines: [tr!("Date taken, camera, dimensions"), tr!("Sorted by when they were taken")],
             glimpse: photos,
-            tagline: tr!("Sort photos by when they were taken – and pick your favorites with a key."),
+            tagline: tr!("Sort photos by when they were taken – with camera and dimensions beside them."),
             steps: vec![
                 tr!("Date taken, camera and dimensions come as columns – from JPEG, HEIF, raw, PNG and WebP."),
+                tr!("The button at the right end of the list's header switches them on."),
+                tr!("As soon as a folder holds photos, “Sort” in the command bar offers “Date taken” – the newest first."),
+                tr!("The photo data is read in the background; the order follows as it comes in."),
+                tr!("In full screen `I` shows it beside the picture."),
+            ],
+        },
+        Feature {
+            icon: IconName::Tags,
+            title: tr!("Marks and file lists"),
+            lines: [tr!("[1] … [9] put any file on a list"), tr!("&1 finds or hides a list's files")],
+            glimpse: marks,
+            tagline: tr!("Put any files on lists with a single key – then search for them or hide them."),
+            steps: vec![
                 tr!("`1` … `9` and `^` put the selected files on a list; the same key takes them off again."),
+                tr!("Any files: documents, music, code, pictures – in the folder, in search results and in the preview."),
                 tr!("Files on a list carry a colored badge."),
-                tr!("Each list is a .filelist file in the folder; `&1` in the search finds list 1."),
+                tr!("In the search field `&1` becomes a chip: the search shows only the files on list 1 – in the folder and all folders below it."),
+                tr!("With other chips or a search text it narrows down further: `&1 *.pdf` finds the PDFs on list 1."),
+                tr!("In the exclusions `&1` hides the files on list 1 instead – everywhere, until the chip is switched off."),
+                tr!("Saved in a search group of your own, a list comes back with one click."),
+                tr!("Each list is a file of its own in the folder, `1.filelist`; any `name.filelist` – even one written by hand – works with `&name`."),
             ],
         },
         Feature {
@@ -789,21 +810,35 @@ fn picture(_: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn photos(cx: &App) -> AnyElement {
-    let marked = || crate::marks::badges(&["1".to_string()], cx);
-    let photo = |hue: f32, badge: Option<AnyElement>| {
-        div()
-            .relative()
-            .w(px(48.))
-            .h(px(36.))
-            .rounded_sm()
-            .bg(hsla(hue, 0.4, 0.62, 1.))
-            .children(badge.map(|b| div().absolute().top(px(2.)).left(px(2.)).child(b)))
-    };
+fn photos(_: &App) -> AnyElement {
+    let photo = |hue: f32| div().w(px(48.)).h(px(36.)).rounded_sm().bg(hsla(hue, 0.4, 0.62, 1.));
     v_flex()
         .gap_1()
-        .child(h_flex().gap_1().child(photo(0.45, marked())).child(photo(0.58, None)).child(photo(0.05, marked())))
-        .child(div().whitespace_nowrap().child("6000 × 4000 · 2026-07-14"))
+        .child(h_flex().gap_1().child(photo(0.45)).child(photo(0.58)).child(photo(0.05)))
+        .child(div().whitespace_nowrap().child("2026-07-14 18:32 · X-T5"))
+        .child(div().whitespace_nowrap().child("6000 × 4000"))
+        .into_any_element()
+}
+
+/// A file with the badges of the lists it is on.
+fn marked_file(icon: IconName, name: &'static str, lists: &[&str], cx: &App) -> Div {
+    let lists: Vec<String> = lists.iter().map(|l| l.to_string()).collect();
+    h_flex()
+        .gap_1p5()
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .child(Icon::new(icon).xsmall())
+        .child(div().min_w(px(0.)).overflow_hidden().child(name))
+        .children(crate::marks::badges(&lists, cx))
+}
+
+fn marks(cx: &App) -> AnyElement {
+    v_flex()
+        .gap_1()
+        .child(h_flex().child(chip(ChipKind::List("1".into()))))
+        .child(marked_file(IconName::FileText, "Angebot.docx", &["1"], cx))
+        .child(marked_file(IconName::Music, "Demo.mp3", &["1", "2"], cx))
+        .child(marked_file(IconName::FileCode, "main.rs", &["1"], cx))
         .into_any_element()
 }
 
@@ -864,7 +899,7 @@ fn treemap(cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_COLUMNS, columns, due, marked, open};
+    use super::{FEATURES, MAX_COLUMNS, columns, due, marked, open};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, Modifiers, Pixels, Render, ScrollDelta, ScrollEvent,
@@ -917,7 +952,7 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window, cx);
         cx.update(open);
         cx.run_until_parked();
-        let shown = |cx: &mut VisualTestContext| (0..12).filter(|ix| drawn(cx, format!("overview-detail-{ix}")).is_some()).collect::<Vec<_>>();
+        let shown = |cx: &mut VisualTestContext| (0..FEATURES).filter(|ix| drawn(cx, format!("overview-detail-{ix}")).is_some()).collect::<Vec<_>>();
         assert!(shown(cx).is_empty());
 
         click(cx, "feature-6");
@@ -969,7 +1004,7 @@ mod tests {
             cx.update(open);
             cx.run_until_parked();
             click(cx, "feature-0");
-            for ix in 0..12 {
+            for ix in 0..FEATURES {
                 // Like a user: the mouse wheel over the column until the
                 // tile is in view.
                 let tile = format!("feature-{ix}");
@@ -990,6 +1025,31 @@ mod tests {
                 assert!(scene.left() >= detail.left() && scene.right() <= detail.right(), "picture {ix} {scene:?} in {detail:?}");
             }
         }
+    }
+
+    /// Taller than the window, the tiles scroll: the mouse wheel over them
+    /// brings the last one fully into view.
+    #[gpui_kit::test]
+    fn the_tiles_scroll(cx: &mut TestAppContext) {
+        let (width, height) = (1200., 600.);
+        let window = blank_window(cx, width, height);
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.update(open);
+        cx.run_until_parked();
+        let last = format!("feature-{}", FEATURES - 1);
+        let first = drawn(cx, "feature-0".into()).unwrap();
+        assert!(drawn(cx, last.clone()).unwrap().bottom() > px(height), "the last tile below the window at first");
+        for _ in 0..20 {
+            if drawn(cx, last.clone()).unwrap().bottom() <= px(height) {
+                break;
+            }
+            let delta = ScrollDelta::Pixels(point(px(0.), px(-120.)));
+            cx.simulate_event(ScrollEvent { position: first.center(), delta, ..Default::default() });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(drawn(cx, last.clone()).unwrap().bottom() <= px(height), "the last tile scrolled into view");
+        assert!(drawn(cx, "feature-0".into()).unwrap().top() < first.top(), "the first one went up");
     }
 
     /// Keys lose their backticks and keep a thin space on either side; a
@@ -1024,16 +1084,16 @@ mod tests {
         assert_eq!(columns(px(200.)), 1);
     }
 
-    /// All twelve tiles are drawn, in a window too small for them (it
-    /// scrolls); Esc closes it. (A window that is never shown.)
+    /// All tiles are drawn, in a window too small for them (it scrolls);
+    /// Esc closes it. (A window that is never shown.)
     #[gpui_kit::test]
-    fn twelve_tiles(cx: &mut TestAppContext) {
+    fn all_tiles(cx: &mut TestAppContext) {
         let window = blank_window(cx, 900., 500.);
         let cx = &mut VisualTestContext::from_window(window, cx);
         cx.update(open);
         cx.run_until_parked();
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-        for ix in 0..12 {
+        for ix in 0..FEATURES {
             assert!(cx.debug_bounds(Box::leak(format!("feature-{ix}").into_boxed_str())).is_some(), "tile {ix} drawn");
         }
         cx.simulate_keystrokes("escape");

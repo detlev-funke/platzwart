@@ -26,9 +26,10 @@ pub fn scene(ix: usize, cx: &App) -> AnyElement {
         5 => preview(cx),
         6 => picture(cx),
         7 => photos(cx),
-        8 => rename(cx),
-        9 => archives(cx),
-        10 => console(cx),
+        8 => marks(cx),
+        9 => rename(cx),
+        10 => archives(cx),
+        11 => console(cx),
         _ => treemap(cx),
     }
 }
@@ -454,40 +455,80 @@ fn picture(cx: &App) -> AnyElement {
 }
 
 fn photos(cx: &App) -> AnyElement {
-    let tile = |hue: f32, name: &'static str, lists: &[&str]| {
-        let lists: Vec<String> = lists.iter().map(|l| l.to_string()).collect();
+    let tile = |hue: f32, name: &'static str| {
         v_flex()
             .flex_1()
             .min_w(px(0.))
             .gap_0p5()
-            .child(
-                div()
-                    .relative()
-                    .h(px(58.))
-                    .rounded_sm()
-                    .overflow_hidden()
-                    .child(landscape(hue))
-                    .children(crate::marks::badges(&lists, cx).map(|b| div().absolute().top(px(3.)).left(px(3.)).child(b))),
-            )
+            .child(div().h(px(52.)).rounded_sm().overflow_hidden().child(landscape(hue)))
             .child(div().whitespace_nowrap().overflow_hidden().child(name))
     };
     let tiles = h_flex()
         .p_2()
         .gap_2()
-        .child(tile(0.57, "IMG_0412.jpg", &["1"]))
-        .child(tile(0.08, "IMG_0413.jpg", &[]))
-        .child(tile(0.45, "IMG_0415.jpg", &["1", "^"]))
-        .child(tile(0.75, "IMG_0418.jpg", &[]))
-        .child(tile(0.95, "IMG_0420.jpg", &["2"]));
-    let columns = [(tr!("Date taken"), 110.), (tr!("Camera"), 70.), (tr!("Dimensions"), 80.)];
+        .child(tile(0.45, "IMG_0415.jpg"))
+        .child(tile(0.57, "PXL_0714.jpg"))
+        .child(tile(0.08, "IMG_0412.jpg"))
+        .child(tile(0.75, "DSC_2210.NEF"))
+        .child(tile(0.95, "IMG_0409.HEIC"));
+    // Sorted by when they were taken, the newest first – from three cameras.
+    let taken = format!("{} ↓", tr!("Date taken"));
+    let columns = [(taken.as_str(), 110.), (tr!("Camera"), 70.), (tr!("Dimensions"), 80.)];
+    let photo = |name: &'static str, taken: &'static str, camera: &'static str, dimensions: &'static str| {
+        row(text(name), vec![(text(taken), 110.), (text(camera), 70.), (text(dimensions), 80.)])
+    };
     let table = v_flex()
         .child(head(tr!("Name"), &columns, cx))
-        .child(selected(
-            row(text("IMG_0412.jpg"), vec![(text("2026-07-14 18:32"), 110.), (text("X-T5"), 70.), (text("6000 × 4000"), 80.)]),
-            cx,
-        ))
-        .child(row(text("IMG_0415.jpg"), vec![(text("2026-07-15 07:05"), 110.), (text("X-T5"), 70.), (text("6000 × 4000"), 80.)]));
+        .child(photo("IMG_0415.jpg", "2026-07-15 07:05", "X-T5", "6000 × 4000"))
+        .child(selected(photo("PXL_0714.jpg", "2026-07-14 19:10", "Pixel 9", "4080 × 3072"), cx))
+        .child(photo("IMG_0412.jpg", "2026-07-14 18:32", "X-T5", "6000 × 4000"));
     window(tr!("Pictures"), v_flex().size_full().child(tiles).child(table), cx)
+}
+
+/// Files of every kind on list 1 – found with the chip `&1` in the
+/// search; list 9 is hidden by the exclusions.
+fn marks(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let name = |icon: IconName, name: &'static str, lists: &[&str]| super::marked_file(icon, name, lists, cx);
+    let file = |icon: IconName, file: &'static str, lists: &[&str], folder: &'static str, size: u64| {
+        row(name(icon, file, lists), vec![(muted(folder, cx), 104.), (text(format::bytes(size)), 60.)])
+    };
+    let field = h_flex()
+        .m_2()
+        .px_1p5()
+        .py_1()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.ring)
+        .bg(theme.background)
+        .child(Icon::new(IconName::Search).xsmall().text_color(theme.muted_foreground))
+        .child(chip(ChipKind::List("1".into())))
+        .child(div().w(px(1.)).h(px(12.)).bg(theme.foreground))
+        .child(div().flex_1())
+        .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground));
+    let hidden = h_flex()
+        .px_2()
+        .py_1()
+        .gap_1p5()
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(IconName::EyeOff).xsmall())
+        .child(tr!("Exclusions"))
+        .child(chip(ChipKind::List("9".into())));
+    let body = v_flex()
+        .size_full()
+        .child(field)
+        .child(head(tr!("Name"), &[(tr!("Folder"), 104.), (tr!("Size"), 60.)], cx))
+        .child(file(IconName::FileText, "Angebot_Weber.docx", &["1"], "Kunden\\Weber", 48_000))
+        .child(selected(file(IconName::Music, "Demo_Mix.mp3", &["1", "2"], "Musik\\2026", 7_400_000), cx))
+        .child(file(IconName::FileText, "Rechnung_0714.pdf", &["1"], "Finanzen", 210_000))
+        .child(file(IconName::FileCode, "main.rs", &["1", "^"], "Projekte\\app\\src", 12_400))
+        .child(div().flex_1())
+        .child(hidden);
+    window(tr!("Search results"), body, cx)
 }
 
 fn rename(cx: &App) -> AnyElement {
