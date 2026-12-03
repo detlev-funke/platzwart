@@ -659,6 +659,9 @@ fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut 
     let lines = crate::lines::enabled(cx);
     let row_height = crate::zoom::scaled(ARCHIVE_ROW, cx);
     let (kind_width, size_width) = (crate::zoom::scaled(72., cx), crate::zoom::scaled(84., cx));
+    // Head and rows leave the same room on the right, where the scrollbar
+    // lies over the rows, so the columns line up.
+    let scrollbar_room = crate::zoom::scaled(12., cx);
     let hover = theme.list_hover;
     let head = |id: &'static str, label: &'static str, by: SortBy, cx: &mut Context<PreviewPanel>| {
         let arrow = (archive.sort == by).then_some(if archive.descending { "▼" } else { "▲" });
@@ -674,7 +677,9 @@ fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut 
             .on_click(cx.listener(move |this, _, _, cx| this.sort_archive(by, cx)))
     };
     let header = h_flex()
+        .w_full()
         .h(row_height)
+        .pr(scrollbar_room)
         .flex_shrink_0()
         .text_xs()
         .text_color(muted)
@@ -682,17 +687,31 @@ fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut 
         .border_b_1()
         .border_color(border)
         .child(head("archive-head-name", tr!("Name"), SortBy::Path, cx).flex_1().min_w(px(0.)))
-        .child(head("archive-head-type", tr!("Type"), SortBy::Kind, cx).w(kind_width).flex_shrink_0())
-        .child(head("archive-head-size", tr!("Size"), SortBy::Size, cx).w(size_width).flex_shrink_0().justify_end());
+        .child(
+            head("archive-head-type", tr!("Type"), SortBy::Kind, cx)
+                .debug_selector(|| "archive-head-type".into())
+                .w(kind_width)
+                .flex_shrink_0(),
+        )
+        .child(
+            head("archive-head-size", tr!("Size"), SortBy::Size, cx)
+                .debug_selector(|| "archive-head-size".into())
+                .w(size_width)
+                .flex_shrink_0()
+                .justify_end(),
+        );
     let count = rows.len();
     let list = uniform_list("archive-entries", count, move |range: Range<usize>, _, _| {
         range
             .filter_map(|ix| rows.get(ix).cloned().map(|row| (ix, row)))
             .map(|(ix, (name, folder, kind, size, is_dir))| {
+                // Full width: a row only as wide as its text would shift the columns.
                 h_flex()
                     .id(("archive-row", ix))
                     .debug_selector(move || format!("archive-row-{ix}"))
+                    .w_full()
                     .h(row_height)
+                    .pr(scrollbar_room)
                     .text_xs()
                     .when(lines, |this| this.border_b_1().border_color(border.opacity(0.5)))
                     .when(!lines && ix % 2 == 1, |this| this.bg(head_bg.opacity(0.35)))
@@ -706,8 +725,28 @@ fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut 
                             .child(div().flex_shrink_0().max_w(relative(0.7)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if is_dir { muted } else { fg }).child(name))
                             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(folder)),
                     )
-                    .child(div().w(kind_width).flex_shrink_0().px_2().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(kind))
-                    .child(div().w(size_width).flex_shrink_0().px_2().text_right().text_color(muted).child(size))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("archive-type-{ix}"))
+                            .w(kind_width)
+                            .flex_shrink_0()
+                            .px_2()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(muted)
+                            .child(kind),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("archive-size-{ix}"))
+                            .w(size_width)
+                            .flex_shrink_0()
+                            .px_2()
+                            .text_right()
+                            .text_color(muted)
+                            .child(size),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -1132,10 +1171,18 @@ mod tests {
         panel.update(cx, |p, cx| p.sort_archive(SortBy::Size, cx));
         let by_size = panel.read_with(cx, |p, _| names(p));
         assert_eq!(by_size[0], "inhalt/gross.bin", "largest first");
-        // Drawn: the head and the rows.
+        // Drawn: the head and the rows, in columns – whatever the names' lengths.
         panel.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert!(cx.debug_bounds("archive-row-0").is_some());
+        let row = cx.debug_bounds("archive-row-0").expect("rows drawn");
+        let (head_type, head_size) = (cx.debug_bounds("archive-head-type").unwrap(), cx.debug_bounds("archive-head-size").unwrap());
+        assert!(row.size.width > gpui_kit::px(300.), "a row spans the table: {row:?}");
+        let cells = [("archive-type-0", "archive-size-0"), ("archive-type-1", "archive-size-1"), ("archive-type-2", "archive-size-2")];
+        for (kind, size) in cells.into_iter().take(by_size.len()) {
+            let (kind_at, size_at) = (cx.debug_bounds(kind).unwrap(), cx.debug_bounds(size).unwrap());
+            assert_eq!(kind_at.origin.x, head_type.origin.x, "{kind}");
+            assert_eq!(size_at.right(), head_size.right(), "{size}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }
