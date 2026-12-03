@@ -13,6 +13,7 @@
 pub mod browse;
 pub mod content_cache;
 pub mod format;
+pub mod photo;
 pub mod rename;
 pub mod scan;
 pub mod search;
