@@ -54,6 +54,8 @@ pub enum Command {
     CopyPath,
     Rename,
     Trash,
+    /// Delete for good, past the Recycle Bin (Shift+Del).
+    Delete,
     Properties,
     /// Go to the parent of the folder shown in the list.
     Up,

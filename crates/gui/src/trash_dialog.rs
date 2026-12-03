@@ -1,7 +1,15 @@
-//! The question before deleting: what goes to the Recycle Bin, how much it
-//! is – Enter or the red button goes on, Esc or "Cancel" leaves everything
-//! as it is.
+//! Deleting: what goes – only what is shown – and the question before it.
+//!
+//! An entry with nothing hidden in it goes whole. Of a folder that holds
+//! something hidden – left out by the exclusions, or while searching not
+//! among the matches – only what is shown goes: the folder stays, with what
+//! is hidden in it. The question says so.
+//!
+//! Del moves to the Recycle Bin (Ctrl+Z brings it back), Shift+Del deletes
+//! for good. Enter or the red button goes on, Esc or "Cancel" leaves
+//! everything as it is.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -14,49 +22,145 @@ use platzwart_core::{FsTree, NodeId, format};
 /// Names listed at most; the rest is counted.
 const NAMES_SHOWN: usize = 5;
 
+/// What deleting takes, as the entries are shown now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// What goes, each whole: the entries selected, or of a folder holding
+    /// something hidden the entries shown in it.
+    pub entries: Vec<NodeId>,
+    /// Files and bytes that go.
+    pub files: u64,
+    pub bytes: u64,
+    /// Files and bytes that are hidden and stay.
+    pub kept_files: u64,
+    pub kept_bytes: u64,
+    /// Every folder concerned is read completely (else the numbers are not
+    /// shown).
+    pub complete: bool,
+}
+
+/// Works out the plan.
+struct Walk<'a> {
+    tree: &'a FsTree,
+    /// While searching: the matches (a matching folder counts whole).
+    hits: Option<&'a HashSet<NodeId>>,
+    /// Exclusions or a search are active: a folder not read completely may
+    /// hold something hidden, so it never goes whole.
+    filtering: bool,
+    plan: Plan,
+}
+
+impl Walk<'_> {
+    /// Hidden (`node` and everything in it): stays.
+    fn keep(&mut self, node: NodeId) {
+        let mut stack = vec![node];
+        while let Some(id) = stack.pop() {
+            let entry = self.tree.node(id);
+            if entry.is_dir() {
+                self.plan.complete &= entry.is_complete();
+                stack.extend(entry.children().filter(|&c| !self.tree.node(c).removed));
+            } else {
+                self.plan.kept_files += 1;
+                self.plan.kept_bytes += entry.size;
+            }
+        }
+    }
+
+    /// Takes what is shown of `node`; whether all of it goes (then it is
+    /// one entry of the plan instead of its contents).
+    fn take(&mut self, node: NodeId, in_match: bool) -> bool {
+        let entry = self.tree.node(node);
+        if entry.hidden {
+            self.keep(node);
+            return false;
+        }
+        let in_match = in_match || self.hits.is_none_or(|hits| hits.contains(&node));
+        if !entry.is_dir() {
+            if in_match {
+                self.plan.entries.push(node);
+                self.plan.files += 1;
+                self.plan.bytes += entry.size;
+            } else {
+                self.plan.kept_files += 1;
+                self.plan.kept_bytes += entry.size;
+            }
+            return in_match;
+        }
+        let complete = entry.is_complete();
+        self.plan.complete &= complete;
+        let start = self.plan.entries.len();
+        let (mut all, mut any) = (true, false);
+        for child in entry.children() {
+            if self.tree.node(child).removed {
+                continue;
+            }
+            any = true;
+            // Every child is looked at (no short cut): what stays is counted.
+            all &= self.take(child, in_match);
+        }
+        // A folder that is no match goes only with contents that all go; a
+        // folder not read completely only where nothing can be hidden.
+        let whole = all && (in_match || any) && (complete || !self.filtering);
+        if whole {
+            self.plan.entries.truncate(start);
+            self.plan.entries.push(node);
+        }
+        whole
+    }
+}
+
+/// What deleting `targets` takes as they are shown now: `hits` while
+/// searching; `filtering` when exclusions or a search are active.
+pub fn plan(tree: &FsTree, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, filtering: bool) -> Plan {
+    let mut walk = Walk { tree, hits, filtering, plan: Plan { complete: true, ..Plan::default() } };
+    for &target in targets {
+        if !tree.node(target).removed {
+            walk.take(target, false);
+        }
+    }
+    walk.plan
+}
+
 /// What the question tells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub title: String,
     /// The entries and how much they are.
     pub lines: Vec<String>,
-    /// How to get them back (where that works).
+    /// What is hidden and stays.
+    pub kept: Option<String>,
+    /// How to get them back – or that there is no way back.
     pub note: Option<String>,
+    /// For good (past the Recycle Bin).
+    pub erase: bool,
 }
 
-/// What is inside `node` (also what the exclusions hide – it goes too):
-/// files, bytes, and whether every folder below is read completely.
-fn contents(tree: &FsTree, node: NodeId) -> (u64, u64, bool) {
-    let (mut files, mut bytes, mut complete) = (0, 0, true);
-    let mut stack = vec![node];
-    while let Some(id) = stack.pop() {
-        let entry = tree.node(id);
-        if entry.is_dir() {
-            complete &= entry.is_complete();
-            stack.extend(entry.children().filter(|&c| !tree.node(c).removed));
-        } else {
-            files += 1;
-            bytes += entry.size;
-        }
-    }
-    (files, bytes, complete)
-}
-
-/// The question before `targets` go to the Recycle Bin.
-pub fn question(tree: &FsTree, targets: &[NodeId]) -> Question {
+/// The question before `targets` go as `plan` says – to the Recycle Bin,
+/// or for good (`erase`).
+pub fn question(tree: &FsTree, targets: &[NodeId], plan: &Plan, erase: bool) -> Question {
     let mut lines = Vec::new();
+    let size = format::bytes(plan.bytes);
     let title = match targets {
         [one] => {
             let name = tree.name(*one).to_string();
-            let (files, bytes, complete) = contents(tree, *one);
-            if tree.node(*one).is_dir() {
-                if complete {
-                    lines.push(trn!(files, "{n} file · {size}", "{n} files · {size}", size = format::bytes(bytes)));
+            let whole = plan.entries == [*one];
+            if !tree.node(*one).is_dir() {
+                lines.push(size);
+                if erase {
+                    tr!("Delete “{name}” for good?", name = name).to_string()
+                } else {
+                    tr!("Move “{name}” to the Recycle Bin?", name = name).to_string()
                 }
-                tr!("Move the folder “{name}” and everything in it to the Recycle Bin?", name = name).to_string()
             } else {
-                lines.push(format::bytes(bytes));
-                tr!("Move “{name}” to the Recycle Bin?", name = name).to_string()
+                if plan.complete {
+                    lines.push(trn!(plan.files, "{n} file · {size}", "{n} files · {size}", size = size));
+                }
+                match (whole, erase) {
+                    (true, false) => tr!("Move the folder “{name}” and everything in it to the Recycle Bin?", name = name).to_string(),
+                    (true, true) => tr!("Delete the folder “{name}” and everything in it for good?", name = name).to_string(),
+                    (false, false) => tr!("Move what is shown of “{name}” to the Recycle Bin?", name = name).to_string(),
+                    (false, true) => tr!("Delete what is shown of “{name}” for good?", name = name).to_string(),
+                }
             }
         }
         many => {
@@ -68,27 +172,37 @@ pub fn question(tree: &FsTree, targets: &[NodeId]) -> Question {
                 let rest = many.len() - NAMES_SHOWN;
                 lines.push(trn!(rest, "… and {n} more", "… and {n} more"));
             }
-            let (mut bytes, mut complete) = (0, true);
-            for &node in many {
-                let (_, size, done) = contents(tree, node);
-                bytes += size;
-                complete &= done;
+            if plan.complete {
+                lines.push(tr!("Together {size}", size = size).to_string());
             }
-            if complete {
-                lines.push(tr!("Together {size}", size = format::bytes(bytes)).to_string());
+            if erase {
+                trn!(many.len(), "Delete {n} item for good?", "Delete {n} items for good?")
+            } else {
+                trn!(many.len(), "Move {n} item to the Recycle Bin?", "Move {n} items to the Recycle Bin?")
             }
-            trn!(many.len(), "Move {n} item to the Recycle Bin?", "Move {n} items to the Recycle Bin?")
         }
     };
-    // Undo takes them back out of the Recycle Bin (not on macOS).
-    let note = cfg!(not(target_os = "macos")).then(|| tr!("Ctrl+Z brings it back.").to_string());
-    Question { title, lines, note }
+    let kept = (plan.kept_files > 0).then(|| {
+        trn!(
+            plan.kept_files,
+            "Only what is shown goes: {n} hidden file ({size}) stays, with the folders it is in.",
+            "Only what is shown goes: {n} hidden files ({size}) stay, with the folders they are in.",
+            size = format::bytes(plan.kept_bytes)
+        )
+    });
+    let note = if erase {
+        Some(tr!("Past the Recycle Bin – this cannot be undone.").to_string())
+    } else {
+        // Undo takes them back out of the Recycle Bin (not on macOS).
+        cfg!(not(target_os = "macos")).then(|| tr!("Ctrl+Z brings it back.").to_string())
+    };
+    Question { title, lines, kept, note, erase }
 }
 
-/// The paths of `targets` now – the tree may be a new one when the answer
+/// The paths of `entries` now – the tree may be a new one when the answer
 /// comes, its ids then mean other entries.
-pub fn paths(tree: &FsTree, targets: &[NodeId]) -> Vec<PathBuf> {
-    targets.iter().map(|&node| tree.path(node)).collect()
+pub fn paths(tree: &FsTree, entries: &[NodeId]) -> Vec<PathBuf> {
+    entries.iter().map(|&node| tree.path(node)).collect()
 }
 
 /// Asks `question`; on yes `go` runs.
@@ -96,17 +210,18 @@ pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(&m
     let go = Rc::new(go);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let go = go.clone();
-        let muted = cx.theme().muted_foreground;
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
         let body = v_flex()
             .gap_0p5()
             .text_sm()
             .children(question.lines.iter().map(|line| div().child(line.clone())))
+            .when_some(question.kept.clone(), |this, kept| this.child(div().pt_2().text_color(warning).child(kept)))
             .when_some(question.note.clone(), |this, note| this.child(div().pt_2().text_xs().text_color(muted).child(note)));
         alert
             .title(question.title.clone())
             .description(body)
             .confirm()
-            .ok_text(tr!("Move to Recycle Bin"))
+            .ok_text(if question.erase { tr!("Delete for good") } else { tr!("Move to Recycle Bin") })
             .ok_variant(ButtonVariant::Danger)
             .cancel_text(tr!("Cancel"))
             .on_ok(move |_, window, cx| {
@@ -118,13 +233,16 @@ pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(&m
 
 #[cfg(test)]
 mod tests {
-    use super::{Question, ask, question};
+    use super::{Question, ask, plan, question};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
         AppContext as _, Bounds, Context, IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds,
         WindowOptions, div, point, px, size,
     };
+    use platzwart_core::format::bytes;
+    use platzwart_core::search::Exclusions;
     use std::cell::Cell;
+    use std::collections::HashSet;
     use std::rc::Rc;
 
     struct Blank;
@@ -135,38 +253,127 @@ mod tests {
         }
     }
 
-    /// What the question says: one file, one folder with what is in it
-    /// (also what the exclusions hide), many entries listed and counted.
-    #[test]
-    fn what_the_question_says() {
-        let root = std::env::temp_dir().join(format!("platzwart-trash-question-{}", std::process::id()));
+    /// fotos/a.jpg (1000), fotos/2024/b.jpg (24), fotos/2024/c.log (500),
+    /// fotos/cache/x.log (300), 0.txt … 6.txt (1 each).
+    fn sample_tree() -> (platzwart_core::FsTree, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("platzwart-delete-plan-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("fotos/2024")).unwrap();
-        std::fs::write(root.join("fotos/a.jpg"), [0u8; 1000]).unwrap();
-        std::fs::write(root.join("fotos/2024/b.jpg"), [0u8; 24]).unwrap();
+        for (file, size) in [("fotos/a.jpg", 1000), ("fotos/2024/b.jpg", 24), ("fotos/2024/c.log", 500), ("fotos/cache/x.log", 300)] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![0u8; size]).unwrap();
+        }
         for ix in 0..7 {
             std::fs::write(root.join(format!("{ix}.txt")), "x").unwrap();
         }
         let tree = platzwart_core::scan(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
+        (tree, root)
+    }
+
+    /// Nothing hidden: what is selected goes whole, and the question says
+    /// what is in it.
+    #[test]
+    fn what_goes_whole() {
+        let (tree, root) = sample_tree();
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
 
-        let file = question(&tree, &[at("fotos/a.jpg")]);
-        assert_eq!(file.title, "Move “a.jpg” to the Recycle Bin?");
-        assert_eq!(file.lines, [platzwart_core::format::bytes(1000)]);
+        let file = [at("fotos/a.jpg")];
+        let q = question(&tree, &file, &plan(&tree, &file, None, false), false);
+        assert_eq!(q.title, "Move “a.jpg” to the Recycle Bin?");
+        assert_eq!(q.lines, [bytes(1000)]);
+        assert_eq!(q.kept, None);
 
-        let folder = question(&tree, &[at("fotos")]);
-        assert_eq!(folder.title, "Move the folder “fotos” and everything in it to the Recycle Bin?");
-        assert_eq!(folder.lines, [format!("2 files · {}", platzwart_core::format::bytes(1024))]);
+        let folder = [at("fotos")];
+        let whole = plan(&tree, &folder, None, false);
+        assert_eq!(whole.entries, folder, "the folder as one");
+        let q = question(&tree, &folder, &whole, false);
+        assert_eq!(q.title, "Move the folder “fotos” and everything in it to the Recycle Bin?");
+        assert_eq!(q.lines, [format!("4 files · {}", bytes(1824))]);
+        let q = question(&tree, &folder, &whole, true);
+        assert_eq!(q.title, "Delete the folder “fotos” and everything in it for good?");
+        assert_eq!(q.note.as_deref(), Some("Past the Recycle Bin – this cannot be undone."));
+        assert!(q.erase);
 
         let mut many: Vec<_> = (0..7).map(|ix| at(&format!("{ix}.txt"))).collect();
         many.insert(0, at("fotos"));
-        let all = question(&tree, &many);
+        let all = question(&tree, &many, &plan(&tree, &many, None, false), false);
         assert_eq!(all.title, "Move 8 items to the Recycle Bin?");
         assert_eq!(all.lines[0], "fotos/", "a folder with its slash");
         assert_eq!(all.lines.len(), 7, "five names, the rest counted, the total: {:?}", all.lines);
         assert_eq!(all.lines[5], "… and 3 more");
-        assert_eq!(all.lines[6], format!("Together {}", platzwart_core::format::bytes(1031)));
+        assert_eq!(all.lines[6], format!("Together {}", bytes(1831)));
+    }
+
+    /// The exclusions hide *.log: of "fotos" only what is shown goes – a.jpg
+    /// and b.jpg one by one; "fotos", "2024" and "cache" stay with the logs.
+    #[test]
+    fn hidden_entries_stay() {
+        let (mut tree, root) = sample_tree();
+        tree.set_exclusions(Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
+        let (folder, year, cache) = ([at("fotos")], [at("fotos/2024")], [at("fotos/cache")]);
+        let partial = plan(&tree, &folder, None, true);
+        let mut entries = partial.entries.clone();
+        entries.sort();
+        let mut expected = vec![at("fotos/a.jpg"), at("fotos/2024/b.jpg")];
+        expected.sort();
+        assert_eq!(entries, expected, "only the pictures shown");
+        assert_eq!((partial.files, partial.bytes, partial.kept_files, partial.kept_bytes), (2, 1024, 2, 800));
+        let q = question(&tree, &folder, &partial, false);
+        assert_eq!(q.title, "Move what is shown of “fotos” to the Recycle Bin?");
+        assert_eq!(q.lines, [format!("2 files · {}", bytes(1024))]);
+        assert_eq!(
+            q.kept.as_deref(),
+            Some(format!("Only what is shown goes: 2 hidden files ({}) stay, with the folders they are in.", bytes(800)).as_str())
+        );
+        let q = question(&tree, &folder, &partial, true);
+        assert_eq!(q.title, "Delete what is shown of “fotos” for good?");
+
+        // A folder with nothing hidden in it still goes whole.
+        tree.set_exclusions(Some(&Exclusions { folders: vec!["cache".into()], ..Default::default() }));
+        assert_eq!(plan(&tree, &year, None, true).entries, year);
+        // Only hidden things in it: nothing goes.
+        tree.set_exclusions(Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        assert!(plan(&tree, &cache, None, true).entries.is_empty());
+    }
+
+    /// While searching only the matches are shown: of a folder only they
+    /// go; a matching folder goes whole.
+    #[test]
+    fn while_searching_the_matches_go() {
+        let (tree, root) = sample_tree();
+        let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
+        let hits: HashSet<_> = [at("fotos/a.jpg"), at("fotos/2024")].into_iter().collect();
+        let folder = [at("fotos")];
+        let partial = plan(&tree, &folder, Some(&hits), true);
+        let mut entries = partial.entries.clone();
+        entries.sort();
+        let mut expected = vec![at("fotos/a.jpg"), at("fotos/2024")];
+        expected.sort();
+        assert_eq!(entries, expected, "the matches, a matching folder whole");
+        assert_eq!((partial.kept_files, partial.kept_bytes), (1, 300), "cache/x.log stays");
+    }
+
+    /// Deleting for good: files (also read-only ones) and folders with
+    /// everything in them; what fails is told, the rest still goes.
+    #[test]
+    fn erasing_for_good() {
+        let root = std::env::temp_dir().join(format!("platzwart-erase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ordner/innen")).unwrap();
+        std::fs::write(root.join("ordner/innen/a.txt"), "a").unwrap();
+        let locked = root.join("schreibgeschuetzt.txt");
+        std::fs::write(&locked, "b").unwrap();
+        let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&locked, permissions).unwrap();
+        let missing = root.join("gibt-es-nicht");
+
+        let result = crate::shell::erase_all(&[root.join("ordner"), locked.clone(), missing.clone()]);
+        assert!(!root.join("ordner").exists() && !locked.exists(), "gone, the read-only file too");
+        assert!(result.is_err_and(|e| e.contains("gibt-es-nicht")), "what failed is told");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn open(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
@@ -179,7 +386,7 @@ mod tests {
     }
 
     fn sample() -> Question {
-        Question { title: "Move “a.txt” to the Recycle Bin?".into(), lines: vec!["1 B".into()], note: None }
+        Question { title: "Move “a.txt” to the Recycle Bin?".into(), lines: vec!["1 B".into()], kept: None, note: None, erase: false }
     }
 
     /// Nothing goes before the answer; Esc leaves it, Enter goes on – once.

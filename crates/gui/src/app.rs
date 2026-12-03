@@ -1447,7 +1447,11 @@ impl Platzwart {
             }
             Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
             Command::Rescan => self.rescan(&[node], cx),
-            Command::Trash => self.ask_trash(&targets, window, cx),
+            // Shift+Del – or Shift with a click on "Delete" – deletes for good.
+            Command::Trash | Command::Delete => {
+                let erase = command == Command::Delete || window.modifiers().shift;
+                self.ask_delete(&targets, erase, window, cx);
+            }
             Command::Copy | Command::Cut => {
                 let cut = command == Command::Cut;
                 self.message = Some(match platzwart_shell::copy_files_to_clipboard(&paths, cut) {
@@ -1544,57 +1548,73 @@ impl Platzwart {
         .detach();
     }
 
-    /// Asks before `targets` go to the Recycle Bin (drives never do); on yes
-    /// they go – found again by their paths, the tree may be a new one then.
-    fn ask_trash(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before `targets` go – to the Recycle Bin, or for good (`erase`);
+    /// drives never do. Only what is shown goes: of a folder holding
+    /// something hidden (exclusions, or not among the matches of a search)
+    /// its entries shown, and the question says what stays. On yes they go –
+    /// found again by their paths, the tree may be a new one then.
+    fn ask_delete(&mut self, targets: &[NodeId], erase: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
+        let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
+        let filtering = self.exclusions.is_some() || hits.is_some();
         let (question, paths) = {
             let tree = tree.borrow();
             let targets: Vec<NodeId> = targets.iter().copied().filter(|&node| tree.node(node).parent != tree.root()).collect();
             if targets.is_empty() {
                 return;
             }
-            (crate::trash_dialog::question(&tree, &targets), crate::trash_dialog::paths(&tree, &targets))
+            let plan = crate::trash_dialog::plan(&tree, &targets, hits.as_ref(), filtering);
+            if plan.entries.is_empty() {
+                self.message = Some(tr!("Nothing shown to delete – what is in it is hidden.").into());
+                cx.notify();
+                return;
+            }
+            (crate::trash_dialog::question(&tree, &targets, &plan, erase), crate::trash_dialog::paths(&tree, &plan.entries))
         };
         let weak = cx.entity().downgrade();
         crate::trash_dialog::ask(question, window, cx, move |window, cx| {
-            weak.update(cx, |this, cx| {
-                let Some(tree) = this.tree.clone() else { return };
-                let targets: Vec<NodeId> = paths.iter().filter_map(|path| tree.borrow().find_path(path)).collect();
-                this.trash(&targets, window, cx);
-            })
-            .ok();
+            let paths = paths.clone();
+            weak.update(cx, |this, cx| this.delete_paths(paths, erase, window, cx)).ok();
         });
     }
 
-    fn trash(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+    /// Deletes `paths` on a thread of its own (many entries, large folders
+    /// take a while); then the tree follows what is gone.
+    fn delete_paths(&mut self, paths: Vec<PathBuf>, erase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = Some(if erase { tr!("Deleting …") } else { tr!("Moving to the Recycle Bin …") }.into());
+        cx.notify();
+        let at = undo::now();
+        let work = cx.background_executor().spawn(async move {
+            let result = if erase { shell::erase_all(&paths) } else { shell::trash_all(&paths) };
+            // What went, as the disk tells.
+            let gone: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
+            (gone, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (gone, result) = work.await;
+            this.update_in(cx, |this, window, cx| this.deleted(gone, result, erase, at, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn deleted(&mut self, gone: Vec<PathBuf>, result: Result<(), String>, erase: bool, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let mut done = 0;
-        let mut trashed = Vec::new();
-        for &node in targets {
-            if tree.borrow().node(node).parent == tree.borrow().root() {
-                continue; // Never a whole drive.
-            }
-            let path = tree.borrow().path(node);
-            match shell::trash(&path) {
-                Ok(()) => {
-                    tree.borrow_mut().remove(node);
-                    done += 1;
-                    trashed.push(path.clone());
-                }
-                Err(err) => {
-                    self.message =
-                        Some(tr!("Could not delete {path}: {error}", path = path.display(), error = err).into());
-                }
+        for path in &gone {
+            let node = tree.borrow().find_path(path);
+            if let Some(node) = node {
+                tree.borrow_mut().remove(node);
             }
         }
+        let done = gone.len();
+        self.message = Some(match result {
+            Err(err) => tr!("Not everything could be deleted: {error}", error = err).into(),
+            Ok(()) if erase => trn!(done, "{n} item deleted for good", "{n} items deleted for good").into(),
+            Ok(()) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into(),
+        });
         if done > 0 {
-            self.message =
-                Some(trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into());
-            self.history.push(
-                trn!(done, "Delete {n} item", "Delete {n} items"),
-                undo::Entry::Trashed { paths: trashed, at: undo::now() },
-            );
+            if !erase {
+                self.history.push(trn!(done, "Delete {n} item", "Delete {n} items"), undo::Entry::Trashed { paths: gone, at });
+            }
             if tree.borrow().ancestors_and_self(self.current).any(|a| tree.borrow().node(a).removed) {
                 let alive = tree.borrow().ancestors_and_self(self.current).find(|&a| !tree.borrow().node(a).removed);
                 if let Some(alive) = alive {
@@ -1603,6 +1623,7 @@ impl Platzwart {
             }
             self.tick(cx);
         }
+        cx.notify();
     }
 
     /// Explorer's rule: same drive moves, another drive copies; Ctrl forces
@@ -3535,7 +3556,7 @@ impl Platzwart {
         let copy = command("copy", IconName::Copy, tr!("Copy (Ctrl+C)"), Command::Copy, first);
         let paste = command("paste", IconName::ClipboardPaste, tr!("Paste (Ctrl+V)"), Command::Paste, in_folder.then_some(current));
         let rename = command("rename", IconName::TextCursorInput, tr!("Rename (F2)"), Command::Rename, first);
-        let delete = command("delete", IconName::Trash, tr!("Move to Recycle Bin (Del)"), Command::Trash, first);
+        let delete = command("delete", IconName::Trash, tr!("Move to Recycle Bin (Del) – Shift+Del deletes for good"), Command::Trash, first);
         let undo_label = self.history.last_label().map(|label| tr!("Undo: {action} (Ctrl+Z)", action = label));
         let undo_button = Button::new("undo")
             .ghost()

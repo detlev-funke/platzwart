@@ -2,7 +2,7 @@
 //! drives with their used and free space.
 //!
 //! Keys (Explorer): ↑ ↓ Home End (with ⇧ to extend), Ctrl+A, Enter opens,
-//! Del to the recycle bin, F2 renames, ⌫ goes up, Ctrl+C/X/V clipboard.
+//! Del to the recycle bin (Shift+Del: for good), F2 renames, ⌫ goes up, Ctrl+C/X/V clipboard.
 //!
 //! As tiles (see `tiles`), the entries are pictures in a grid: ← → ↑ ↓ move
 //! through it, Ctrl + mouse wheel changes their size.
@@ -269,6 +269,7 @@ impl FilesPanel {
             ("v", true) => (Command::Paste, Some(current_folder)),
             ("backspace", _) => (Command::Up, Some(current_folder)),
             ("enter", _) => (Command::Open, cursor),
+            ("delete", _) if shift => (Command::Delete, cursor),
             ("delete", _) => (Command::Trash, cursor),
             ("f2", _) => (Command::Rename, cursor),
             _ => return,

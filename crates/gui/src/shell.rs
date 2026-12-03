@@ -23,9 +23,46 @@ pub fn reveal(path: &Path, cx: &App) {
     cx.reveal_path(path);
 }
 
-/// Move to the recycle bin (Windows) or the trash (macOS).
-pub fn trash(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|e| e.to_string())
+/// Moves `paths` to the recycle bin (Windows) or the trash (macOS) in one
+/// go – one shell operation, quick also for many entries. Whether each
+/// went, the caller sees on disk.
+pub fn trash_all(paths: &[PathBuf]) -> Result<(), String> {
+    trash::delete_all(paths).map_err(|e| e.to_string())
+}
+
+/// Deletes `paths` for good, past the recycle bin: files (read-only ones
+/// too) and folders with everything in them; links are removed, never
+/// followed. Goes on past what fails and tells the first failure.
+pub fn erase_all(paths: &[PathBuf]) -> Result<(), String> {
+    let mut first = None;
+    for path in paths {
+        if let Err(err) = erase(path) {
+            first.get_or_insert_with(|| format!("{}: {err}", path.display()));
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+fn erase(path: &Path) -> io::Result<()> {
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_dir() {
+        return std::fs::remove_dir_all(path);
+    }
+    if kind.is_symlink() {
+        // A link to a folder is removed as a folder on Windows.
+        return std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+    }
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            // Read-only: allowed to go, as in Explorer.
+            let mut permissions = std::fs::metadata(path)?.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+            std::fs::remove_file(path)
+        }
+        other => other,
+    }
 }
 
 /// Rename within the same folder; returns the new path.
