@@ -1014,7 +1014,7 @@ impl TableDelegate for FileList {
             Some(Row::Entry(node)) => *node,
             None => return div().id(("row", row_ix)),
         };
-        let row = div().id(("row", row_ix));
+        let row = div().id(("row", row_ix)).debug_selector(move || format!("row-{row_ix}"));
         // Without separator lines the rows draw theirs invisible (the head keeps
         // its lines, which share the colour).
         let row = row.when(!crate::lines::enabled(cx), |row| row.border_color(gpui_kit::transparent_black()));
@@ -1031,6 +1031,8 @@ impl TableDelegate for FileList {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                    // The keys (↑ ↓, Enter, Delete, …) go to the list clicked.
+                    table.focus_handle(cx).focus(window, cx);
                     let list = table.delegate_mut();
                     list.press_handled = true;
                     let on_name = std::mem::take(&mut list.press_on_name);

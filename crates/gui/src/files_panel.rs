@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::actions::{SelectDown, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, SelectUp};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -113,6 +114,16 @@ impl FilesPanel {
         }
     }
 
+    /// One of the table's moves (see the actions bound in `render`) – not
+    /// while a name is edited, where they belong to its text field.
+    fn on_move_action(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.table.read(cx).delegate().is_editing() {
+            return;
+        }
+        self.move_selection(delta, false, cx);
+        cx.stop_propagation();
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         // While a name is edited in place, the keys belong to its text field;
@@ -128,7 +139,7 @@ impl FilesPanel {
         let shift = keystroke.modifiers.shift;
         let tiled = self.shows_tiles(cx);
         let columns = self.tile_columns.max(1) as isize;
-        let page = if tiled { columns * 3 } else { 20 };
+        let page = if tiled { columns * 3 } else { PAGE_ROWS };
 
         let current_folder = match self.table.read(cx).delegate().mode() {
             crate::file_list::ListMode::Folder(id) => *id,
@@ -149,22 +160,7 @@ impl FilesPanel {
             _ => None,
         };
         if let Some(delta) = movement {
-            let tile_scroll = self.tile_scroll.clone();
-            self.table.update(cx, |table, cx| {
-                if let Some(row) = table.delegate_mut().move_cursor(delta, shift) {
-                    if tiled {
-                        let list = table.delegate();
-                        let at = list.cursor().and_then(|c| list.entries().iter().position(|&e| e == c)).unwrap_or(0);
-                        tile_scroll.scroll_to_item(at / columns as usize, ScrollStrategy::Nearest);
-                    } else {
-                        let visible = table.visible_range().rows().clone();
-                        if !visible.contains(&row) || row + 1 >= visible.end {
-                            table.scroll_to_row(row, cx);
-                        }
-                    }
-                }
-                cx.notify();
-            });
+            self.move_selection(delta, shift, cx);
             cx.stop_propagation();
             return;
         }
@@ -198,6 +194,29 @@ impl FilesPanel {
             self.run(command, node, window, cx);
             cx.stop_propagation();
         }
+    }
+
+    /// ↑ ↓ (and page, Home, End): the selection moves by `delta` entries,
+    /// with `extend` (Shift) it grows; the list scrolls along.
+    fn move_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let tiled = self.shows_tiles(cx);
+        let columns = self.tile_columns.max(1);
+        let tile_scroll = self.tile_scroll.clone();
+        self.table.update(cx, |table, cx| {
+            if let Some(row) = table.delegate_mut().move_cursor(delta, extend) {
+                if tiled {
+                    let list = table.delegate();
+                    let at = list.cursor().and_then(|c| list.entries().iter().position(|&e| e == c)).unwrap_or(0);
+                    tile_scroll.scroll_to_item(at / columns, ScrollStrategy::Nearest);
+                } else {
+                    let visible = table.visible_range().rows().clone();
+                    if !visible.contains(&row) || row + 1 >= visible.end {
+                        table.scroll_to_row(row, cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
     }
 
     fn render_this_pc(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -330,6 +349,14 @@ impl Render for FilesPanel {
             // The same text size as the folder tree.
             .text_sm()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+            // The table binds ↑ ↓ Page Home End to actions of its own, which
+            // come before the keys themselves: they move our selection.
+            .capture_action(cx.listener(|this, _: &SelectUp, _, cx| this.on_move_action(-1, cx)))
+            .capture_action(cx.listener(|this, _: &SelectDown, _, cx| this.on_move_action(1, cx)))
+            .capture_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.on_move_action(-PAGE_ROWS, cx)))
+            .capture_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.on_move_action(PAGE_ROWS, cx)))
+            .capture_action(cx.listener(|this, _: &SelectFirst, _, cx| this.on_move_action(isize::MIN / 2, cx)))
+            .capture_action(cx.listener(|this, _: &SelectLast, _, cx| this.on_move_action(isize::MAX / 2, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -342,8 +369,12 @@ impl Render for FilesPanel {
                             }
                             t.focus_handle(cx).focus(window, cx);
                             cx.notify();
-                        } else if t.delegate_mut().background_pressed(event.modifiers, event.position) {
-                            cx.notify();
+                        } else {
+                            // Below the rows too: the keys go to this list.
+                            t.focus_handle(cx).focus(window, cx);
+                            if t.delegate_mut().background_pressed(event.modifiers, event.position) {
+                                cx.notify();
+                            }
                         }
                     });
                 }),
@@ -393,6 +424,9 @@ impl Render for FilesPanel {
             .children(band)
     }
 }
+
+/// Rows Page Up and Page Down move in the table.
+const PAGE_ROWS: isize = 20;
 
 /// Height of a table row (and of the header) at 100 % zoom.
 const ROW_HEIGHT: f32 = 32.0;
@@ -738,8 +772,13 @@ mod tests {
     /// As tiles, the entries of a folder are drawn in rows as wide as the
     /// panel (in a window that is never shown); a click selects one tile,
     /// Ctrl+click adds another.
+    /// The tile view is one setting for the whole app: tests that depend on
+    /// it take turns.
+    static VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[gpui_kit::test]
     fn tiles_fill_rows_and_select(cx: &mut TestAppContext) {
+        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -792,5 +831,50 @@ mod tests {
         assert_eq!(selected, 2);
         let _ = point(px(0.), px(0.));
         tiles::set_view(tiles::View::default());
+    }
+
+    /// In the table, a click on a row selects it and gives the list the
+    /// keys: ↓ and ↑ then move the selection, Shift+↓ extends it (drawn in
+    /// a window never shown).
+    #[gpui_kit::test]
+    fn arrows_move_the_selection(cx: &mut TestAppContext) {
+        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        tiles::set_view(tiles::View { tiles: false, ..tiles::view() });
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0 });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
+        let tree = Rc::new(RefCell::new(tree));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection());
+
+        let row = cx.debug_bounds("row-0").expect("rows drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected(cx), [names[0]]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), [names[1]], "↓ selects the next file");
+        cx.simulate_keystrokes("down down up");
+        assert_eq!(selected(cx), [names[2]]);
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(selected(cx), [names[2], names[3]], "Shift+↓ adds the next one");
     }
 }
