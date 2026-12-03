@@ -1072,6 +1072,11 @@ impl Platzwart {
             self.back.push(self.current);
             self.forward.clear();
         }
+        // A list from the details panel ("JPG files in …") belongs to its
+        // folder: going up (or anywhere outside it) ends it.
+        if self.search.as_ref().is_some_and(|s| s.from_details && leaves(&tree.borrow(), s.scope, node)) {
+            self.clear_search(cx);
+        }
         self.current = node;
         self.refresh_list(ix, cx);
         self.views[ix].table.update(cx, |t, cx| {
@@ -3843,4 +3848,34 @@ fn free_name(dir: &std::path::Path, name: &str) -> String {
         .map(|n| format!("{stem} ({n}){ext}"))
         .find(|candidate| !dir.join(candidate).exists())
         .unwrap_or_else(|| name.to_string())
+}
+
+/// Whether opening `node` leaves the folder `scope`: it is neither that
+/// folder nor inside it (a parent, a sibling, another drive).
+fn leaves(tree: &FsTree, scope: NodeId, node: NodeId) -> bool {
+    !tree.ancestors_and_self(node).any(|a| a == scope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leaves;
+
+    /// A list from the details panel ends where its folder is left: above
+    /// it or beside it, not below it.
+    #[test]
+    fn leaving_a_folder() {
+        let root = std::env::temp_dir().join(format!("platzwart-leaves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("fotos/2024")).unwrap();
+        std::fs::create_dir_all(root.join("musik")).unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
+        let (top, fotos) = (tree.node(tree.root()).first_child, at("fotos"));
+        assert!(!leaves(&tree, fotos, fotos), "the folder itself");
+        assert!(!leaves(&tree, fotos, at("fotos/2024")), "a folder inside");
+        assert!(leaves(&tree, fotos, top), "the parent");
+        assert!(leaves(&tree, fotos, tree.root()), "This PC");
+        assert!(leaves(&tree, fotos, at("musik")), "a sibling");
+    }
 }
