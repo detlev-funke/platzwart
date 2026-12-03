@@ -361,9 +361,13 @@ impl PreviewPanel {
     fn render_picture(&mut self, path: &Path, images: &Entity<RetainAllImageCache>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let picture = img(path.to_path_buf()).image_cache(images);
         let area = self.picture_area.clone();
+        // In full screen the picture reaches the screen's edges; in the panel
+        // it keeps a little room.
+        let room = if self.fullscreen { px(0.) } else { px(8.) };
         let fitted = || {
             let picture = img(path.to_path_buf()).image_cache(images);
-            div().size_full().p_2().child(picture.size_full().object_fit(ObjectFit::Contain)).into_any_element()
+            let picture = picture.debug_selector(|| "preview-image".into()).size_full().object_fit(ObjectFit::Contain);
+            div().size_full().p(room).child(picture).into_any_element()
         };
         let natural = images
             .update(cx, |images, cx| images.load(&Resource::Path(path.into()), window, cx))
@@ -434,11 +438,14 @@ impl PreviewPanel {
     /// At the top right: full screen on or off, and in it what a photo tells.
     fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let photo = self.fullscreen && self.shown.as_deref().is_some_and(is_photo_path);
+        let backdrop = cx.theme().background.opacity(0.75);
         h_flex()
             .absolute()
             .top_1()
             .right_1()
             .gap_0p5()
+            // On the black of full screen the buttons keep a ground of their own.
+            .when(self.fullscreen, |this| this.rounded_md().bg(backdrop))
             .when(photo, |this| {
                 this.child(
                     Button::new("preview-exif")
@@ -1247,12 +1254,16 @@ impl Render for PreviewPanel {
             }
         };
         let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_));
+        // Full screen shows pictures on black, as a slide show (text and
+        // archive tables keep the theme's ground).
+        let ground = if self.fullscreen && double_click_toggles { black() } else { theme.background };
         let panel = div()
             .id("preview-panel")
+            .debug_selector(|| "preview-panel".into())
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .bg(theme.background)
+            .bg(ground)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             // In full screen a notch of the wheel: the next or previous file
             // (text scrolls; a touchpad steps every 60 pixels).
@@ -1691,6 +1702,9 @@ mod fullscreen_tests {
         assert!(panel.read_with(cx, |p, _| p.is_fullscreen()));
         let picture = cx.debug_bounds("preview-picture").expect("the picture drawn");
         assert!(picture.size.width > px(900.) && picture.size.height > px(600.), "over the whole window: {picture:?}");
+        // Edge to edge: no room left around it (that showed as a grey frame).
+        let image = cx.debug_bounds("preview-image").expect("the image drawn");
+        assert_eq!(image, picture, "no frame around the picture in full screen");
 
         cx.simulate_keystrokes("right down left");
         assert_eq!(*events.borrow(), ["entered", "step 1", "step 1", "step -1"]);
@@ -1719,6 +1733,10 @@ mod fullscreen_tests {
         cx.simulate_keystrokes("escape");
         assert!(!panel.read_with(cx, |p, _| p.is_fullscreen()));
         assert_eq!(events.borrow().last().map(String::as_str), Some("left"));
+        cx.run_until_parked();
+        // In the panel the picture keeps a little room.
+        let (picture, image) = (cx.debug_bounds("preview-picture").unwrap(), cx.debug_bounds("preview-image").unwrap());
+        assert_eq!(image.origin.x - picture.origin.x, px(8.), "room in the panel");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
