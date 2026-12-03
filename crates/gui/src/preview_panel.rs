@@ -11,6 +11,12 @@
 //! Everything else gets its name and an "Open" button.
 //! The images next to the one shown in the list are read ahead, so
 //! arrowing through pictures shows each at once.
+//!
+//! Full screen ([F], or the button at the top right; [F] or [Esc] leave
+//! it): the preview over the whole window, the arrow keys go through the
+//! list; holding the left mouse button over a picture shows it at 100 %,
+//! moving the mouse moves the part shown; [I] shows what a photo tells
+//! (EXIF) at the top right.
 
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
@@ -33,6 +39,15 @@ use platzwart_core::format;
 use platzwart_shell::{PreviewPane, PreviewStatus};
 
 use crate::explorer_menu;
+
+pub enum PreviewEvent {
+    /// In full screen an arrow key: the next (1) or previous (-1) file of the list.
+    Step(isize),
+    /// Full screen ended: the keys go back to the list.
+    Left,
+}
+
+impl EventEmitter<PreviewEvent> for PreviewPanel {}
 
 dock_panel!(PreviewPanel, "preview", tr!("Preview"), {
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -219,6 +234,18 @@ pub struct PreviewPanel {
     images_kept: VecDeque<PathBuf>,
     /// The images next to the one shown, to read ahead.
     ahead: Vec<PathBuf>,
+    /// Shown over the whole window.
+    fullscreen: bool,
+    /// The window was in full screen already then (it stays so after).
+    was_fullscreen: bool,
+    /// The left mouse button is held over the picture, here: 100 %.
+    zoom: Option<Point<Pixels>>,
+    /// Where the picture's area was drawn last (for the 100 % view).
+    picture_area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// In full screen, what a photo tells at the top right.
+    show_exif: bool,
+    /// The file shown's modification time (what photos tell is kept by it).
+    shown_modified: Option<(PathBuf, i64)>,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
 }
@@ -241,9 +268,217 @@ impl PreviewPanel {
             images: RetainAllImageCache::new(cx),
             images_kept: VecDeque::new(),
             ahead: Vec::new(),
+            fullscreen: false,
+            was_fullscreen: false,
+            zoom: None,
+            picture_area: Rc::new(Cell::new(None)),
+            show_exif: false,
+            shown_modified: None,
             _task: None,
             _watch: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn is_fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// Over the whole window (and the window in full screen), or back.
+    pub fn set_fullscreen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fullscreen == on {
+            return;
+        }
+        self.fullscreen = on;
+        self.zoom = None;
+        if on {
+            self.was_fullscreen = window.is_fullscreen();
+            if !self.was_fullscreen {
+                window.toggle_fullscreen();
+            }
+            self.focus.focus(window, cx);
+        } else {
+            if !self.was_fullscreen && window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            cx.emit(PreviewEvent::Left);
+        }
+        cx.notify();
+    }
+
+    /// The panel's keys: [F] full screen; in it [Esc] leaves, the arrows
+    /// (on text: left and right only) go through the list, [I] shows what
+    /// a photo tells.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return;
+        }
+        let text = matches!(self.content, Content::Text { .. } | Content::Archive(_));
+        match k.key.as_str() {
+            "f" => self.set_fullscreen(!self.fullscreen, window, cx),
+            "escape" if self.fullscreen => self.set_fullscreen(false, window, cx),
+            "i" if self.fullscreen => {
+                self.show_exif = !self.show_exif;
+                cx.notify();
+            }
+            "left" | "pageup" if self.fullscreen => cx.emit(PreviewEvent::Step(-1)),
+            "right" | "pagedown" if self.fullscreen => cx.emit(PreviewEvent::Step(1)),
+            "up" if self.fullscreen && !text => cx.emit(PreviewEvent::Step(-1)),
+            "down" | "space" if self.fullscreen && !text => cx.emit(PreviewEvent::Step(1)),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// A picture: fitted into the panel – in full screen, while the left
+    /// button is held, at 100 % (one pixel of it per pixel of the screen),
+    /// the part shown following the mouse.
+    fn render_picture(&mut self, path: &Path, images: &Entity<RetainAllImageCache>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let picture = img(path.to_path_buf()).image_cache(images);
+        if !self.fullscreen {
+            return div().size_full().p_2().child(picture.size_full().object_fit(ObjectFit::Contain)).into_any_element();
+        }
+        let natural = images
+            .update(cx, |images, cx| images.load(&Resource::Path(path.into()), window, cx))
+            .and_then(Result::ok)
+            .map(|image| image.size(0));
+        let area = self.picture_area.clone();
+        let shown: AnyElement = match (self.zoom, area.get(), natural) {
+            (Some(pointer), Some(bounds), Some(natural)) => {
+                let scale = window.scale_factor();
+                let (w, h) = (px(natural.width.0 as f32 / scale), px(natural.height.0 as f32 / scale));
+                let left = zoom_offset(pointer.x, bounds.origin.x, bounds.size.width, w);
+                let top = zoom_offset(pointer.y, bounds.origin.y, bounds.size.height, h);
+                div()
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(picture.absolute().left(left).top(top).w(w).h(h))
+                    .into_any_element()
+            }
+            _ => picture.size_full().object_fit(ObjectFit::Contain).into_any_element(),
+        };
+        div()
+            .id("preview-picture")
+            .debug_selector(|| "preview-picture".into())
+            .size_full()
+            .relative()
+            .child(canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(shown)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.zoom = Some(event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.zoom.is_some() {
+                    this.zoom = (event.pressed_button == Some(MouseButton::Left)).then_some(event.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.zoom = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.zoom = None;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// At the top right: full screen on or off, and in it what a photo tells.
+    fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let photo = self.fullscreen && self.shown.as_deref().is_some_and(is_photo_path);
+        h_flex()
+            .absolute()
+            .top_1()
+            .right_1()
+            .gap_0p5()
+            .when(photo, |this| {
+                this.child(
+                    Button::new("preview-exif")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(IconName::Info))
+                        .selected(self.show_exif)
+                        .tooltip(tr!("Photo details (I)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_exif = !this.show_exif;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("preview-fullscreen")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(if self.fullscreen { IconName::Minimize } else { IconName::Maximize }))
+                    .tooltip(if self.fullscreen { tr!("Leave full screen (F or Esc)") } else { tr!("Full screen (F)") })
+                    .on_click(cx.listener(|this, _, window, cx| this.set_fullscreen(!this.fullscreen, window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// In full screen at the top right: what the photo shown tells.
+    fn render_exif(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = self.shown.clone().filter(|p| self.fullscreen && self.show_exif && is_photo_path(p))?;
+        let modified = match &self.shown_modified {
+            Some((at, modified)) if *at == path => *modified,
+            _ => {
+                let modified = modified_of(&path);
+                self.shown_modified = Some((path.clone(), modified));
+                modified
+            }
+        };
+        let photo = crate::photos::get(&path, modified, cx);
+        let theme = cx.theme();
+        let lines: Vec<String> = match &photo {
+            Some(photo) => {
+                let exposure = [
+                    photo.exposure.map(platzwart_core::photo::exposure_text),
+                    photo.aperture.map(|f| format!("f/{}", (f * 10.).round() / 10.)),
+                    photo.iso.map(|iso| format!("ISO {iso}")),
+                    photo.focal_length.map(|mm| format!("{} mm", mm.round())),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                [
+                    photo.camera.clone(),
+                    photo.lens.clone(),
+                    photo.taken.and_then(crate::photos::timestamp).map(crate::model::format_date),
+                    (!exposure.is_empty()).then_some(exposure),
+                    photo.width.zip(photo.height).map(|(w, h)| format!("{w} × {h}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+            None => vec![tr!("No details in this photo").to_string()],
+        };
+        Some(
+            v_flex()
+                .id("preview-exif-info")
+                .debug_selector(|| "preview-exif-info".into())
+                .absolute()
+                .top_10()
+                .right_2()
+                .max_w(px(360.))
+                .p_2()
+                .gap_0p5()
+                .rounded_md()
+                .bg(theme.background.opacity(0.85))
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .children(lines.into_iter().map(|line| div().child(line)))
+                .into_any_element(),
+        )
     }
 
     /// The files next to the one shown in the list (the next ones first):
@@ -832,14 +1067,17 @@ impl Render for PreviewPanel {
         };
         self.keep_images(window, cx);
         let images = self.images.clone();
+        let picture = match &self.content {
+            Content::Image(path) => Some(path.clone()),
+            _ => None,
+        };
+        let picture = picture.map(|path| self.render_picture(&path, &images, window, cx));
+        let controls = self.render_controls(cx);
+        let exif = self.render_exif(cx);
         let body: AnyElement = match &mut self.content {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
             Content::Loading => centered(div().child(tr!("Loading …")).into_any_element()).into_any_element(),
-            Content::Image(path) => div()
-                .size_full()
-                .p_2()
-                .child(img(path.clone()).image_cache(&images).size_full().object_fit(ObjectFit::Contain))
-                .into_any_element(),
+            Content::Image(_) => picture.unwrap_or_else(|| div().into_any_element()),
             Content::Text { text, language, truncated, formatted, form, editor, view } => {
                 let shown: AnyElement = if *formatted == Some(true) && *form == Some(Form::Svg) {
                     let path = self.shown.clone().unwrap_or_default();
@@ -963,8 +1201,52 @@ impl Render for PreviewPanel {
                 .into_any_element()
             }
         };
-        div().id("preview-panel").track_focus(&self.focus).size_full().child(body)
+        let panel = div()
+            .id("preview-panel")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .bg(theme.background)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+            .child(body)
+            .child(controls)
+            .children(exif);
+        if !self.fullscreen {
+            return panel.into_any_element();
+        }
+        // Over the whole window, above everything else.
+        let size = window.viewport_size();
+        div()
+            .size_full()
+            .child(deferred(anchored().position(point(px(0.), px(0.))).child(div().w(size.width).h(size.height).child(panel))).with_priority(10))
+            .into_any_element()
     }
+}
+
+/// Where a picture `length` long starts in a room `room` long (from `start`)
+/// at 100 %: centred if it fits; else the pointer's place in the room tells
+/// which part shows – at the left edge the picture's left edge, and so on.
+fn zoom_offset(pointer: Pixels, start: Pixels, room: Pixels, length: Pixels) -> Pixels {
+    if length <= room {
+        (room - length) / 2.
+    } else {
+        let share = ((pointer - start) / room).clamp(0., 1.);
+        -((length - room) * share)
+    }
+}
+
+/// Whether the file may be a photo (it may tell something about itself).
+fn is_photo_path(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| platzwart_core::photo::is_photo(&name.to_string_lossy()))
+}
+
+/// A file's modification time, as the scan keeps it (seconds since 1970).
+fn modified_of(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]
@@ -1268,6 +1550,90 @@ mod ahead_tests {
         cx.run_until_parked();
         assert!(decoded(cx) <= IMAGES_KEPT, "at most {IMAGES_KEPT} kept, not {}", decoded(cx));
         assert!(panel.read_with(cx, |p, _| p.images_kept.contains(&picture(10))), "the one shown stays");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::{PreviewEvent, PreviewPanel, zoom_offset};
+    use gpui_kit::{Focusable as _, Modifiers, MouseButton, TestAppContext, px, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// At 100 %: centred where the picture fits; else the pointer's place
+    /// in the room shows the same place of the picture.
+    #[test]
+    fn the_part_shown_follows_the_pointer() {
+        assert_eq!(zoom_offset(px(50.), px(0.), px(400.), px(200.)), px(100.), "fits: centred");
+        assert_eq!(zoom_offset(px(0.), px(0.), px(400.), px(1000.)), px(0.), "left edge: the picture's left edge");
+        assert_eq!(zoom_offset(px(400.), px(0.), px(400.), px(1000.)), px(-600.), "right edge: its right edge");
+        assert_eq!(zoom_offset(px(300.), px(100.), px(400.), px(1000.)), px(-300.), "the middle: the middle");
+    }
+
+    /// [F] puts the preview over the whole window; in it the arrows ask for
+    /// the next file, the held mouse button shows 100 %, [I] what the photo
+    /// tells, [Esc] leaves and hands the keys back (drawn in a window never
+    /// shown).
+    #[gpui_kit::test]
+    fn full_screen(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-fullscreen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A photo: a picture (PNG) does not need to be real for what it tells,
+        // a JPEG with EXIF only is enough.
+        let photo = dir.join("foto.jpg");
+        std::fs::write(&photo, platzwart_core::photo::sample_jpeg("2022:08:01 07:15:00", "Testkamera")).unwrap();
+
+        let events: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        let log = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &PreviewEvent, _| {
+                log.borrow_mut().push(match event {
+                    PreviewEvent::Step(d) => format!("step {d}"),
+                    PreviewEvent::Left => "left".into(),
+                })
+            })
+            .detach();
+        });
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        panel.update(cx, |p, cx| p.show(Some(photo.clone()), false, cx));
+        cx.update(|window, cx| panel.read(cx).focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f");
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| p.is_fullscreen()));
+        let picture = cx.debug_bounds("preview-picture").expect("the picture drawn");
+        assert!(picture.size.width > px(900.) && picture.size.height > px(600.), "over the whole window: {picture:?}");
+
+        cx.simulate_keystrokes("right down left");
+        assert_eq!(*events.borrow(), ["step 1", "step 1", "step -1"]);
+
+        cx.simulate_mouse_down(picture.center(), MouseButton::Left, Modifiers::none());
+        assert!(panel.read_with(cx, |p, _| p.zoom.is_some()), "held: 100 %");
+        cx.simulate_mouse_up(picture.center(), MouseButton::Left, Modifiers::none());
+        assert!(panel.read_with(cx, |p, _| p.zoom.is_none()));
+
+        cx.simulate_keystrokes("i");
+        let mut camera = None;
+        for _ in 0..300 {
+            cx.executor().advance_clock(crate::photos::tests_poll());
+            cx.run_until_parked();
+            camera = crate::photos::known(&photo, super::modified_of(&photo)).flatten().and_then(|p| p.camera.clone());
+            if camera.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(camera.as_deref(), Some("Testkamera"), "what the photo tells is read for the info");
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-exif-info").is_some(), "shown at the top right");
+
+        cx.simulate_keystrokes("escape");
+        assert!(!panel.read_with(cx, |p, _| p.is_fullscreen()));
+        assert_eq!(events.borrow().last().map(String::as_str), Some("left"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

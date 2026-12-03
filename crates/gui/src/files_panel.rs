@@ -32,6 +32,8 @@ use gpui_kit::component::{Selectable as _, Size, Sizable as _};
 pub enum FilesEvent {
     /// The user clicked into this panel or toggled its pin.
     Activated,
+    /// [F]: the file in the preview, over the whole window.
+    Fullscreen,
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -114,6 +116,32 @@ impl FilesPanel {
         }
     }
 
+    /// The next (`delta` 1) or previous (-1) file, past folders – the
+    /// preview in full screen goes through the list so. Stays at the ends.
+    pub fn step_to_file(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let count = self.table.read(cx).delegate().len();
+        let start = self.table.read(cx).delegate().cursor();
+        for _ in 0..count.max(1) {
+            let before = self.table.read(cx).delegate().cursor();
+            self.move_selection(delta, Move::Select, cx);
+            let now = self.table.read(cx).delegate().cursor();
+            if now.is_some_and(|n| !tree.borrow().node(n).is_dir()) {
+                return;
+            }
+            if now == before {
+                break;
+            }
+        }
+        // No file that way: back to where it was.
+        if let Some(start) = start {
+            self.table.update(cx, |t, cx| {
+                t.delegate_mut().select_only(start);
+                cx.notify();
+            });
+        }
+    }
+
     /// One of the table's moves (see the actions bound in `render`) – not
     /// while a name is edited, where they belong to its text field.
     fn on_move_action(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -183,6 +211,12 @@ impl FilesPanel {
             return;
         }
 
+        if keystroke.key == "f" && !ctrl && !shift && !keystroke.modifiers.alt {
+            cx.emit(FilesEvent::Activated);
+            cx.emit(FilesEvent::Fullscreen);
+            cx.stop_propagation();
+            return;
+        }
         let command = match (keystroke.key.as_str(), ctrl) {
             ("a", true) => {
                 self.table.update(cx, |t, cx| {
@@ -807,7 +841,7 @@ mod tests {
     /// Ctrl+click adds another.
     /// The tile view is one setting for the whole app: tests that depend on
     /// it take turns.
-    static VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[gpui_kit::test]
     fn tiles_fill_rows_and_select(cx: &mut TestAppContext) {
@@ -924,5 +958,85 @@ mod tests {
         assert_eq!(selected(cx), [names[0], names[2]], "again: it leaves");
         cx.simulate_keystrokes("down");
         assert_eq!(selected(cx), [names[2]], "a plain arrow selects again");
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_key_tests {
+    use super::{FilesEvent, FilesPanel};
+    use crate::file_list::{FileList, ListMode};
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px, size};
+    use platzwart_core::scan::Entry;
+    use platzwart_core::{FsTree, Listing, NodeKind};
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::rc::Rc;
+
+    /// [F] asks for the full screen; going through the list for it, folders
+    /// are passed, and with no file left that way it stays (drawn in a
+    /// window never shown).
+    #[gpui_kit::test]
+    fn f_and_steps_through_files(cx: &mut TestAppContext) {
+        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let entry = |name: &str, dir: Option<u32>| Entry {
+            name: name.to_string(),
+            kind: if dir.is_some() { NodeKind::Dir } else { NodeKind::File },
+            size: 10,
+            modified: 0,
+            created: 0,
+            subdir: dir,
+        };
+        tree.apply(Listing { token: 0, entries: vec![entry("a_ordner", Some(1)), entry("b.jpg", None), entry("c_ordner", Some(2)), entry("d.jpg", None)], errors: 0 });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
+        let (b, d) = (at("b.jpg"), at("d.jpg"));
+        let tree = Rc::new(RefCell::new(tree));
+        let asked = Rc::new(Cell::new(false));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        let flag = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &FilesEvent, _| {
+                if matches!(event, FilesEvent::Fullscreen) {
+                    flag.set(true);
+                }
+            })
+            .detach();
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let cursor = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.table.read(cx).delegate().cursor());
+        // Folders first: a_ordner, c_ordner, b.jpg, d.jpg – a click on b.jpg.
+        let row = cx.debug_bounds("row-2").expect("rows drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(cursor(cx), Some(b));
+        cx.simulate_keystrokes("f");
+        assert!(asked.get(), "[F] asks for the full screen");
+
+        panel.update(cx, |p, cx| p.step_to_file(1, cx));
+        assert_eq!(cursor(cx), Some(d));
+        panel.update(cx, |p, cx| p.step_to_file(1, cx));
+        assert_eq!(cursor(cx), Some(d), "the last file: it stays");
+        panel.update(cx, |p, cx| p.step_to_file(-1, cx));
+        assert_eq!(cursor(cx), Some(b));
+        panel.update(cx, |p, cx| p.step_to_file(-1, cx));
+        assert_eq!(cursor(cx), Some(b), "only folders before it: it stays");
     }
 }

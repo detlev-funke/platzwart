@@ -243,5 +243,9 @@
   "Only what the search found": "Seulement ce que la recherche a trouvé",
   "Date taken": "Date de prise de vue",
   "Camera": "Appareil photo",
-  "Dimensions": "Dimensions"
+  "Dimensions": "Dimensions",
+  "Photo details (I)": "Détails de la photo (I)",
+  "Leave full screen (F or Esc)": "Quitter le plein écran (F ou Échap)",
+  "Full screen (F)": "Plein écran (F)",
+  "No details in this photo": "Aucun détail dans cette photo"
 }

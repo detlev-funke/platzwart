@@ -35,7 +35,7 @@ use crate::search_terms::{SearchTerms, SearchTermsEvent};
 use crate::console_panel::{self, ConsolePanel};
 use crate::i18n;
 use crate::tiles;
-use crate::preview_panel::PreviewPanel;
+use crate::preview_panel::{PreviewEvent, PreviewPanel};
 use crate::remote_panel::RemotePanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::file_list::{FileList, ListMode};
@@ -355,6 +355,19 @@ impl Platzwart {
         let mut subscriptions = vec![
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
+            // Full screen: the arrows go through the list; leaving it, the keys go back to it.
+            cx.subscribe_in(&preview, window, |this, _, event: &PreviewEvent, window, cx| match event {
+                PreviewEvent::Step(delta) => {
+                    if let Some(view) = this.views.get(this.active) {
+                        view.panel.update(cx, |p, cx| p.step_to_file(*delta, cx));
+                    }
+                }
+                PreviewEvent::Left => {
+                    if let Some(table) = this.table().cloned() {
+                        window.focus(&table.focus_handle(cx), cx);
+                    }
+                }
+            }),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
                 DetailsEvent::Reveal(node) => {
                     if let Some(parent) = this.parent_of(*node) {
@@ -587,9 +600,12 @@ impl Platzwart {
             });
             panel.update(cx, |p, cx| p.set_tree(tree, drives, cx));
         }
-        self._subscriptions.push(cx.subscribe(&panel, move |this, panel, FilesEvent::Activated, cx| {
-            if let Some(ix) = this.views.iter().position(|v| v.panel == panel) {
+        self._subscriptions.push(cx.subscribe_in(&panel, window, move |this, panel, event: &FilesEvent, window, cx| {
+            if let Some(ix) = this.views.iter().position(|v| &v.panel == panel) {
                 this.activate_view(ix, cx);
+            }
+            if let FilesEvent::Fullscreen = event {
+                this.preview_fullscreen(window, cx);
             }
         }));
         self._subscriptions.push(cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
@@ -654,6 +670,13 @@ impl Platzwart {
             }
             None => self.new_view(window, cx),
         }
+    }
+
+    /// [F] in a list: its file in the preview, over the whole window.
+    fn preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_panel_open(PanelKind::Preview, true, window, cx);
+        self.update_details(cx);
+        self.preview.update(cx, |p, cx| p.set_fullscreen(true, window, cx));
     }
 
     fn update_details(&mut self, cx: &mut Context<Self>) {
