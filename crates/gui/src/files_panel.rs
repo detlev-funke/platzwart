@@ -357,6 +357,7 @@ impl FilesPanel {
         let theme = cx.theme().clone();
         let Some(tree) = self.tree.clone() else { return div().into_any_element() };
         let tree = tree.borrow();
+        let list = self.table.read(cx).delegate();
         let tiles = self.drives.iter().enumerate().map(|(ix, drive)| {
             // The node if this drive is scanned, or the folder a subst drive stands for.
             let node = tree
@@ -398,6 +399,7 @@ impl FilesPanel {
 
             h_flex()
                 .id(("drive", ix))
+                .debug_selector(move || format!("drive-{ix}"))
                 .w(px(300.))
                 .p_2()
                 .gap_3()
@@ -425,10 +427,21 @@ impl FilesPanel {
                         })
                         .child(div().text_xs().text_color(theme.muted_foreground).child(note)),
                 )
+                // Like a folder: a click selects the drive, a double-click opens it.
                 .when_some(node, |this, node| {
-                    this.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run(Command::Open, node, window, cx)
-                    }))
+                    this.when(list.is_selected(node), |this| this.bg(theme.list_active)).on_click(cx.listener(
+                        move |this, event: &ClickEvent, window, cx| {
+                            if event.click_count() >= 2 {
+                                this.run(Command::Open, node, window, cx);
+                                return;
+                            }
+                            this.table.update(cx, |t, cx| {
+                                t.focus_handle(cx).focus(window, cx);
+                                t.delegate_mut().click(node, event.modifiers());
+                                cx.notify();
+                            });
+                        },
+                    ))
                 })
         });
 
@@ -944,11 +957,13 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
 mod tests {
     use super::FilesPanel;
     use crate::file_list::{FileList, ListMode};
+    use crate::model::Command;
     use crate::tiles;
     use gpui_kit::component::table::TableState;
-    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, point, px, size};
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point, px, size};
+    use platzwart_core::browse::{DriveInfo, DriveKind};
     use platzwart_core::scan::Entry;
-    use platzwart_core::{FsTree, Listing, NodeKind};
+    use platzwart_core::{FsTree, Listing, NodeId, NodeKind};
     use std::cell::RefCell;
     use std::path::Path;
     use std::rc::Rc;
@@ -1015,6 +1030,59 @@ mod tests {
         assert_eq!(selected, 2);
         let _ = point(px(0.), px(0.));
         tiles::set_view(tiles::View::default());
+    }
+
+    /// In "This PC" a drive opens as a folder does: a click selects it, a
+    /// double-click opens it (made-up drives, drawn in a window never shown).
+    #[gpui_kit::test]
+    fn drives_open_with_a_double_click(cx: &mut TestAppContext) {
+        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        cx.update(gpui_kit::init);
+        let roots = if cfg!(windows) { ["C:\\", "D:\\"] } else { ["/", "/Volumes/Daten"] };
+        let tree = FsTree::new([(Path::new(roots[0]), "System"), (Path::new(roots[1]), "Daten")]);
+        let second = tree.find_path(Path::new(roots[1])).unwrap();
+        let tree = Rc::new(RefCell::new(tree));
+        let drive = |root: &str| DriveInfo {
+            root: root.into(),
+            label: root.to_string(),
+            kind: DriveKind::Fixed,
+            total: Some(1_000_000),
+            free: Some(400_000),
+            subst_of: None,
+            same_volume_as: None,
+        };
+        let opened: Rc<RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(0));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), roots.map(drive).to_vec(), cx);
+            let opened = opened.clone();
+            panel.set_command_handler(Rc::new(move |command, node, _, _| opened.borrow_mut().push((command, node))));
+            panel
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let at = cx.debug_bounds("drive-1").expect("the second drive drawn").center();
+        let selected = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.table.read(cx).delegate().is_selected(second));
+
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert!(opened.borrow().is_empty(), "a click does not open the drive");
+        assert!(selected(cx), "a click selects it");
+
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: at, click_count, ..Default::default() });
+            cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: at, click_count, ..Default::default() });
+        }
+        cx.run_until_parked();
+        assert_eq!(*opened.borrow(), [(Command::Open, second)], "a double-click opens it");
     }
 
     /// In the table, a click on a row selects it and gives the list the
