@@ -11,7 +11,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
@@ -93,22 +94,83 @@ impl Section {
     }
 }
 
-/// Which sections are folded or hidden; remembered.
+/// What the folders in the tree are sorted by (the drives keep their order).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SortBy {
+    #[default]
+    Name,
+    Size,
+    Files,
+    /// The newest change in the folder or anything below it.
+    Modified,
+    Created,
+}
+
+impl SortBy {
+    pub const ALL: [SortBy; 5] = [SortBy::Name, SortBy::Size, SortBy::Files, SortBy::Modified, SortBy::Created];
+
+    /// The titles of the file list's columns.
+    pub fn label(self) -> &'static str {
+        match self {
+            SortBy::Name => tr!("Name"),
+            SortBy::Size => tr!("Size"),
+            SortBy::Files => tr!("Files"),
+            SortBy::Modified => tr!("Date modified"),
+            SortBy::Created => tr!("Date created"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            SortBy::Name => "name",
+            SortBy::Size => "groesse",
+            SortBy::Files => "dateien",
+            SortBy::Modified => "geaendert",
+            SortBy::Created => "erstellt",
+        }
+    }
+
+    /// Names from A, the rest the largest, the most, the newest first.
+    pub fn descending_at_first(self) -> bool {
+        self != SortBy::Name
+    }
+}
+
+/// The tree's order: by what, and which way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Order {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+/// Which sections are folded or hidden, and the order; remembered.
 #[derive(Default)]
 struct Sections {
     folded: HashSet<Section>,
     hidden: HashSet<Section>,
+    order: Order,
 }
 
 impl Sections {
     fn load() -> Self {
-        let text = sections_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        Self::parse(&sections_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    }
+
+    fn parse(text: &str) -> Self {
         let mut sections = Self::default();
         for line in text.lines() {
             let Some((what, list)) = line.split_once('=') else { continue };
             let set = match what.trim() {
                 "eingeklappt" => &mut sections.folded,
                 "ausgeblendet" => &mut sections.hidden,
+                "sortierung" => {
+                    sections.order.by = SortBy::ALL.into_iter().find(|by| by.key() == list.trim()).unwrap_or_default();
+                    continue;
+                }
+                "absteigend" => {
+                    sections.order.descending = list.trim() == "ja";
+                    continue;
+                }
                 _ => continue,
             };
             set.extend(Section::VISITS.into_iter().filter(|s| list.split(',').any(|k| k.trim() == s.key())));
@@ -118,11 +180,16 @@ impl Sections {
 
     fn save(&self) {
         let Some(file) = sections_file().filter(|_| !cfg!(test)) else { return };
-        let keys = |set: &HashSet<Section>| Section::VISITS.into_iter().filter(|s| set.contains(s)).map(Section::key).collect::<Vec<_>>().join(",");
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, format!("eingeklappt={}\nausgeblendet={}\n", keys(&self.folded), keys(&self.hidden)));
+        let _ = std::fs::write(file, self.text());
+    }
+
+    fn text(&self) -> String {
+        let keys = |set: &HashSet<Section>| Section::VISITS.into_iter().filter(|s| set.contains(s)).map(Section::key).collect::<Vec<_>>().join(",");
+        let order = format!("sortierung={}\nabsteigend={}\n", self.order.by.key(), if self.order.descending { "ja" } else { "nein" });
+        format!("eingeklappt={}\nausgeblendet={}\n{order}", keys(&self.folded), keys(&self.hidden))
     }
 }
 
@@ -189,6 +256,15 @@ impl FolderTree {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Tests start without the user's favorites, visits and sections.
         let favorites = if cfg!(test) { Vec::new() } else { favorites::load() };
+        // The sort button in the panel's tab row.
+        let weak = cx.entity().downgrade();
+        crate::panels::set_bar(
+            cx.entity_id(),
+            Rc::new(move |_, cx| match weak.upgrade() {
+                Some(tree) => sort_button(tree, cx).into_any_element(),
+                None => div().into_any_element(),
+            }),
+        );
         Self {
             tree: None,
             resolved: vec![None; favorites.len()],
@@ -260,6 +336,19 @@ impl FolderTree {
         self.filter = filter;
         self.matched = matched;
         self.refresh(cx);
+    }
+
+    pub fn order(&self) -> Order {
+        self.sections.order
+    }
+
+    /// Sorts the folders anew (remembered).
+    pub fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
+        if self.sections.order != order {
+            self.sections.order = order;
+            self.sections.save();
+            self.refresh(cx);
+        }
     }
 
     /// The size shown for a folder: while searching, of its matches.
@@ -377,7 +466,7 @@ impl FolderTree {
             while let Some((node, depth)) = stack.pop() {
                 self.rows.push(Row::Node { node, depth });
                 if self.expanded.contains(&node) {
-                    let children = subfolders(&tree, node, self.filter.as_deref());
+                    let children = subfolders(&tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
                     stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
                 }
             }
@@ -508,7 +597,7 @@ impl FolderTree {
                     cx.stop_propagation();
                     return;
                 }
-                let children = subfolders(&tree.borrow(), node, self.filter.as_deref());
+                let children = subfolders(&tree.borrow(), node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
                 match children.first().and_then(|&c| self.node_row(c)) {
                     Some(row) => row,
                     None => return,
@@ -1040,20 +1129,72 @@ fn is_drive_or_root(tree: &FsTree, node: NodeId) -> bool {
     node == tree.root() || tree.node(node).parent == tree.root()
 }
 
-/// Subfolders of `id`, by name like Explorer, restricted to `filter` if set.
+/// Subfolders of `id` in `order` (names break ties, A first), restricted
+/// to `filter` if set; while searching (`matched`) sizes and file counts are
+/// those of the matches. The drives keep their order.
 fn subfolders(
     tree: &FsTree,
     id: NodeId,
     filter: Option<&HashSet<NodeId>>,
+    matched: Option<&HashMap<NodeId, Matched>>,
+    order: Order,
 ) -> Vec<NodeId> {
     let mut dirs: Vec<NodeId> = tree
         .live_children(id)
         .filter(|&c| tree.node(c).is_dir() && filter.is_none_or(|f| f.contains(&c)))
         .collect();
-    if id != tree.root() {
-        dirs.sort_by_cached_key(|&c| tree.name(c).to_lowercase());
+    if id == tree.root() {
+        return dirs;
+    }
+    let found = |c: NodeId| matched.and_then(|m| m.get(&c)).copied().unwrap_or(Matched { files: 0, bytes: 0 });
+    let value = |c: NodeId| -> i128 {
+        let node = tree.node(c);
+        match order.by {
+            SortBy::Name => 0,
+            SortBy::Size if matched.is_some() => found(c).bytes.into(),
+            SortBy::Size => node.size.into(),
+            SortBy::Files if matched.is_some() => found(c).files.into(),
+            SortBy::Files => node.files.into(),
+            SortBy::Modified => node.newest.max(node.modified).into(),
+            SortBy::Created => node.created.into(),
+        }
+    };
+    dirs.sort_by_cached_key(|&c| {
+        let value = value(c);
+        (if order.descending { -value } else { value }, tree.name(c).to_lowercase())
+    });
+    if order.by == SortBy::Name && order.descending {
+        dirs.reverse();
     }
     dirs
+}
+
+/// In the tree's tab row: what the folders are sorted by, as a menu.
+fn sort_button(tree: Entity<FolderTree>, cx: &App) -> impl IntoElement {
+    let order = tree.read(cx).order();
+    Button::new("tree-sort")
+        .xsmall()
+        .ghost()
+        .icon(Icon::new(IconName::ArrowDownUp))
+        .tooltip(tr!("Sort folders by: {by}", by = order.by.label()))
+        .dropdown_menu(move |menu, _, cx| {
+            let order = tree.read(cx).order();
+            let menu = SortBy::ALL.into_iter().fold(menu, |menu, by| {
+                let tree = tree.clone();
+                menu.item(PopupMenuItem::new(by.label()).checked(order.by == by).on_click(move |_, window, cx| {
+                    tree.update(cx, |t, cx| t.set_order(Order { by, descending: by.descending_at_first() }, cx));
+                    // The tab row belongs to the dock, which draws it anew.
+                    window.refresh();
+                }))
+            });
+            [(tr!("Ascending"), false), (tr!("Descending"), true)].into_iter().fold(menu.separator(), |menu, (label, down)| {
+                let tree = tree.clone();
+                menu.item(PopupMenuItem::new(label).checked(order.descending == down).on_click(move |_, window, cx| {
+                    tree.update(cx, |t, cx| t.set_order(Order { descending: down, ..t.order() }, cx));
+                    window.refresh();
+                }))
+            })
+        })
 }
 
 impl Focusable for FolderTree {
@@ -1233,6 +1374,65 @@ mod place_tests {
     /// Searching for a group (`@code`): only folders with code files show,
     /// each with the size of its code files, and a folder whose subfolders
     /// hold none has nothing to open (drawn in a window never shown).
+    /// The folders by name (A first, case aside), by size, by files – each
+    /// either way; while searching by what the matches hold. The choice is
+    /// remembered (here: written and read back as text).
+    #[gpui_kit::test]
+    fn sorting_the_folders(cx: &mut TestAppContext) {
+        use super::{Order, Sections, SortBy};
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, size) in [("alpha/a.bin", 9000), ("beta/1.txt", 10), ("beta/2.txt", 10), ("beta/3.rs", 10), ("Gamma/x.bin", 500), ("Gamma/y.bin", 500)] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'x'; size]).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let top = scanned.node(scanned.root()).first_child;
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let names = |t: &FolderTree| -> Vec<String> {
+            let data = shared.borrow();
+            t.rows.iter().filter_map(|r| if let Row::Node { node, depth: 2 } = r { Some(data.name(*node).to_string()) } else { None }).collect()
+        };
+
+        let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
+        assert!(crate::panels::bar(gpui_kit::component::dock::PanelId::from(tree.entity_id())).is_some(), "a sort button in the tab row");
+        tree.update(cx, |t, cx| {
+            t.set_tree(shared.clone(), cx);
+            t.expanded.insert(top);
+            t.refresh(cx);
+            assert_eq!(names(t), ["alpha", "beta", "Gamma"], "by name, A first");
+            let by = |by: SortBy, descending: bool| Order { by, descending };
+            t.set_order(by(SortBy::Name, true), cx);
+            assert_eq!(names(t), ["Gamma", "beta", "alpha"]);
+            t.set_order(by(SortBy::Size, true), cx);
+            assert_eq!(names(t), ["alpha", "Gamma", "beta"], "the largest first");
+            t.set_order(by(SortBy::Size, false), cx);
+            assert_eq!(names(t), ["beta", "Gamma", "alpha"]);
+            t.set_order(by(SortBy::Files, true), cx);
+            assert_eq!(names(t), ["beta", "Gamma", "alpha"], "the most files first");
+
+            // Searching for code: only beta holds some – by size of the matches,
+            // beta's one file comes before the folders without any.
+            use platzwart_core::search::{self, Exclusions, Query, SearchOptions, type_group};
+            let data = shared.borrow();
+            let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
+            let query = Query::new(&options).unwrap().unwrap();
+            let hits = search::find_by_name(&data, top, &query, &Exclusions::default(), usize::MAX);
+            let matched = Rc::new(search::matched_below(&data, &hits));
+            drop(data);
+            t.set_filter(None, Some(matched), cx);
+            t.set_order(by(SortBy::Size, true), cx);
+            assert_eq!(names(t), ["beta", "alpha", "Gamma"], "by what the matches hold, ties by name");
+        });
+
+        let kept = Sections { order: Order { by: SortBy::Modified, descending: true }, ..Default::default() };
+        assert_eq!(Sections::parse(&kept.text()).order, kept.order, "remembered");
+        assert_eq!(Sections::parse("").order, Order::default(), "at first by name");
+    }
+
     #[gpui_kit::test]
     fn search_shows_the_matches_sizes(cx: &mut TestAppContext) {
         use platzwart_core::search::{self, Exclusions, Query, SearchOptions, type_group};

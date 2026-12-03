@@ -249,5 +249,6 @@
   "Full screen (F)": "Volledig scherm (F)",
   "No details in this photo": "Geen details in deze foto",
   "Could not write the list: {error}": "Kon de lijst niet schrijven: {error}",
-  "Files on the list “{name}” – {name}.filelist in their folder": "Bestanden op de lijst ‘{name}’ – {name}.filelist in hun map"
+  "Files on the list “{name}” – {name}.filelist in their folder": "Bestanden op de lijst ‘{name}’ – {name}.filelist in hun map",
+  "Sort folders by: {by}": "Mappen sorteren op: {by}"
 }

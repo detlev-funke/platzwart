@@ -156,6 +156,7 @@ impl TabGroupRenderer for Tabs {
             .and_then(PanelHandle::of)
             .and_then(|handle| handle.toolbar_buttons(window, cx))
             .unwrap_or_default();
+        let bar = active.as_ref().and_then(|panel| panels::bar(panel.panel_id(cx))).map(|bar| bar(window, cx));
         let close = active.and_then(|panel| {
             let frame = panels::frame(panel.panel_id(cx))?;
             Some(
@@ -183,6 +184,7 @@ impl TabGroupRenderer for Tabs {
             .when(!buttons.is_empty(), |this| {
                 this.child(h_flex().h_full().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
             })
+            .children(bar.map(|bar| h_flex().h_full().items_center().child(bar)))
             .children(tabs)
             .child(space)
             .child(h_flex().h_full().px_1().children(close))
@@ -365,6 +367,8 @@ mod tests {
                     probes[0].entity_id(),
                     PanelFrame { title: "Probe", on_close: Rc::new(move |_, _| counter.set(counter.get() + 1)), roams },
                 );
+                // Controls of its own (a menu button, say) in the tab row.
+                panels::set_bar(probes[0].entity_id(), Rc::new(|_, _| gpui_kit::component::button::Button::new("probe-bar").into_any_element()));
                 let dock = cx.new(|cx| {
                     let skin = DockSkin::new(cx);
                     DockArea::new("test", Some(1), window, cx).with_renderer(Skin::new(skin))
@@ -388,6 +392,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("panel-grip").is_some());
             assert!(window.try_find("panel-title").is_some(), "a panel alone shows its title");
+            assert!(window.try_find("probe-bar").is_some(), "the panel's own controls in the row");
             assert!(window.try_find(("tab", 0usize)).is_none());
             window.click("panel-close", cx);
         })

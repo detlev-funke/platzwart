@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::dock::PanelId;
-use gpui_kit::{App, EntityId, Window};
+use gpui_kit::{AnyElement, App, EntityId, Window};
 
 /// `dock_panel!(Type, "id", title)`: the id is stable; the title, usually a
 /// `tr!` call, is shown (and evaluated each time, so it follows the language).
@@ -62,8 +62,22 @@ pub struct PanelFrame {
     pub roams: bool,
 }
 
+/// Builds a panel's own controls for its tab row – a button with a menu,
+/// say, which the dock's `toolbar_buttons` (plain buttons) cannot be.
+pub type BarBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 thread_local! {
     static FRAMES: RefCell<HashMap<PanelId, PanelFrame>> = RefCell::new(HashMap::new());
+    static BARS: RefCell<HashMap<PanelId, BarBuilder>> = RefCell::new(HashMap::new());
+}
+
+/// Gives `panel` (its entity id) controls of its own in the tab row.
+pub fn set_bar(panel: EntityId, bar: BarBuilder) {
+    BARS.with(|bars| bars.borrow_mut().insert(PanelId::from(panel), bar));
+}
+
+pub fn bar(panel: PanelId) -> Option<BarBuilder> {
+    BARS.with(|bars| bars.borrow().get(&panel).cloned())
 }
 
 /// Makes `panel` (its entity id) closable from the tab row.
