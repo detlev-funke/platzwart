@@ -1,8 +1,8 @@
 //! The context menu of files and folders (file list and folder tree), laid
 //! out like Windows 11's: the everyday commands as a row of symbols on top
 //! (cut, copy, paste, rename, delete), then opening (with the programs the
-//! user added), then Explorer's own entries (also those of installed
-//! programs), then paths and archives, "New" and the properties.
+//! user added), then paths and archives, then Explorer's own entries (also
+//! those of installed programs), "New" and the properties.
 //!
 //! A right-click on an entry opens the menu about it (see `menu_custom`):
 //! what is hidden there is left out here.
@@ -34,7 +34,7 @@ pub struct Target {
 }
 
 /// The menu for `target`. `explorer`: Explorer's entries for it (see
-/// `explorer_menu::items`), shown as the second group.
+/// `explorer_menu::items`), shown below paths and archives.
 pub fn build(
     menu: PopupMenu,
     target: Target,
@@ -88,11 +88,6 @@ pub fn build(
     }
     items.push(simple(Own::Console, IconName::SquareTerminal, Command::OpenConsole));
     items.push(simple(Own::Terminal, IconName::AppWindow, Command::OpenTerminal));
-    // Explorer's entries right below: what installed programs offer.
-    if !explorer.is_empty() {
-        items.push(Some(PopupMenuItem::separator()));
-        items.extend(explorer.into_iter().map(Some));
-    }
     // Paths and archives.
     items.push(Some(PopupMenuItem::separator()));
     items.push(simple(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath));
@@ -107,6 +102,11 @@ pub fn build(
     }
     if target.is_dir {
         items.push(simple(Own::Rescan, IconName::RefreshCw, Command::Rescan));
+    }
+    // Then Explorer's entries: what installed programs offer.
+    if !explorer.is_empty() {
+        items.push(Some(PopupMenuItem::separator()));
+        items.extend(explorer.into_iter().map(Some));
     }
     if let Some(new_item) = new_item.filter(|_| !menu_custom::own_hidden(Own::New)) {
         items.push(Some(PopupMenuItem::separator()));
@@ -157,4 +157,61 @@ fn symbol_row(node: NodeId, is_dir: bool, handler: CommandHandler) -> Option<Pop
             menu_custom::symbol(own, button)
         }))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Target, build};
+    use crate::menu_custom::{self, Entry, Own};
+    use crate::shell;
+    use gpui_kit::component::menu::ContextMenuExt as _;
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext,
+        Window, div, px, size,
+    };
+    use std::rc::Rc;
+
+    struct Root;
+
+    impl Render for Root {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(div().id("trigger").debug_selector(|| "trigger".into()).size(px(200.)).context_menu(|menu, _, _| {
+                    let target =
+                        Target { node: 0, is_dir: false, is_drive: false, can_pin: false, extract_to: Some("Bilder".into()), decrypt: false };
+                    let explorer = vec![menu_custom::item(Entry::explorer("Senden an", None), "Senden an", None, None)];
+                    build(menu, target, Rc::new(|_, _, _, _| {}), None, explorer)
+                }))
+                .child(menu_custom::overlay(window))
+        }
+    }
+
+    /// Opening, then paths and archives, then Explorer's entries, then the
+    /// properties – top to bottom (in a window never shown).
+    #[gpui_kit::test]
+    fn archives_above_explorer(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Root);
+        cx.simulate_resize(size(px(800.), px(900.)));
+        cx.run_until_parked();
+        let trigger = cx.debug_bounds("trigger").expect("trigger drawn").center();
+        cx.simulate_mouse_down(trigger, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(trigger, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+
+        let mut order = vec![Own::Terminal.label(), Own::CopyPath.label(), Own::Archive.label(), Own::ExtractHere.label()];
+        order.push("Senden an".into());
+        if shell::HAS_PROPERTIES {
+            order.push(Own::Properties.label());
+        }
+        let tops: Vec<_> = order
+            .iter()
+            .map(|label| {
+                let selector: &'static str = format!("menu-entry-{label}").leak();
+                cx.debug_bounds(selector).unwrap_or_else(|| panic!("{label} in the menu")).top()
+            })
+            .collect();
+        assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{order:?} top to bottom: {tops:?}");
+    }
 }
