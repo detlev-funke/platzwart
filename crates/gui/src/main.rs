@@ -60,6 +60,10 @@ fn main() {
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
         i18n::init();
+        // Started with administrator rights ("Open as administrator"): read
+        // every folder, past its permissions – else most locked ones (System
+        // Volume Information, other users' folders) stay locked even so.
+        shell::enable_backup_reading();
 
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

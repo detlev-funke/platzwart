@@ -127,6 +127,45 @@ mod windows {
         unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
     }
 
+    /// Switches the backup privilege on for this process, if its token has
+    /// it (with administrator rights): folders then read whatever their
+    /// permissions say – System Volume Information, other users' folders.
+    /// Reading only: the restore privilege (writing past them) stays off.
+    /// `false` if the token does not have it.
+    pub fn enable_backup_reading() -> std::io::Result<bool> {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID};
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+            TOKEN_PRIVILEGES, TOKEN_QUERY,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let name = wide("SeBackupPrivilege");
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut luid = LUID { LowPart: 0, HighPart: 0 };
+        // SAFETY: plain out-parameters; the token handle is closed below.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let result = if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+                };
+                if AdjustTokenPrivileges(token, 0, &privileges, 0, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    // It "succeeds" without the privilege too, and says so here.
+                    Ok(GetLastError() != ERROR_NOT_ALL_ASSIGNED)
+                }
+            };
+            CloseHandle(token);
+            result
+        }
+    }
+
     pub fn open_elevated(path: &Path) -> std::io::Result<()> {
         use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -206,6 +245,20 @@ pub fn can_elevate() -> bool {
     }
 }
 
+/// With administrator rights: lets this process read every folder, past
+/// its permissions (the backup privilege; reading only). Without them
+/// nothing changes. Whether it is on now.
+pub fn enable_backup_reading() -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_elevated() && windows::enable_backup_reading().unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Starts Platzwart once more, with administrator rights, showing `path`;
 /// Windows asks first (User Account Control). `Interrupted` if the user
 /// said no there.
@@ -248,6 +301,16 @@ pub fn properties(path: &Path) {
 mod tests {
     use super::{is_locked, program_command, quoted_argument};
     use std::path::{Path, PathBuf};
+
+    /// The backup privilege is switched on exactly with administrator
+    /// rights (tests run without: the token lacks it, nothing changes).
+    #[cfg(windows)]
+    #[test]
+    fn backup_reading_only_with_administrator_rights() {
+        let elevated = super::windows::is_elevated();
+        assert_eq!(super::windows::enable_backup_reading().unwrap(), elevated);
+        assert_eq!(super::enable_backup_reading(), elevated);
+    }
 
     /// A program added to the menu gets the selection as its arguments and
     /// starts in the folder of the first (nothing is started here).
