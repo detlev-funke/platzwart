@@ -1,5 +1,6 @@
 //! The context menu of files and folders, made one's own. A right-click on
-//! one of its entries opens a small menu about that entry:
+//! one of its entries (the rows of submenus included) opens a small menu
+//! about that entry:
 //!
 //! - hide it – Platzwart's own entries as well as Explorer's (an entry in
 //!   one of Explorer's submenus can take its whole submenu along);
@@ -201,6 +202,8 @@ thread_local! {
     static PICTURES: RefCell<HashMap<PathBuf, Arc<RenderImage>>> = RefCell::new(HashMap::new());
     /// The menu about an entry, while it is open.
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// The entries of the context menu as drawn last, in that order.
+    static ROWS: RefCell<Vec<Row>> = const { RefCell::new(Vec::new()) };
 }
 
 fn change(f: impl FnOnce(&mut Custom)) {
@@ -383,8 +386,10 @@ pub fn item(entry: Entry, label: impl Into<SharedString>, icon: Option<Icon>, pi
     let element = PopupMenuItem::element(move |_, _| {
         let entry = entry.clone();
         let selector = format!("menu-entry-{}", entry.label);
+        let within = entry.within.clone();
         h_flex()
             .debug_selector(|| selector)
+            .relative()
             .flex_1()
             .min_h(rems(1.625))
             // Over the column of symbols and the item's edges, so a
@@ -396,6 +401,8 @@ pub fn item(entry: Entry, label: impl Into<SharedString>, icon: Option<Icon>, pi
             .gap_x_1()
             .children(picture.clone().map(|picture| img(picture).size(rems(0.75)).ml(rems(-1.0)).flex_shrink_0()))
             .child(label.clone())
+            // Where it is drawn, for the rows of submenus in between.
+            .child(canvas(move |bounds, window, _| drawn(bounds, within, window), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
                 open(entry.clone(), event.position, window, cx);
@@ -475,17 +482,115 @@ fn is_open() -> bool {
     OPEN.with(|open| open.borrow().is_some())
 }
 
-/// The menu about an entry, to be drawn by the window's root view.
-pub fn overlay() -> Option<AnyElement> {
-    OPEN.with(|open| {
+/// The menu about an entry, drawn above the context menu, and the
+/// right-click on the row of a submenu: to be drawn by the window's root
+/// view (as its last child), every time it is drawn.
+pub fn overlay(window: &Window) -> AnyElement {
+    let id = window.window_handle().window_id();
+    // A new frame: the context menu's entries are drawn again, if it is open.
+    ROWS.with(|rows| rows.borrow_mut().retain(|row| row.window != id));
+    let menu = OPEN.with(|open| {
         let open = open.borrow();
         let open = open.as_ref()?;
         Some(
             deferred(anchored().position(open.position).snap_to_window_with_margin(px(8.)).child(open.menu.clone()))
-                .with_priority(gpui_kit::base::POPUP_PRIORITY + 10)
-                .into_any_element(),
+                .with_priority(gpui_kit::base::POPUP_PRIORITY + 10),
         )
+    });
+    // Everything else under the pointer had its turn: a right-click no entry
+    // took is on the row of a submenu, maybe.
+    let listener = canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || event.button != MouseButton::Right {
+                    return;
+                }
+                if let Some(entry) = submenu_at(id, event.position) {
+                    cx.stop_propagation();
+                    open(entry, event.position, window, cx);
+                }
+            });
+        },
+    );
+    div().absolute().top_0().left_0().size_full().child(listener.size_full()).children(menu).into_any_element()
+}
+
+/// One of the entries drawn (by `item`), as far as finding the rows of
+/// submenus between them goes: gpui-component draws those rows itself, and
+/// nothing hears a right-click on them.
+struct Row {
+    window: WindowId,
+    bounds: Bounds<Pixels>,
+    /// The submenu the entry is in (`Entry::within`).
+    within: Option<(String, String)>,
+}
+
+fn drawn(bounds: Bounds<Pixels>, within: Option<(String, String)>, window: &Window) {
+    let window = window.window_handle().window_id();
+    ROWS.with(|rows| rows.borrow_mut().push(Row { window, bounds, within }));
+}
+
+/// The submenu whose row is at `at`, as an entry of the menu it is in.
+///
+/// A submenu opens as soon as the pointer is on its row, and closes once it
+/// is on another one – so a right-click that hits none of the entries drawn,
+/// but lies in a menu with one of its submenus open, is on that submenu's
+/// row: if there is room for a row there between the entries (not just for
+/// a separator), or, above the first or below the last entry, where the
+/// submenu starts next to it.
+fn submenu_at(window: WindowId, at: Point<Pixels>) -> Option<Entry> {
+    ROWS.with(|rows| {
+        let rows = rows.borrow();
+        let rows: Vec<&Row> = rows.iter().filter(|row| row.window == window).collect();
+        if rows.iter().any(|row| row.bounds.contains(&at)) {
+            return None;
+        }
+        // The menus, in the order drawn: each submenu after the menu it is in.
+        struct Menu<'a> {
+            within: &'a Option<(String, String)>,
+            entries: Vec<Bounds<Pixels>>,
+        }
+        let mut menus: Vec<Menu> = Vec::new();
+        for row in rows {
+            match menus.last_mut() {
+                Some(menu) if *menu.within == row.within && (menu.entries[0].right() - row.bounds.right()).abs() < px(1.) => {
+                    menu.entries.push(row.bounds);
+                }
+                _ => menus.push(Menu { within: &row.within, entries: vec![row.bounds] }),
+            }
+        }
+        // From the one drawn last, which is on top.
+        (0..menus.len().saturating_sub(1)).rev().find_map(|ix| {
+            let (menu, submenu) = (&menus[ix], &menus[ix + 1]);
+            let (key, label) = submenu.within.clone()?;
+            on_row_between(&menu.entries, submenu.entries[0], at)
+                .then(|| Entry { key: Some(key), label, within: menu.within.clone(), program: None })
+        })
     })
+}
+
+/// Whether `at` is on the row of a submenu among `entries` (top to bottom),
+/// whose first entry is `first`.
+fn on_row_between(entries: &[Bounds<Pixels>], first: Bounds<Pixels>, at: Point<Pixels>) -> bool {
+    let height = entries.iter().map(|e| e.size.height).fold(Pixels::MAX, Pixels::min);
+    let left = entries.iter().map(|e| e.left()).fold(Pixels::MAX, Pixels::min);
+    if at.x < left || at.x >= entries[0].right() {
+        return false;
+    }
+    if let Some(pair) = entries.windows(2).find(|pair| at.y >= pair[0].bottom() && at.y < pair[1].top()) {
+        // A separator leaves less room.
+        return pair[1].top() - pair[0].bottom() >= height * 0.75;
+    }
+    let (top, bottom) = (entries[0].top(), entries[entries.len() - 1].bottom());
+    // The submenu starts at the top of its row, its first entry hardly lower.
+    let starts = |row_top: Pixels| (first.top() - row_top).abs() <= height * 0.3;
+    let gap = height * 0.1;
+    if at.y < top {
+        at.y >= top - gap - height && starts(top - gap - height)
+    } else {
+        at.y >= bottom && at.y < bottom + gap + height && starts(bottom + gap)
+    }
 }
 
 /// A choice was made: the context menu closes too.
@@ -575,8 +680,8 @@ mod tests {
         own_hidden, programs, remove_program, show, show_all,
     };
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+        App, Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Point,
+        Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
     };
     use std::path::PathBuf;
 
@@ -650,7 +755,7 @@ mod tests {
 
         struct Root;
         impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .size_full()
                     .child(
@@ -660,7 +765,7 @@ mod tests {
                             })
                         }),
                     )
-                    .children(overlay())
+                    .child(overlay(window))
             }
         }
         let (_, cx) = cx.add_window_view(|_, _| Root);
@@ -711,6 +816,92 @@ mod tests {
         right_click(cx, trigger.center());
         assert!(cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some());
         assert!(cx.debug_bounds(rescan).is_none(), "hidden");
+        show_all();
+    }
+
+    /// A right-click on the row of a submenu (drawn by gpui-component) opens
+    /// the menu about the submenu: between entries as well as below the
+    /// last one. On a separator nothing opens (in a window never shown).
+    #[gpui_kit::test]
+    fn the_menu_about_a_submenu(cx: &mut TestAppContext) {
+        use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+        cx.update(gpui_kit::init);
+
+        /// Explorer's way: the submenu `name`, with the one entry `entry`.
+        fn submenu(menu: PopupMenu, name: &'static str, entry: &'static str, window: &mut Window, cx: &mut App) -> PopupMenu {
+            if explorer_hidden(name) {
+                return menu;
+            }
+            let submenu = PopupMenu::build(window, cx, move |menu, _, _| menu.item(item(Entry::explorer(entry, Some(name)), entry, None, None)));
+            menu.item(PopupMenuItem::submenu(name, submenu))
+        }
+        fn own(own: Own) -> PopupMenuItem {
+            item(Entry::own(own, own.label()), own.label(), None, None)
+        }
+        struct Root;
+        impl Render for Root {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    // "Bibliothek ▸" between "Open" and – after a separator – "Rescan".
+                    .child(div().id("between").debug_selector(|| "between".into()).size(px(200.)).context_menu(|menu, window, cx| {
+                        submenu(menu.item(own(Own::Open)), "Bibliothek", "Musik", window, cx).separator().item(own(Own::Rescan))
+                    }))
+                    // "Senden an ▸" last.
+                    .child(div().id("last").debug_selector(|| "last".into()).size(px(200.)).context_menu(|menu, window, cx| {
+                        submenu(menu.item(own(Own::Open)).item(own(Own::Rescan)), "Senden an", "Ziel", window, cx)
+                    }))
+                    .child(overlay(window))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Root);
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+
+        let right_click = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let point = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let open_entry: &'static str = format!("menu-entry-{}", Own::Open.label()).leak();
+        let rescan: &'static str = format!("menu-entry-{}", Own::Rescan.label()).leak();
+
+        let trigger = cx.debug_bounds("between").unwrap();
+        right_click(cx, trigger.center());
+        let (first, after) = (cx.debug_bounds(open_entry).expect("context menu open"), cx.debug_bounds(rescan).unwrap());
+        let row = gpui_kit::point(first.center().x, first.bottom() + px(10.));
+        point(cx, row);
+        assert!(cx.debug_bounds("menu-entry-Musik").is_some(), "the submenu opens");
+        // The separator right above "Rescan": the submenu closes, nothing opens.
+        let separator = gpui_kit::point(first.center().x, after.top() - px(5.));
+        point(cx, separator);
+        right_click(cx, separator);
+        assert!(!is_open() && cx.debug_bounds(open_entry).is_some());
+        point(cx, row);
+        right_click(cx, row);
+        assert!(is_open(), "the menu about the submenu opens");
+        // Its first entry: "Hide “Bibliothek”".
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(explorer_hidden("Bibliothek") && !explorer_hidden("Musik"));
+        assert!(!is_open() && cx.debug_bounds(open_entry).is_none(), "both menus closed");
+
+        let trigger = cx.debug_bounds("last").unwrap();
+        right_click(cx, trigger.center());
+        let last = cx.debug_bounds(rescan).expect("context menu open");
+        let row = gpui_kit::point(last.center().x, last.bottom() + px(12.));
+        point(cx, row);
+        assert!(cx.debug_bounds("menu-entry-Ziel").is_some(), "the submenu opens");
+        right_click(cx, row);
+        assert!(is_open());
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(explorer_hidden("Senden an"));
         show_all();
     }
 }

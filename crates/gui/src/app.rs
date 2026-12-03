@@ -4127,7 +4127,7 @@ impl Render for Platzwart {
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
             // The menu about a context menu entry, above everything.
-            .children(crate::menu_custom::overlay())
+            .child(crate::menu_custom::overlay(window))
             .into_any_element()
     }
 }
