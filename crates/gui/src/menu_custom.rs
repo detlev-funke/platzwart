@@ -430,7 +430,12 @@ struct Open {
 }
 
 fn open(entry: Entry, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let primary = window.focused(cx).map(|focus| focus.downgrade());
+    // Right-clicked while the menu about another entry is open: that one
+    // closes (and has the focus still), the context menu stays the same.
+    let primary = match OPEN.with(|open| open.borrow().as_ref().map(|o| o.primary.clone())) {
+        Some(primary) => primary,
+        None => window.focused(cx).map(|focus| focus.downgrade()),
+    };
     let acted = Rc::new(Cell::new(false));
     let menu = {
         let acted = acted.clone();
@@ -679,6 +684,21 @@ mod tests {
         assert!(!is_open());
         assert!(cx.debug_bounds(rescan).is_some(), "the context menu stays");
 
+        // From one entry's menu to the next one's: Esc still leads back to
+        // the context menu, which then has the keys (Esc closes it).
+        let open_entry = cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).unwrap();
+        right_click(cx, entry.center());
+        right_click(cx, open_entry.center());
+        assert!(is_open());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_open() && cx.debug_bounds(rescan).is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(rescan).is_none(), "the context menu had the keys");
+
+        right_click(cx, trigger.center());
+        let entry = cx.debug_bounds(rescan).expect("context menu open again");
         right_click(cx, entry.center());
         assert!(is_open());
         // Its first entry: "Hide “Rescan”".
