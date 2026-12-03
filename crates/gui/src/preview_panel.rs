@@ -16,7 +16,9 @@
 //! it): the preview over the whole window, the arrow keys go through the
 //! list; holding the left mouse button over a picture shows it at 100 %,
 //! moving the mouse moves the part shown; [I] shows what a photo tells
-//! (EXIF) at the top right.
+//! (EXIF) at the top right. A double click on the preview goes to full
+//! screen and back. What a photo tells also shows while the mouse is at
+//! the middle of the picture's right edge.
 
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
@@ -43,6 +45,8 @@ use crate::explorer_menu;
 pub enum PreviewEvent {
     /// In full screen an arrow key: the next (1) or previous (-1) file of the list.
     Step(isize),
+    /// Full screen began: the app shows nothing but the preview.
+    Entered,
     /// Full screen ended: the keys go back to the list.
     Left,
     /// The file shown was marked on a list (or taken off) – or, with a
@@ -247,6 +251,11 @@ pub struct PreviewPanel {
     picture_area: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// In full screen, what a photo tells at the top right.
     show_exif: bool,
+    /// The mouse is at the middle of the picture's right edge: what the
+    /// photo tells shows there.
+    exif_hover: bool,
+    /// A touchpad's scrolling not yet a step (in full screen).
+    wheel_rest: f32,
     /// The file shown's modification time (what photos tell is kept by it).
     shown_modified: Option<(PathBuf, i64)>,
     _task: Option<Task<()>>,
@@ -276,13 +285,14 @@ impl PreviewPanel {
             zoom: None,
             picture_area: Rc::new(Cell::new(None)),
             show_exif: false,
+            exif_hover: false,
+            wheel_rest: 0.,
             shown_modified: None,
             _task: None,
             _watch: None,
         }
     }
 
-    #[cfg(test)]
     pub fn is_fullscreen(&self) -> bool {
         self.fullscreen
     }
@@ -300,6 +310,7 @@ impl PreviewPanel {
                 window.toggle_fullscreen();
             }
             self.focus.focus(window, cx);
+            cx.emit(PreviewEvent::Entered);
         } else {
             if !self.was_fullscreen && window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -349,15 +360,16 @@ impl PreviewPanel {
     /// the part shown following the mouse.
     fn render_picture(&mut self, path: &Path, images: &Entity<RetainAllImageCache>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let picture = img(path.to_path_buf()).image_cache(images);
-        if !self.fullscreen {
-            return div().size_full().p_2().child(picture.size_full().object_fit(ObjectFit::Contain)).into_any_element();
-        }
+        let area = self.picture_area.clone();
+        let fitted = || {
+            let picture = img(path.to_path_buf()).image_cache(images);
+            div().size_full().p_2().child(picture.size_full().object_fit(ObjectFit::Contain)).into_any_element()
+        };
         let natural = images
             .update(cx, |images, cx| images.load(&Resource::Path(path.into()), window, cx))
             .and_then(Result::ok)
             .map(|image| image.size(0));
-        let area = self.picture_area.clone();
-        let shown: AnyElement = match (self.zoom, area.get(), natural) {
+        let shown: AnyElement = match (self.zoom.filter(|_| self.fullscreen), area.get(), natural) {
             (Some(pointer), Some(bounds), Some(natural)) => {
                 let scale = window.scale_factor();
                 let (w, h) = (px(natural.width.0 as f32 / scale), px(natural.height.0 as f32 / scale));
@@ -370,7 +382,7 @@ impl PreviewPanel {
                     .child(picture.absolute().left(left).top(top).w(w).h(h))
                     .into_any_element()
             }
-            _ => picture.size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            _ => fitted(),
         };
         div()
             .id("preview-picture")
@@ -382,13 +394,29 @@ impl PreviewPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.zoom = Some(event.position);
-                    cx.notify();
+                    // Held in full screen: 100 % (a double click is the panel's).
+                    if this.fullscreen && event.click_count < 2 {
+                        this.zoom = Some(event.position);
+                        this.exif_hover = false;
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.zoom.is_some() {
                     this.zoom = (event.pressed_button == Some(MouseButton::Left)).then_some(event.position);
+                    cx.notify();
+                    return;
+                }
+                let hover = this.picture_area.get().is_some_and(|bounds| at_exif_edge(bounds, event.position));
+                if hover != this.exif_hover {
+                    this.exif_hover = hover;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.exif_hover {
+                    this.exif_hover = false;
                     cx.notify();
                 }
             }))
@@ -438,7 +466,9 @@ impl PreviewPanel {
 
     /// In full screen at the top right: what the photo shown tells.
     fn render_exif(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let path = self.shown.clone().filter(|p| self.fullscreen && self.show_exif && is_photo_path(p))?;
+        let pinned = self.fullscreen && self.show_exif;
+        let hovered = self.exif_hover && self.zoom.is_none() && matches!(self.content, Content::Image(_));
+        let path = self.shown.clone().filter(|p| (pinned || hovered) && is_photo_path(p))?;
         let modified = match &self.shown_modified {
             Some((at, modified)) if *at == path => *modified,
             _ => {
@@ -474,13 +504,9 @@ impl PreviewPanel {
             }
             None => vec![tr!("No details in this photo").to_string()],
         };
-        Some(
-            v_flex()
+        let info = v_flex()
                 .id("preview-exif-info")
                 .debug_selector(|| "preview-exif-info".into())
-                .absolute()
-                .top_10()
-                .right_2()
                 .max_w(px(360.))
                 .p_2()
                 .gap_0p5()
@@ -489,9 +515,13 @@ impl PreviewPanel {
                 .border_1()
                 .border_color(theme.border)
                 .text_xs()
-                .children(lines.into_iter().map(|line| div().child(line)))
-                .into_any_element(),
-        )
+                .children(lines.into_iter().map(|line| div().child(line)));
+        Some(if pinned {
+            div().absolute().top_10().right_2().child(info).into_any_element()
+        } else {
+            // Where the mouse is: at the middle of the right edge.
+            v_flex().absolute().top_0().bottom_0().right_2().justify_center().child(info).into_any_element()
+        })
     }
 
     /// The files next to the one shown in the list (the next ones first):
@@ -1216,6 +1246,7 @@ impl Render for PreviewPanel {
                 .into_any_element()
             }
         };
+        let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_));
         let panel = div()
             .id("preview-panel")
             .track_focus(&self.focus)
@@ -1223,19 +1254,46 @@ impl Render for PreviewPanel {
             .relative()
             .bg(theme.background)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+            // In full screen a notch of the wheel: the next or previous file
+            // (text scrolls; a touchpad steps every 60 pixels).
+            .when(self.fullscreen && double_click_toggles, |this| {
+                this.on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    if this.zoom.is_some() {
+                        return;
+                    }
+                    let step = match event.delta {
+                        ScrollDelta::Lines(lines) => lines.y,
+                        ScrollDelta::Pixels(pixels) => {
+                            this.wheel_rest += f32::from(pixels.y);
+                            let steps = (this.wheel_rest / 60.).trunc();
+                            this.wheel_rest -= steps * 60.;
+                            steps
+                        }
+                    };
+                    if step != 0. {
+                        cx.emit(PreviewEvent::Step(if step > 0. { -1 } else { 1 }));
+                        cx.stop_propagation();
+                    }
+                }))
+            })
+            // A double click: full screen and back (text keeps its own: words).
+            .when(double_click_toggles, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        if event.click_count == 2 {
+                            this.zoom = None;
+                            this.set_fullscreen(!this.fullscreen, window, cx);
+                        }
+                    }),
+                )
+            })
             .child(body)
             .children(marks.map(|marks| div().id("preview-marks").debug_selector(|| "preview-marks".into()).absolute().top_1().left_1().child(marks)))
             .child(controls)
             .children(exif);
-        if !self.fullscreen {
-            return panel.into_any_element();
-        }
-        // Over the whole window, above everything else.
-        let size = window.viewport_size();
-        div()
-            .size_full()
-            .child(deferred(anchored().position(point(px(0.), px(0.))).child(div().w(size.width).h(size.height).child(panel))).with_priority(10))
-            .into_any_element()
+        // In full screen the app shows nothing else: the panel is the window.
+        panel.into_any_element()
     }
 }
 
@@ -1249,6 +1307,15 @@ fn zoom_offset(pointer: Pixels, start: Pixels, room: Pixels, length: Pixels) -> 
         let share = ((pointer - start) / room).clamp(0., 1.);
         -((length - room) * share)
     }
+}
+
+/// Whether `pointer` is at the middle of the right edge of `bounds` – where
+/// what a photo tells shows.
+fn at_exif_edge(bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> bool {
+    let edge = px(80.).min(bounds.size.width / 4.);
+    bounds.contains(&pointer)
+        && pointer.x >= bounds.right() - edge
+        && (pointer.y - bounds.center().y).abs() <= bounds.size.height / 4.
 }
 
 /// Whether the file may be a photo (it may tell something about itself).
@@ -1610,6 +1677,7 @@ mod fullscreen_tests {
                     PreviewEvent::Step(d) => format!("step {d}"),
                     PreviewEvent::Left => "left".into(),
                 PreviewEvent::Marked(_) => "marked".into(),
+                PreviewEvent::Entered => "entered".into(),
                 })
             })
             .detach();
@@ -1625,7 +1693,7 @@ mod fullscreen_tests {
         assert!(picture.size.width > px(900.) && picture.size.height > px(600.), "over the whole window: {picture:?}");
 
         cx.simulate_keystrokes("right down left");
-        assert_eq!(*events.borrow(), ["step 1", "step 1", "step -1"]);
+        assert_eq!(*events.borrow(), ["entered", "step 1", "step 1", "step -1"]);
 
         cx.simulate_mouse_down(picture.center(), MouseButton::Left, Modifiers::none());
         assert!(panel.read_with(cx, |p, _| p.zoom.is_some()), "held: 100 %");
@@ -1688,6 +1756,173 @@ mod mark_tests {
         assert!(marked.get());
         assert_eq!(crate::marks::lists_of(&picture), ["2"]);
         assert!(cx.debug_bounds("preview-marks").is_some(), "shown at the top left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{PreviewPanel, at_exif_edge};
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render,
+        Styled as _, TestAppContext, Window, div, point, px, size,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// The app below the preview: a field that counts the clicks reaching it.
+    struct Host {
+        preview: Entity<PreviewPanel>,
+        clicks: Rc<Cell<u32>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // As the app: in full screen nothing but the preview.
+            if self.preview.read(cx).is_fullscreen() {
+                return div().size_full().child(self.preview.clone()).into_any_element();
+            }
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .relative()
+                .child(div().id("below").debug_selector(|| "below".into()).size_full().on_mouse_down(MouseButton::Left, move |_, _, _| clicks.set(clicks.get() + 1)))
+                .child(div().absolute().top_0().left_0().w(px(300.)).h(px(200.)).child(self.preview.clone()))
+                .into_any_element()
+        }
+    }
+
+    #[test]
+    fn the_right_edges_middle() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        assert!(at_exif_edge(bounds, point(px(790.), px(300.))));
+        assert!(!at_exif_edge(bounds, point(px(790.), px(50.))), "not at the corner");
+        assert!(!at_exif_edge(bounds, point(px(400.), px(300.))), "not in the middle");
+        assert!(!at_exif_edge(bounds, point(px(900.), px(300.))), "not outside");
+    }
+
+    /// In full screen no click reaches the app below; a double click on
+    /// the preview goes to full screen and back; at the middle of the
+    /// right edge what the photo tells shows (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn the_layer_and_the_mouse(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-layer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("foto.jpg");
+        std::fs::write(&photo, platzwart_core::photo::sample_jpeg("2021:01:02 03:04:05", "Randkamera")).unwrap();
+        let clicks = Rc::new(Cell::new(0));
+        let below = clicks.clone();
+        let (host, cx) = cx.add_window_view(move |_, cx| {
+            let preview = cx.new(PreviewPanel::new);
+            cx.subscribe(&preview, |_, _, _: &super::PreviewEvent, cx| cx.notify()).detach();
+            Host { preview, clicks: below }
+        });
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        let preview = host.read_with(cx, |h, _| h.preview.clone());
+        preview.update(cx, |p, cx| p.show(Some(photo.clone()), false, cx));
+        cx.run_until_parked();
+
+        // Below the small preview the app gets its clicks.
+        cx.simulate_mouse_down(point(px(800.), px(600.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(point(px(800.), px(600.)), MouseButton::Left, Modifiers::none());
+        assert_eq!(clicks.get(), 1);
+
+        // At the middle of the picture's right edge: what the photo tells.
+        let picture = cx.debug_bounds("preview-picture").expect("the picture drawn");
+        let edge = point(picture.right() - px(5.), picture.center().y);
+        let mut shown = false;
+        for _ in 0..300 {
+            cx.simulate_mouse_move(edge, None, Modifiers::none());
+            cx.executor().advance_clock(crate::photos::tests_poll());
+            cx.run_until_parked();
+            shown = cx.debug_bounds("preview-exif-info").is_some();
+            if shown {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown, "shown at the right edge");
+        cx.simulate_mouse_move(picture.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-exif-info").is_none(), "gone in the middle");
+
+        // A double click: full screen; now nothing below gets a click.
+        cx.simulate_click(picture.center(), Modifiers::none());
+        let center = picture.center();
+        cx.simulate_event(gpui_kit::MouseDownEvent { button: MouseButton::Left, position: center, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(preview.read_with(cx, |p, _| p.is_fullscreen()), "a double click: full screen");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let before = clicks.get();
+        // Where the list and the search field were (not the buttons at the top right).
+        for spot in [point(px(300.), px(20.)), point(px(500.), px(350.)), point(px(800.), px(600.))] {
+            cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(spot, MouseButton::Left, Modifiers::none());
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        }
+        assert!(preview.read_with(cx, |p, _| p.is_fullscreen()), "single clicks keep full screen");
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), before, "no click reaches the app below");
+        let center = point(px(500.), px(350.));
+        cx.simulate_event(gpui_kit::MouseDownEvent { button: MouseButton::Left, position: center, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!preview.read_with(cx, |p, _| p.is_fullscreen()), "again: back");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{PreviewEvent, PreviewPanel};
+    use gpui_kit::{Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// In full screen a notch of the wheel goes to the next (down) or
+    /// previous (up) file; a touchpad every 60 pixels (in a window never shown).
+    #[gpui_kit::test]
+    fn the_wheel_steps(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-wheel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("bild.png");
+        std::fs::write(&picture, "x").unwrap();
+        let steps: Rc<RefCell<Vec<isize>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        let log = steps.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &PreviewEvent, _| {
+                if let PreviewEvent::Step(d) = event {
+                    log.borrow_mut().push(*d);
+                }
+            })
+            .detach();
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        panel.update(cx, |p, cx| p.show(Some(picture.clone()), false, cx));
+        cx.update(|window, cx| panel.read(cx).focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
+        let at = point(px(400.), px(300.));
+        let wheel = |cx: &mut gpui_kit::VisualTestContext, delta: ScrollDelta| {
+            cx.simulate_event(ScrollEvent { position: at, delta, ..Default::default() });
+            cx.run_until_parked();
+        };
+        wheel(cx, ScrollDelta::Lines(point(0., -1.)));
+        assert!(steps.borrow().is_empty(), "not in full screen");
+        cx.simulate_keystrokes("f");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        wheel(cx, ScrollDelta::Lines(point(0., -1.)));
+        wheel(cx, ScrollDelta::Lines(point(0., 1.)));
+        wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-30.))));
+        assert_eq!(*steps.borrow(), [1, -1], "a touchpad: not yet");
+        wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-40.))));
+        assert_eq!(*steps.borrow(), [1, -1, 1]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -547,7 +547,7 @@ impl Render for ExclusionEditor {
                                     .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr!("folder/ · *.ext · name* · @group – ↓ lists suggestions")),
+                                    .child(tr!("folder/ · *.ext · name* · @group · &list – ↓ lists suggestions")),
                             )
                             .when(self.offers_reset, |this| {
                                 this.child(

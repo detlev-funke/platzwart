@@ -107,5 +107,13 @@
   "Search term …": "Término de búsqueda …",
   "Search terms": "Términos de búsqueda",
   "Search term – one of them is enough": "Término de búsqueda – basta con uno de ellos",
-  "Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions": "Intro lo añade, basta con uno · *.ext · carpeta/ · @grupo – ↓ muestra sugerencias"
+  "Files marked with [{key}]": "Archivos marcados con [{key}]",
+  "Files on this list": "Archivos de esta lista",
+  "File lists": "Listas de archivos",
+  "None yet – mark files with [^] or [1] … [9], then &1 finds them": "Aún ninguna – marca archivos con [^] o [1] … [9] y &1 los encuentra",
+  "List “{name}” in “{folder}”": "Lista «{name}» en «{folder}»",
+  "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Tipos de archivo, tus grupos de búsqueda y listas de archivos – o escribe *.pdf, carpeta/, @grupo o &lista",
+  "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Escribe un código (@code, &1) en el campo de búsqueda o en las exclusiones, o haz clic en uno para añadirlo a la búsqueda.",
+  "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "carpeta/ · *.ext · nombre* · @grupo · &lista – ↓ muestra sugerencias",
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Intro lo añade, basta con uno · *.ext · carpeta/ · @grupo · &lista – ↓ muestra sugerencias"
 }

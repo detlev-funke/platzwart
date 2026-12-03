@@ -284,7 +284,7 @@ impl Render for SearchTerms {
                             .whitespace_nowrap()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr!("Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions")),
+                            .child(tr!("Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions")),
                     ),
             )
             .child(field)

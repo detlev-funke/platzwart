@@ -94,7 +94,6 @@
   "No groups of your own yet.": "Noch keine eigenen Gruppen.",
   "New group": "Neue Gruppe",
   "Search groups": "Suchgruppen",
-  "File types and your own search groups – or type *.pdf, folder/ or @group": "Dateitypen und eigene Suchgruppen – oder *.pdf, ordner/ oder @gruppe tippen",
   "File types": "Dateitypen",
   "Your groups": "Eigene Gruppen",
   "None yet – switch on chips, then “Save as group …”": "Noch keine – Chips einschalten, dann „Als Gruppe speichern …“",
@@ -117,7 +116,5 @@
   "Office lock files": "Office-Sperrdateien",
   "Often left out": "Häufig ausgeschlossen",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Beim Tippen schlägt eine Liste unter dem Feld Gruppen und Endungen vor, jeweils mit ihrem Inhalt; ↓ im leeren Feld zeigt alle.",
-  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "ordner/ · *.endung · name* · @gruppe – ↓ zeigt Vorschläge",
-  "Type a code into the search field or the exclusions – or click a group to add it to the search.": "Tippe ein Kürzel ins Suchfeld oder in die Ausschlüsse – oder klicke eine Gruppe an, um sie der Suche hinzuzufügen.",
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Eine eigene Gruppe fasst Chips unter einem Namen zusammen; ihr Kürzel ist der Name ohne Leerzeichen („Mein C++“ ist @MeinC++). Lege sie hier an, oder schalte Chips im Suchfeld an und wähle „Als Gruppe speichern …“ hinter dem Info-Knopf dort. Zum Benutzen tippst du ihr Kürzel ins Suchfeld oder in die Ausschlüsse."
 }

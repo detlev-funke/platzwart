@@ -213,14 +213,32 @@ fn exclusions_for(word: &str) -> Vec<Suggestion> {
 /// What the word may become, and whether the first entry is chosen at once
 /// (for `@…`, which is nothing else). `None`: everything there is (↓ with
 /// nothing typed).
+/// The file lists there are (see `marks`) whose name starts with `start`.
+fn lists_for(start: &str) -> Vec<Suggestion> {
+    let start = start.to_lowercase();
+    crate::marks::known_lists()
+        .into_iter()
+        .filter(|name| name.to_lowercase().starts_with(&start))
+        .map(|name| {
+            let list = ChipKind::List(name);
+            Suggestion { typed: list.label(), label: list.name(), detail: list.holds(), look: Look::List, section: tr!("File lists") }
+        })
+        .take(MAX_ITEMS)
+        .collect()
+}
+
 pub fn suggestions(word: Option<&str>, field: Field) -> (Vec<Suggestion>, bool) {
     let Some(word) = word else {
         let mut all = if field == Field::Exclusions { exclusions_for("") } else { Vec::new() };
         all.extend(groups_for(""));
+        all.extend(lists_for(""));
         return (all, false);
     };
     if let Some(group) = word.strip_prefix('@') {
         return (groups_for(group), true);
+    }
+    if let Some(list) = word.strip_prefix('&') {
+        return (lists_for(list), true);
     }
     if let Some(start) = word.strip_prefix("*.").or_else(|| word.strip_prefix('.')).filter(|s| !s.is_empty()) {
         let mut found = extensions_for(start);
@@ -756,5 +774,36 @@ mod view_tests {
         assert_eq!(value(&harness, cx), "*.h @audio ");
         let input = harness.read_with(cx, |h, _| h.input.clone());
         assert!(cx.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::{Field, Look, suggestions};
+
+    /// `&` offers the file lists there are – the keys' first –, with what
+    /// they hold; `&f` those starting so.
+    #[test]
+    fn lists_are_suggested() {
+        let dir = std::env::temp_dir().join(format!("platzwart-list-suggest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.jpg"), "x").unwrap();
+        std::fs::write(dir.join("favoriten.filelist"), "a.jpg\n").unwrap();
+        crate::marks::toggle(&[dir.join("a.jpg")], "3").unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        crate::marks::learn_from_tree(&tree);
+
+        let (found, preselect) = suggestions(Some("&"), Field::Search);
+        let typed: Vec<&str> = found.iter().map(|s| s.typed.as_str()).collect();
+        assert!(preselect);
+        let (three, favourites) = (typed.iter().position(|t| *t == "&3"), typed.iter().position(|t| *t == "&favoriten"));
+        assert!(three.is_some() && favourites.is_some() && three < favourites, "the keys' lists first: {typed:?}");
+        let three = &found[three.unwrap()];
+        assert_eq!((three.label.as_str(), three.look), ("3.filelist", Look::List));
+        assert!(three.detail.contains("[3]"), "{}", three.detail);
+        let (found, _) = suggestions(Some("&fa"), Field::Exclusions);
+        assert_eq!(found.iter().map(|s| s.typed.as_str()).collect::<Vec<_>>(), ["&favoriten"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

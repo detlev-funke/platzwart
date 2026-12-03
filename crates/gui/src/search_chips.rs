@@ -81,6 +81,7 @@ impl ChipKind {
         match self {
             ChipKind::Group(key) => group_label(key).to_string(),
             ChipKind::Own(name) => name.clone(),
+            ChipKind::List(name) => format!("{name}.filelist"),
             other => other.label(),
         }
     }
@@ -115,6 +116,8 @@ impl ChipKind {
                 let members = own_group(name).map(|g| g.members).unwrap_or_default();
                 members.iter().map(ChipKind::label).collect::<Vec<_>>().join(", ")
             }
+            ChipKind::List(name) if crate::marks::list_of_key(name).is_some() => tr!("Files marked with [{key}]", key = name),
+            ChipKind::List(_) => tr!("Files on this list").to_string(),
             _ => String::new(),
         }
     }

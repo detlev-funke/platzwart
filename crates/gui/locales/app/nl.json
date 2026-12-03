@@ -107,5 +107,13 @@
   "Search term …": "Zoekterm …",
   "Search terms": "Zoektermen",
   "Search term – one of them is enough": "Zoekterm – één ervan is genoeg",
-  "Enter adds one, any is enough · *.ext · folder/ · @group – ↓ lists suggestions": "Enter voegt hem toe, één is genoeg · *.ext · map/ · @groep – ↓ toont suggesties"
+  "Files marked with [{key}]": "Bestanden gemarkeerd met [{key}]",
+  "Files on this list": "Bestanden op deze lijst",
+  "File lists": "Bestandslijsten",
+  "None yet – mark files with [^] or [1] … [9], then &1 finds them": "Nog geen – markeer bestanden met [^] of [1] … [9], dan vindt &1 ze",
+  "List “{name}” in “{folder}”": "Lijst ‘{name}’ in ‘{folder}’",
+  "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Bestandstypen, eigen zoekgroepen en bestandslijsten – of typ *.pdf, map/, @groep of &lijst",
+  "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Typ een code (@code, &1) in het zoekveld of bij de uitsluitingen – of klik er een aan om die aan de zoekopdracht toe te voegen.",
+  "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "map/ · *.ext · naam* · @groep · &lijst – ↓ toont suggesties",
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Enter voegt hem toe, één is genoeg · *.ext · map/ · @groep · &lijst – ↓ toont suggesties"
 }

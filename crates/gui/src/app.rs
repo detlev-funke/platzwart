@@ -366,7 +366,10 @@ impl Platzwart {
                     if let Some(table) = this.table().cloned() {
                         window.focus(&table.focus_handle(cx), cx);
                     }
+                    cx.notify();
                 }
+                // Full screen: the app shows nothing but the preview (see `render`).
+                PreviewEvent::Entered => cx.notify(),
                 PreviewEvent::Marked(error) => this.marks_changed(error.clone(), cx),
             }),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
@@ -889,6 +892,8 @@ impl Platzwart {
             if scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET) {
                 self.scan_time = Some(scanner.elapsed());
                 self.main_scan = None;
+                // The file lists there are, for the suggestions.
+                crate::marks::learn_from_tree(&tree.borrow());
             }
         }
         self.rescans.retain_mut(|scanner| {
@@ -1379,9 +1384,20 @@ impl Platzwart {
             let tree = tree.borrow();
             (tree.node(node).is_dir(), tree.path(node))
         };
+        let list = {
+            let tree = tree.borrow();
+            crate::marks::list_name(tree.name(node)).map(|name| {
+                let folder = tree.node(node).parent;
+                let title = tr!("List “{name}” in “{folder}”", name = name, folder = tree.display_name(folder));
+                (title, crate::marks::files_of(&tree, node))
+            })
+        };
         if is_dir {
             // Inside a pinned panel, opening a folder also goes to another panel.
             self.open_folder(node, Origin::Other, window, cx);
+        } else if let Some((title, files)) = list {
+            // A file list opened here: the files on it, as a list of their own.
+            self.show_files(&title, files, window, cx);
         } else {
             shell::open(&path, cx);
         }
@@ -3201,7 +3217,7 @@ impl Platzwart {
             .xsmall()
             .ghost()
             .icon(Icon::new(IconName::Info))
-            .tooltip(tr!("File types and your own search groups – or type *.pdf, folder/ or @group"));
+            .tooltip(tr!("File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list"));
         let weak = cx.entity().downgrade();
         Popover::new("search-groups")
             .anchor(Anchor::TopRight)
@@ -3241,18 +3257,28 @@ impl Platzwart {
                 } else {
                     own.into_iter().enumerate().map(|(ix, g)| row(first_own + ix, g).into_any_element()).collect()
                 };
+                let first_list = first_own + own_rows.len();
+                let lists = crate::marks::known_lists();
+                let list_rows: Vec<AnyElement> = if lists.is_empty() {
+                    vec![div().px_1().text_xs().text_color(muted).child(tr!("None yet – mark files with [^] or [1] … [9], then &1 finds them")).into_any_element()]
+                } else {
+                    lists.into_iter().enumerate().map(|(ix, name)| row(first_list + ix, ChipKind::List(name)).into_any_element()).collect()
+                };
                 let (save_app, save_popover) = (app.downgrade(), popover.clone());
                 let (manage_app, manage_popover) = (app.downgrade(), popover.clone());
                 v_flex()
                     .w(zoom::scaled(460., cx))
                     .gap_0p5()
                     .child(div().px_1().text_xs().text_color(muted).child(tr!(
-                        "Type a code into the search field or the exclusions – or click a group to add it to the search."
+                        "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search."
                     )))
                     .child(heading(tr!("File types")))
                     .children(types.into_iter().enumerate().map(|(ix, g)| row(ix, g)))
                     .child(heading(tr!("Your groups")))
                     .children(own_rows)
+                    // The file lists: files marked with [^], [1] … (see `marks`).
+                    .child(heading(tr!("File lists")))
+                    .children(list_rows)
                     .child(
                         h_flex()
                             .mt_1()
@@ -3756,6 +3782,11 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
 
 impl Render for Platzwart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The preview in full screen: nothing else is drawn – no click, no key
+        // can reach the panels, the lists or the search field below.
+        if self.preview.read(cx).is_fullscreen() {
+            return div().size_full().child(self.preview.clone()).into_any_element();
+        }
         // The settings card lies over the right dock: the native preview hides.
         let covered = self.settings_open;
         self.preview.update(cx, |p, _| p.set_covered(covered));
@@ -3927,6 +3958,7 @@ impl Render for Platzwart {
             .children(search_card)
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
+            .into_any_element()
     }
 }
 

@@ -518,6 +518,18 @@ impl Render for FilesPanel {
     }
 }
 
+/// After a wheel notch (`lines` > 0: up) the list scrolled to `scrolled`
+/// pixels: the row it lands on, the next row edge that way (`None`: none).
+fn snapped_row(scrolled: f32, row: f32, lines: f32) -> Option<usize> {
+    if lines == 0. || row <= 0. {
+        return None;
+    }
+    let at = scrolled.max(0.) / row;
+    // Already at an edge (within a pixel): there.
+    let edge = if (at - at.round()).abs() * row < 1. { at.round() } else if lines < 0. { at.ceil() } else { at.floor() };
+    Some(edge as usize)
+}
+
 /// Rows Page Up and Page Down move in the table.
 const PAGE_ROWS: isize = 20;
 
@@ -605,15 +617,26 @@ impl FilesPanel {
                 let menu_node = menu_node.clone();
                 move |_, _, _| menu_node.set(None)
             })
-            // Ctrl + wheel: larger or smaller tiles.
-            .on_scroll(cx.listener(|_, event: &ScrollEvent, _, cx| {
-                if !(event.modifiers.control || event.modifiers.platform) {
+            // Ctrl + wheel: larger or smaller tiles; a notch of the wheel: one
+            // row on (at full width one picture) – the list has scrolled
+            // already, now it lands on the row's edge. A touchpad scrolls freely.
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if event.modifiers.control || event.modifiers.platform {
+                    let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
+                    if delta != 0.0 {
+                        tiles::set_view(tiles::view().scaled(delta.signum()));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                     return;
                 }
-                let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
-                if delta != 0.0 {
-                    tiles::set_view(tiles::view().scaled(delta.signum()));
-                    cx.stop_propagation();
+                let ScrollDelta::Lines(lines) = event.delta else { return };
+                let state = this.tile_scroll.0.borrow();
+                let Some(row) = state.last_item_size.map(|s| f32::from(s.item.height)).filter(|h| *h > 0.) else { return };
+                let scrolled = -f32::from(state.base_handle.offset().y);
+                drop(state);
+                if let Some(target) = snapped_row(scrolled, row, lines.y) {
+                    this.tile_scroll.scroll_to_item(target, ScrollStrategy::Top);
                     cx.notify();
                 }
             }))
@@ -1000,6 +1023,23 @@ mod tests {
         assert_eq!(selected(cx), [names[0], names[2]], "again: it leaves");
         cx.simulate_keystrokes("down");
         assert_eq!(selected(cx), [names[2]], "a plain arrow selects again");
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::snapped_row;
+
+    /// A notch of the wheel lands on the next row edge that way – where
+    /// the list scrolled to only part of a row, or onto an edge.
+    #[test]
+    fn notches_land_on_rows() {
+        assert_eq!(snapped_row(60., 300., -1.), Some(1), "down: the next row");
+        assert_eq!(snapped_row(240., 300., 1.), Some(0), "up: the row before");
+        assert_eq!(snapped_row(900., 300., -1.), Some(3), "on an edge: there");
+        assert_eq!(snapped_row(659.5, 300., -1.), Some(3));
+        assert_eq!(snapped_row(0., 300., 1.), Some(0), "at the top: stays");
+        assert_eq!(snapped_row(100., 300., 0.), None);
     }
 }
 

@@ -94,7 +94,6 @@
   "No groups of your own yet.": "Aucun groupe personnel pour l’instant.",
   "New group": "Nouveau groupe",
   "Search groups": "Groupes de recherche",
-  "File types and your own search groups – or type *.pdf, folder/ or @group": "Types de fichiers et vos groupes de recherche – ou tapez *.pdf, dossier/ ou @groupe",
   "File types": "Types de fichiers",
   "Your groups": "Vos groupes",
   "None yet – switch on chips, then “Save as group …”": "Aucun pour l’instant – activez des puces, puis « Enregistrer comme groupe … »",
@@ -117,7 +116,5 @@
   "Office lock files": "Fichiers de verrou Office",
   "Often left out": "Souvent exclus",
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Pendant la saisie, une liste sous le champ propose des groupes et des extensions, chacun avec son contenu ; ↓ dans un champ vide les affiche tous.",
-  "folder/ · *.ext · name* · @group – ↓ lists suggestions": "dossier/ · *.ext · nom* · @groupe – ↓ affiche des suggestions",
-  "Type a code into the search field or the exclusions – or click a group to add it to the search.": "Tapez un code dans le champ de recherche ou les exclusions – ou cliquez sur un groupe pour l’ajouter à la recherche.",
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un groupe personnel réunit des puces sous un nom ; son code est le nom sans espaces (« Mon C++ » donne @MonC++). Créez-le ici, ou activez des puces dans le champ de recherche et choisissez « Enregistrer comme groupe … » derrière le bouton d’information. Pour l’utiliser, tapez son code dans le champ de recherche ou les exclusions."
 }

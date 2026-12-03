@@ -41,6 +41,41 @@ type Lists = BTreeMap<String, BTreeSet<String>>;
 
 thread_local! {
     static FOLDERS: RefCell<HashMap<PathBuf, Lists>> = RefCell::new(HashMap::new());
+    /// The names of the lists seen so far (read, written, in the scanned tree).
+    static KNOWN: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+fn learn(name: &str) {
+    KNOWN.with(|known| {
+        if !known.borrow().contains(name) {
+            known.borrow_mut().insert(name.to_string());
+        }
+    });
+}
+
+/// The lists there are (as far as seen): the keys' first ([^], [1] …), the
+/// others by name.
+pub fn known_lists() -> Vec<String> {
+    let mut lists: Vec<String> = KNOWN.with(|known| known.borrow().iter().cloned().collect());
+    lists.sort_by_key(|name| (list_of_key(name).is_none(), name.to_lowercase()));
+    lists
+}
+
+/// Takes note of the lists in the scanned tree (their `.filelist` files).
+pub fn learn_from_tree(tree: &FsTree) {
+    let mut stack = vec![tree.root()];
+    while let Some(id) = stack.pop() {
+        for child in tree.live_children(id) {
+            if tree.node(child).is_dir() {
+                stack.push(child);
+            } else if let Some((stem, ending)) = tree.name(child).rsplit_once('.')
+                && ending.eq_ignore_ascii_case(ENDING)
+                && !stem.is_empty()
+            {
+                learn(stem);
+            }
+        }
+    }
 }
 
 /// The lists of `folder`, read from its `.filelist` files.
@@ -56,6 +91,7 @@ fn read_lists(folder: &Path) -> Lists {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let names: BTreeSet<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         if !names.is_empty() {
+            learn(&name);
             lists.insert(name, names);
         }
     }
@@ -88,6 +124,9 @@ pub fn toggle(paths: &[PathBuf], list: &str) -> std::io::Result<bool> {
             by_folder.entry(folder.to_path_buf()).or_default().push(name.to_string_lossy().into_owned());
         }
     }
+    if on {
+        learn(list);
+    }
     for (folder, names) in by_folder {
         let file = folder.join(format!("{list}.{ENDING}"));
         let text = with_folder(&folder, |lists| {
@@ -115,6 +154,20 @@ pub fn toggle(paths: &[PathBuf], list: &str) -> std::io::Result<bool> {
         }
     }
     Ok(on)
+}
+
+/// The list a file is, by its name (`1` for `1.filelist`); `None`: no list.
+pub fn list_name(file_name: &str) -> Option<&str> {
+    file_name.rsplit_once('.').filter(|(stem, ending)| !stem.is_empty() && ending.eq_ignore_ascii_case(ENDING)).map(|(stem, _)| stem)
+}
+
+/// The files the list file `list_file` holds, in its folder (also those
+/// left out, as they are, by such a list).
+pub fn files_of(tree: &FsTree, list_file: NodeId) -> Vec<NodeId> {
+    let Some(list) = list_name(tree.name(list_file)).map(str::to_string) else { return Vec::new() };
+    let folder = tree.node(list_file).parent;
+    let names: HashSet<String> = with_folder(&tree.path(folder), |lists| lists.get(&list).cloned().unwrap_or_default().into_iter().collect());
+    tree.node(folder).children().filter(|&c| !tree.node(c).removed && names.contains(tree.name(c))).collect()
 }
 
 /// Lists are read again from disk the next time they are asked about.
@@ -267,6 +320,12 @@ mod tests {
         assert_eq!(names(members(&tree, top, &["Favoriten".into()])), std::slice::from_ref(&c));
         let urlaub = tree.find_path(&dir.join("urlaub")).unwrap();
         assert!(members(&tree, urlaub, &["^".into()]).is_empty(), "only below the folder");
+        // A list file opened: the files it holds in its folder.
+        let list = tree.find_path(&dir.join("^.filelist")).unwrap();
+        let mut held: Vec<PathBuf> = super::files_of(&tree, list).into_iter().map(|n| tree.path(n)).collect();
+        held.sort();
+        assert_eq!(held, [a.clone(), b.clone()]);
+        assert_eq!((super::list_name("1.filelist"), super::list_name("x.txt"), super::list_name(".filelist")), (Some("1"), None, None));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
