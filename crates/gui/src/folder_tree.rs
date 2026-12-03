@@ -26,7 +26,7 @@ use crate::explorer_menu;
 use crate::favorites::{self, Favorite};
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
-    self, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
+    self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
 use crate::visits::{self, Visit, Visits};
 
@@ -575,8 +575,34 @@ impl FolderTree {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// The folder of the row selected (not "This PC", not a host).
+    fn selected_folder(&self) -> Option<NodeId> {
+        match self.selected? {
+            Selection::Favorite(ix) => *self.resolved.get(ix)?,
+            Selection::Visit(node) => Some(node),
+            Selection::Node(node) => (node != 0).then_some(node),
+            Selection::Host(_) => None,
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
+        // Ctrl+C / X / V: the folder selected, as in the file list.
+        let modifiers = event.keystroke.modifiers;
+        if (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift {
+            let command = match event.keystroke.key.as_str() {
+                "c" => Command::Copy,
+                "x" => Command::Cut,
+                "v" => Command::Paste,
+                _ => return,
+            };
+            if let (Some(node), Some(handler)) = (self.selected_folder(), self.on_command.clone()) {
+                // Deferred: the handler updates other views and may update this one.
+                window.defer(cx, move |window, cx| handler(command, node, window, cx));
+                cx.stop_propagation();
+            }
+            return;
+        }
         let current = self.selected_row();
         let last = self.rows.len().saturating_sub(1);
         let selected_node = match self.selected {
@@ -1218,7 +1244,7 @@ impl Render for FolderTree {
             .id("folder-tree-container")
             .key_context("FolderTree")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key_down(event, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key_down(event, window, cx)))
             .size_full()
             .relative()
             .py_1()
@@ -1339,6 +1365,39 @@ mod place_tests {
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
             assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
         });
+    }
+
+    /// Ctrl+C, X and V in the tree go to the folder selected, as in the file
+    /// list; on "This PC" they do nothing (only recorded, nothing copied).
+    #[gpui_kit::test]
+    fn copy_keys(cx: &mut TestAppContext) {
+        use crate::model::Command;
+        use gpui_kit::Focusable as _;
+        use platzwart_core::NodeId;
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ordner")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = scanned.find_path(&root.join("ordner")).unwrap();
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let ran: Rc<std::cell::RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            let record = ran.clone();
+            tree.set_handlers(Rc::new(move |command, node, _, _| record.borrow_mut().push((command, node))), Rc::new(|_, _, _, _| {}));
+            tree
+        });
+        cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
+        cx.simulate_keystrokes("ctrl-c");
+        assert!(ran.borrow().is_empty(), "“This PC” is selected: nothing");
+
+        tree.update(cx, |t, cx| t.reveal(folder, cx));
+        cx.simulate_keystrokes("ctrl-c ctrl-x ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), [(Command::Copy, folder), (Command::Cut, folder), (Command::Paste, folder)]);
     }
 
     /// Drives are not counted as visits, nor shown if they were before;
