@@ -453,6 +453,15 @@ pub fn file_operation(
     sys::file_operation(op, sources, dest_dir, ui)
 }
 
+/// Like [`file_operation`], but each source goes to a destination of its own:
+/// `(source, destination)` pairs, the destination being the full new path
+/// (name included). Folders on the way to a destination are created first.
+/// One shell operation for all of them: one progress dialog, one answer
+/// to conflicts. Blocks like [`file_operation`].
+pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -> io::Result<OpOutcome> {
+    sys::file_operation_each(op, pairs, ui)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

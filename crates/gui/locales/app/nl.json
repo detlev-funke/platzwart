@@ -140,5 +140,12 @@
   "Not everything could be deleted: {error}": "Niet alles kon worden verwijderd: {error}",
   "{n} items deleted for good": "{n} items definitief verwijderd",
   "{n} items deleted for good|one": "{n} item definitief verwijderd",
-  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Naar de Prullenbak verplaatsen (Del) – Shift+Del verwijdert definitief"
+  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Naar de Prullenbak verplaatsen (Del) – Shift+Del verwijdert definitief",
+  "Not every folder is read completely yet – copy again in a moment.": "Nog niet alle mappen zijn volledig gelezen – kopieer zo meteen opnieuw.",
+  "Nothing shown to copy – what is in it is hidden.": "Niets zichtbaars om te kopiëren – wat erin staat, is verborgen.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.": "Alleen het zichtbare gaat mee: {n} verborgen bestanden ({size}) blijven buiten beschouwing.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|one": "Alleen het zichtbare gaat mee: {n} verborgen bestand ({size}) blijft buiten beschouwing.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.": "Alleen het zichtbare gaat mee: {n} verborgen bestanden ({size}) blijven waar ze zijn.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|one": "Alleen het zichtbare gaat mee: {n} verborgen bestand ({size}) blijft waar het is.",
+  "only what was shown": "alleen het zichtbare"
 }

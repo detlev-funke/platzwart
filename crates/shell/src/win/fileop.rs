@@ -7,8 +7,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::ERROR_CANCELLED;
 use windows_sys::Win32::UI::Shell::{
-    FO_COPY, FO_MOVE, FOF_ALLOWUNDO, FOF_NO_UI, FOF_RENAMEONCOLLISION, SHFILEOPSTRUCTW,
-    SHFileOperationW,
+    FO_COPY, FO_MOVE, FOF_ALLOWUNDO, FOF_MULTIDESTFILES, FOF_NO_UI, FOF_RENAMEONCOLLISION,
+    SHFILEOPSTRUCTW, SHFileOperationW,
 };
 
 use super::{com, path};
@@ -43,8 +43,27 @@ pub(crate) fn file_operation(
         Err(err) if err.kind() == io::ErrorKind::NotFound => fs::create_dir_all(dest_dir)?,
         Err(err) => return Err(err),
     }
+    run(op, &from, &to, 0, ui)
+}
 
-    let mut flags = FOF_ALLOWUNDO;
+pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -> io::Result<OpOutcome> {
+    if pairs.is_empty() {
+        return Ok(OpOutcome::default());
+    }
+    let from = path::double_nul_list(pairs.iter().map(|(source, _)| source.as_path()))?;
+    let to = path::double_nul_list(pairs.iter().map(|(_, dest)| dest.as_path()))?;
+    // The folders on the way, so the shell does not ask to create them.
+    for (_, dest) in pairs {
+        if let Some(dir) = dest.parent() {
+            fs::create_dir_all(dir)?;
+        }
+    }
+    run(op, &from, &to, FOF_MULTIDESTFILES, ui)
+}
+
+/// `SHFileOperationW` for the double-NUL-terminated lists `from` and `to`.
+fn run(op: FileOp, from: &[u16], to: &[u16], extra_flags: u32, ui: OpUi) -> io::Result<OpOutcome> {
+    let mut flags = FOF_ALLOWUNDO | extra_flags;
     if ui == OpUi::Silent {
         // FOF_NO_UI = no progress, no confirmations, no error UI;
         // collisions get a new name.

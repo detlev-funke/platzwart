@@ -192,5 +192,16 @@
   "Only what is shown goes: {n} hidden files ({size}) stay, with the folders they are in.|few": "Znika tylko to, co widoczne: {n} ukryte pliki ({size}) zostają, razem z folderami, w których leżą.",
   "Only what is shown goes: {n} hidden files ({size}) stay, with the folders they are in.|many": "Znika tylko to, co widoczne: {n} ukrytych plików ({size}) zostaje, razem z folderami, w których leżą.",
   "{n} items deleted for good|few": "Usunięto na stałe {n} elementy",
-  "{n} items deleted for good|many": "Usunięto na stałe {n} elementów"
+  "{n} items deleted for good|many": "Usunięto na stałe {n} elementów",
+  "Not every folder is read completely yet – copy again in a moment.": "Nie wszystkie foldery są jeszcze w pełni wczytane – skopiuj ponownie za chwilę.",
+  "Nothing shown to copy – what is in it is hidden.": "Nic widocznego do skopiowania – to, co zawiera, jest ukryte.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.": "Idzie tylko to, co widoczne: {n} ukrytych plików ({size}) zostaje pominiętych.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|one": "Idzie tylko to, co widoczne: {n} ukryty plik ({size}) zostaje pominięty.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.": "Idzie tylko to, co widoczne: {n} ukrytych plików ({size}) zostaje na miejscu.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|one": "Idzie tylko to, co widoczne: {n} ukryty plik ({size}) zostaje na miejscu.",
+  "only what was shown": "tylko to, co było widoczne",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|few": "Idzie tylko to, co widoczne: {n} ukryte pliki ({size}) zostają pominięte.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|many": "Idzie tylko to, co widoczne: {n} ukrytych plików ({size}) zostaje pominiętych.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|few": "Idzie tylko to, co widoczne: {n} ukryte pliki ({size}) zostają na miejscu.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|many": "Idzie tylko to, co widoczne: {n} ukrytych plików ({size}) zostaje na miejscu."
 }

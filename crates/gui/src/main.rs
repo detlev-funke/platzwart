@@ -16,6 +16,7 @@ mod details_panel;
 mod dock_skin;
 mod exclusion_editor;
 mod archive_dialog;
+mod clip_plan;
 mod assets;
 mod favorites;
 mod icons;

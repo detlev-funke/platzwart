@@ -90,3 +90,7 @@ pub(crate) fn file_operation(
 ) -> io::Result<OpOutcome> {
     Err(unsupported())
 }
+
+pub(crate) fn file_operation_each(_op: FileOp, _pairs: &[(PathBuf, PathBuf)], _ui: OpUi) -> io::Result<OpOutcome> {
+    Err(unsupported())
+}

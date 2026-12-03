@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use platzwart_shell::{
     FileOp, Icon, IconSize, OpOutcome, OpUi, clear_file_clipboard, copy_files_to_clipboard,
-    file_operation, files_from_clipboard, folder_icon, icon_for_extension, icon_for_path,
+    file_operation, file_operation_each, files_from_clipboard, folder_icon, icon_for_extension, icon_for_path,
 };
 
 /// A fresh, uniquely named directory under the system temp dir, removed on
@@ -196,6 +196,34 @@ fn copy_then_move_files_and_folder() {
         "sources still there: {:?}",
         src.names()
     );
+}
+
+#[test]
+fn each_to_a_destination_of_its_own() {
+    let src = TempDir::new("each-src");
+    let dest = TempDir::new("each-dest");
+    let shown = src.write(r"folder\sub\shown.txt", "shown");
+    src.write(r"folder\sub\hidden.log", "hidden");
+    src.write(r"folder\whole\x.txt", "x");
+    let whole = src.path().join(r"folder\whole");
+    let pairs = vec![
+        (shown.clone(), dest.path().join(r"folder\sub\shown.txt")),
+        (whole.clone(), dest.path().join(r"folder\whole")),
+    ];
+
+    let outcome = file_operation_each(FileOp::Copy, &pairs, OpUi::Silent).unwrap();
+    assert_eq!(outcome, OpOutcome { aborted: false });
+    assert_eq!(fs::read_to_string(dest.path().join(r"folder\sub\shown.txt")).unwrap(), "shown");
+    assert_eq!(fs::read_to_string(dest.path().join(r"folder\whole\x.txt")).unwrap(), "x");
+    assert!(!dest.path().join(r"folder\sub\hidden.log").exists(), "only what was asked for");
+
+    // Moving takes the entries along and leaves the rest behind.
+    let moved = TempDir::new("each-moved");
+    let pairs = vec![(shown.clone(), moved.path().join(r"folder\sub\shown.txt"))];
+    assert!(!file_operation_each(FileOp::Move, &pairs, OpUi::Silent).unwrap().aborted);
+    assert!(!shown.exists() && moved.path().join(r"folder\sub\shown.txt").exists());
+    assert!(src.path().join(r"folder\sub\hidden.log").exists());
+    assert!(!file_operation_each(FileOp::Copy, &[], OpUi::Silent).unwrap().aborted);
 }
 
 #[test]

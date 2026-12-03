@@ -140,5 +140,12 @@
   "Not everything could be deleted: {error}": "Nicht alles ließ sich löschen: {error}",
   "{n} items deleted for good": "{n} Elemente endgültig gelöscht",
   "{n} items deleted for good|one": "{n} Element endgültig gelöscht",
-  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "In den Papierkorb (Entf) – Umschalt+Entf löscht endgültig"
+  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "In den Papierkorb (Entf) – Umschalt+Entf löscht endgültig",
+  "Not every folder is read completely yet – copy again in a moment.": "Noch sind nicht alle Ordner ganz eingelesen – gleich noch einmal kopieren.",
+  "Nothing shown to copy – what is in it is hidden.": "Nichts Sichtbares zu kopieren – was darin liegt, ist ausgeblendet.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.": "Nur das Sichtbare kommt mit: {n} ausgeblendete Dateien ({size}) bleiben außen vor.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|one": "Nur das Sichtbare kommt mit: {n} ausgeblendete Datei ({size}) bleibt außen vor.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.": "Nur das Sichtbare kommt mit: {n} ausgeblendete Dateien ({size}) bleiben, wo sie sind.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|one": "Nur das Sichtbare kommt mit: {n} ausgeblendete Datei ({size}) bleibt, wo sie ist.",
+  "only what was shown": "nur das Sichtbare"
 }

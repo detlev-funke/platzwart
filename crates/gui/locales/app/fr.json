@@ -140,5 +140,12 @@
   "Not everything could be deleted: {error}": "Tout n’a pas pu être supprimé : {error}",
   "{n} items deleted for good": "{n} éléments supprimés définitivement",
   "{n} items deleted for good|one": "{n} élément supprimé définitivement",
-  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Déplacer vers la Corbeille (Suppr) – Maj+Suppr supprime définitivement"
+  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Déplacer vers la Corbeille (Suppr) – Maj+Suppr supprime définitivement",
+  "Not every folder is read completely yet – copy again in a moment.": "Tous les dossiers ne sont pas encore entièrement lus – recopiez dans un instant.",
+  "Nothing shown to copy – what is in it is hidden.": "Rien de visible à copier – ce qu’il contient est masqué.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.": "Seul le visible suit : {n} fichiers masqués ({size}) sont laissés de côté.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|one": "Seul le visible suit : {n} fichier masqué ({size}) est laissé de côté.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.": "Seul le visible suit : {n} fichiers masqués ({size}) restent en place.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|one": "Seul le visible suit : {n} fichier masqué ({size}) reste en place.",
+  "only what was shown": "seulement le visible"
 }

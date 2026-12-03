@@ -236,6 +236,9 @@ pub struct Platzwart {
     refresh_due: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// File operations that can be undone (Ctrl+Z).
     history: undo::History,
+    /// Copied or cut while something was hidden: what of it was shown,
+    /// which is what a paste takes along.
+    clip: Option<crate::clip_plan::Clip>,
     /// Bulk renaming; docked at the bottom while in use.
     rename: Entity<RenamePanel>,
     /// What the rename panel last took (see `rename_fingerprint`).
@@ -543,6 +546,7 @@ impl Platzwart {
             watcher: Watcher::new(),
             refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
+            clip: None,
             rename: rename.clone(),
             rename_sync: None,
             layout_saved: String::new(),
@@ -1461,24 +1465,17 @@ impl Platzwart {
                 let erase = command == Command::Delete || window.modifiers().shift;
                 self.ask_delete(&targets, erase, window, cx);
             }
-            Command::Copy | Command::Cut => {
-                let cut = command == Command::Cut;
-                self.message = Some(match platzwart_shell::copy_files_to_clipboard(&paths, cut) {
-                    Ok(()) if cut => {
-                        trn!(paths.len(), "{n} item cut – paste with Ctrl+V", "{n} items cut – paste with Ctrl+V")
-                    }
-                    Ok(()) => trn!(paths.len(), "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V"),
-                    Err(err) => tr!("Clipboard: {error}", error = err),
-                }
-                .into());
-            }
+            Command::Copy | Command::Cut => self.copy_to_clipboard(&targets, &paths, command == Command::Cut),
             Command::Paste => {
                 // Into the folder itself, or into the folder a file sits in.
                 let dest = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
                 match platzwart_shell::files_from_clipboard() {
                     Some(files) => {
                         let op = if files.cut { FileOp::Move } else { FileOp::Copy };
-                        self.transfer(op, files.paths, dest, files.cut, cx);
+                        // Copied while something was hidden: only what was shown.
+                        let dest_path = tree.borrow().path(dest);
+                        let shown = self.clip.as_ref().filter(|clip| clip.is_on(&files.paths)).map(|clip| clip.pairs(&dest_path));
+                        self.transfer(op, files.paths, shown, dest, files.cut, cx);
                     }
                     None => self.message = Some(tr!("No files on the clipboard").into()),
                 }
@@ -1493,19 +1490,77 @@ impl Platzwart {
         cx.notify();
     }
 
-    /// Copy or move `sources` into `dest` with Explorer's own progress and
-    /// conflict dialogs, then read the touched folders again.
-    fn transfer(&mut self, op: FileOp, sources: Vec<PathBuf>, dest: NodeId, clear_clipboard: bool, cx: &mut Context<Self>) {
+    /// Puts `paths` (of `targets`) on the clipboard, to be copied or (`cut`)
+    /// moved. While exclusions or a search hide something in them, notes
+    /// what is shown: a paste in Platzwart takes only that along.
+    fn copy_to_clipboard(&mut self, targets: &[NodeId], paths: &[PathBuf], cut: bool) {
+        use crate::clip_plan::Noted;
         let Some(tree) = self.tree.clone() else { return };
-        if sources.is_empty() {
+        let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
+        let filtering = self.exclusions.is_some() || hits.is_some();
+        let noted = crate::clip_plan::note(&tree.borrow(), targets, hits.as_ref(), filtering);
+        let clip = match noted {
+            Noted::Nothing => {
+                self.message = Some(tr!("Nothing shown to copy – what is in it is hidden.").into());
+                return;
+            }
+            Noted::Unread => {
+                self.message = Some(tr!("Not every folder is read completely yet – copy again in a moment.").into());
+                return;
+            }
+            Noted::All => None,
+            Noted::Shown(clip) => Some(clip),
+        };
+        let n = paths.len();
+        let mut message = match platzwart_shell::copy_files_to_clipboard(paths, cut) {
+            Ok(()) if cut => trn!(n, "{n} item cut – paste with Ctrl+V", "{n} items cut – paste with Ctrl+V"),
+            Ok(()) => trn!(n, "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V"),
+            Err(err) => {
+                self.message = Some(tr!("Clipboard: {error}", error = err).into());
+                return;
+            }
+        };
+        if let Some(clip) = &clip {
+            let size = platzwart_core::format::bytes(clip.kept_bytes);
+            message.push(' ');
+            message.push_str(&if cut {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) stays.", "Only what is shown goes along: {n} hidden files ({size}) stay.", size = size)
+            } else {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) is left out.", "Only what is shown goes along: {n} hidden files ({size}) are left out.", size = size)
+            });
+        }
+        self.clip = clip;
+        self.message = Some(message.into());
+    }
+
+    /// Copy or move `sources` into `dest` with Explorer's own progress and
+    /// conflict dialogs, then read the touched folders again. `shown`: of
+    /// the sources only these entries, each to its own new path (see
+    /// `clip_plan`).
+    fn transfer(
+        &mut self,
+        op: FileOp,
+        sources: Vec<PathBuf>,
+        shown: Option<Vec<(PathBuf, PathBuf)>>,
+        dest: NodeId,
+        clear_clipboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree.clone() else { return };
+        if sources.is_empty() || shown.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
         let dest_path = tree.borrow().path(dest);
-        // Folders whose contents change: the target, and for a move the sources' folders.
+        // Folders whose contents change: the target, and for a move the
+        // folders the entries leave.
         let mut affected = vec![dest];
         if op == FileOp::Move {
             let tree = tree.borrow();
-            affected.extend(sources.iter().filter_map(|s| s.parent().and_then(|p| tree.find_path(p))));
+            let leaving: Vec<&PathBuf> = match &shown {
+                Some(pairs) => pairs.iter().map(|(source, _)| source).collect(),
+                None => sources.iter().collect(),
+            };
+            affected.extend(leaving.into_iter().filter_map(|s| s.parent().and_then(|p| tree.find_path(p))));
         }
         let count = sources.len();
         let dest_name = dest_path.display().to_string();
@@ -1519,12 +1574,21 @@ impl Platzwart {
         );
 
         // Where the entries end up, for undo (Explorer may pick other names
-        // on a conflict; those are skipped then).
-        let results: Vec<(PathBuf, PathBuf)> =
-            sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect();
+        // on a conflict; those are skipped then). Copies: what is new there.
+        let results: Vec<(PathBuf, PathBuf)> = match &shown {
+            Some(pairs) => pairs.clone(),
+            None => sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect(),
+        };
+        let copies = crate::clip_plan::copies(&sources, &results, &dest_path);
+        let only_shown = shown.is_some();
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
-            async move { platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer) }
+            async move {
+                match shown {
+                    Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
+                    None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -1538,14 +1602,15 @@ impl Platzwart {
                         let entry = if op == FileOp::Move {
                             (trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results))
                         } else {
-                            (trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(results.into_iter().map(|(_, to)| to).collect()))
+                            (trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies))
                         };
                         this.history.push(entry.0, entry.1);
-                        if op == FileOp::Move {
+                        let done = if op == FileOp::Move {
                             trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
                         } else {
                             trn!(count, "{n} item copied to {dest}", "{n} items copied to {dest}", dest = dest_name)
-                        }
+                        };
+                        if only_shown { format!("{done} – {}", tr!("only what was shown")) } else { done }
                     }
                     Err(err) => tr!("Error: {error}", error = err),
                 }
@@ -1655,7 +1720,7 @@ impl Platzwart {
         } else {
             FileOp::Copy
         };
-        self.transfer(op, paths, dest, false, cx);
+        self.transfer(op, paths, None, dest, false, cx);
     }
 
     /// Renames in place in the active list, if `node` is in it.

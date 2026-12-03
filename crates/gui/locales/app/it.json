@@ -140,5 +140,12 @@
   "Not everything could be deleted: {error}": "Non è stato possibile eliminare tutto: {error}",
   "{n} items deleted for good": "{n} elementi eliminati definitivamente",
   "{n} items deleted for good|one": "{n} elemento eliminato definitivamente",
-  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Sposta nel Cestino (Canc) – Maiusc+Canc elimina definitivamente"
+  "Move to Recycle Bin (Del) – Shift+Del deletes for good": "Sposta nel Cestino (Canc) – Maiusc+Canc elimina definitivamente",
+  "Not every folder is read completely yet – copy again in a moment.": "Non tutte le cartelle sono ancora lette completamente – copia di nuovo tra un attimo.",
+  "Nothing shown to copy – what is in it is hidden.": "Niente di visibile da copiare – ciò che contiene è nascosto.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.": "Viene solo ciò che è visibile: {n} file nascosti ({size}) restano esclusi.",
+  "Only what is shown goes along: {n} hidden files ({size}) are left out.|one": "Viene solo ciò che è visibile: {n} file nascosto ({size}) resta escluso.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.": "Viene solo ciò che è visibile: {n} file nascosti ({size}) restano dove sono.",
+  "Only what is shown goes along: {n} hidden files ({size}) stay.|one": "Viene solo ciò che è visibile: {n} file nascosto ({size}) resta dov’è.",
+  "only what was shown": "solo ciò che era visibile"
 }
