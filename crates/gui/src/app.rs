@@ -3261,17 +3261,32 @@ impl Platzwart {
                             .child(div().flex_1().child(Slider::new(&self.preview_slider)))
                             .child(div().w(px(56.)).text_right().child(crate::preview_limit::label(crate::preview_limit::mb(cx)))),
                     )
-                    // Which Platzwart this is (CHANGELOG.md tells what it brought).
+                    // Which Platzwart this is (CHANGELOG.md tells what it
+                    // brought), and the overview of what it can do.
                     .child(
-                        div()
+                        h_flex()
                             .id("settings-version")
                             .mt_1()
                             .pt_2()
+                            .justify_between()
+                            .items_center()
                             .border_t_1()
                             .border_color(theme.border)
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("Platzwart {}", crate::version::VERSION)),
+                            .child(format!("Platzwart {}", crate::version::VERSION))
+                            .child(
+                                Button::new("settings-overview")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Info))
+                                    .label(tr!("What Platzwart can do"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.settings_open = false;
+                                        crate::overview::open(window, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .with_priority(1)

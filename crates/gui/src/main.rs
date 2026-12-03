@@ -44,6 +44,7 @@ mod hosts;
 mod marks;
 mod model;
 mod nearby;
+mod overview;
 mod photos;
 mod zoom;
 mod chip_help;
@@ -101,8 +102,10 @@ fn main() {
             preview_limit::restore(cx);
             cx.new(|cx| {
                 let mut app = app::Platzwart::new(window, cx);
-                if let Some(handover) = handover {
-                    app.take_over(handover, window, cx);
+                match handover {
+                    Some(handover) => app.take_over(handover, window, cx),
+                    // What Platzwart can do – at the first start.
+                    None => cx.defer_in(window, |_, window, cx| overview::open_if_due(window, cx)),
                 }
                 app
             })
