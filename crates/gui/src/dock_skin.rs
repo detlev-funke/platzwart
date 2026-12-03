@@ -61,8 +61,11 @@ impl DockAreaRenderer for Skin {
         self.inner.render_split_handle(handle, window, cx)
     }
 
-    fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
-        self.inner.closed_dock_extent(placement)
+    /// Nothing: a dock folds up only once its last panel is gone (see
+    /// `tidy_docks`), and the buttons in the command bar bring panels back –
+    /// a strip kept for the bottom dock's tab bar would only stay empty.
+    fn closed_dock_extent(&self, _: DockPlacement) -> Pixels {
+        px(0.)
     }
 
     fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -479,6 +482,84 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tab", 1usize)).is_some(), "both panels share the centre now");
         });
+    }
+
+    /// Measures the height it is drawn at.
+    struct Measured {
+        focus: FocusHandle,
+        height: Rc<Cell<gpui_kit::Pixels>>,
+    }
+    dock_panel!(Measured, "measured", "Measured");
+
+    impl Focusable for Measured {
+        fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Render for Measured {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = self.height.clone();
+            div().size_full().child(gpui_kit::canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {}).size_full())
+        }
+    }
+
+    /// The console closed, its dock folds up and leaves nothing behind: the
+    /// centre is as high again as before the console was opened.
+    #[gpui_kit::test]
+    fn a_closed_bottom_dock_leaves_no_strip(cx: &mut TestAppContext) {
+        use gpui_kit::component::dock::DockPlacement;
+        cx.update(gpui_kit::init);
+        let height = Rc::new(Cell::new(px(0.)));
+        // The dock and the console, handed out of the window.
+        type Slot = Rc<std::cell::RefCell<Option<(Entity<DockArea>, Entity<Probe>)>>>;
+        let slot: Slot = Rc::default();
+        let (keep, measured) = (slot.clone(), height.clone());
+        let window = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(600.), px(400.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let center = cx.new(|cx| Measured { focus: cx.focus_handle(), height: measured });
+                let console = cx.new(|cx| Probe { focus: cx.focus_handle() });
+                panels::register(console.entity_id(), PanelFrame { title: "Console", on_close: Rc::new(|_, _| {}), roams: true });
+                let dock = cx.new(|cx| {
+                    let skin = DockSkin::new(cx);
+                    DockArea::new("test", Some(1), window, cx).with_renderer(Skin::new(skin))
+                });
+                dock.update(cx, |area, cx| area.set_center(DockLayout::tabs().panel_view(panel_handle(center), cx), window, cx));
+                *keep.borrow_mut() = Some((dock.clone(), console));
+                cx.new(|_| Host { dock })
+            })
+            .expect("test window")
+            .0
+        });
+        let (dock, console) = slot.borrow().clone().expect("dock");
+        let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+        let measure = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, cx| window.render_frame(cx));
+            height.get()
+        };
+        let full = measure(&mut vcx);
+        // As the app does: a dock with a panel opens, an empty one folds up.
+        vcx.update(|window, cx| {
+            dock.update(cx, |area, cx| {
+                area.add_panel_view(panel_handle(console.clone()), DockPlacement::Bottom, None, window, cx);
+                if !area.is_dock_open(DockPlacement::Bottom) {
+                    area.toggle_dock(DockPlacement::Bottom, window, cx);
+                }
+            })
+        });
+        assert!(measure(&mut vcx) < full, "the console takes room");
+        vcx.update(|window, cx| {
+            dock.update(cx, |area, cx| {
+                area.remove_panel(console.clone(), window, cx);
+                assert!(area.is_empty(DockPlacement::Bottom, cx));
+                if area.is_dock_open(DockPlacement::Bottom) {
+                    area.toggle_dock(DockPlacement::Bottom, window, cx);
+                }
+            })
+        });
+        assert_eq!(measure(&mut vcx), full, "no strip left where the console was");
     }
 
     #[gpui_kit::test]
