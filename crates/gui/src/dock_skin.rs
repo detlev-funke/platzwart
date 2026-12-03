@@ -1,7 +1,8 @@
 //! The dock's look: gpui-component's skin, with Platzwart's own row on top
 //! of every tab group. The row
 //! - scales with the zoom and carries a light accent tint,
-//! - starts with a grip to drag the panel shown elsewhere, then – for a
+//! - starts with a grip to drag the panel shown elsewhere (its title and
+//!   the empty rest of the row drag it too), then – for a
 //!   panel alone – its title, small and muted, then the panel's own buttons
 //!   (the pin of a file panel) – short ways for the mouse –, then the tabs
 //!   when the group holds several panels,
@@ -124,7 +125,7 @@ impl TabGroupRenderer for Tabs {
         let grip = grip(group, shown_ix, cx);
         // A panel alone names itself quietly; several have their tabs.
         let title = (visible.len() == 1).then(|| {
-            div()
+            let title = div()
                 .id("panel-title")
                 .test_support()
                 .flex_shrink_1()
@@ -134,14 +135,17 @@ impl TabGroupRenderer for Tabs {
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .text_xs()
-                .child(panel_title(group, shown_ix, cx))
+                .child(panel_title(group, shown_ix, cx));
+            drags(title, group, shown_ix, cx)
         });
         let tabs = (visible.len() > 1).then(|| {
             h_flex().h_full().children(visible.iter().map(|&ix| tab(group, ix, displayed, cx))).into_any_element()
         });
 
         // The rest of the row: room to drop a panel behind the last tab.
-        let space = div().id(("tab-space", node)).flex_1().h_full().when(group.is_droppable(), |this| {
+        // The grey of the row drags the panel shown, like the grip.
+        let space = div().id(("tab-space", node)).debug_selector(|| "tab-space".into()).flex_1().h_full();
+        let space = drags(space, group, shown_ix, cx).when(group.is_droppable(), |this| {
             let (on_panel, on_item) = (group.clone(), group.clone());
             let target = theme.drop_target;
             this.drag_over::<DragPanel>(move |style, _, _, _| style.bg(target))
@@ -205,8 +209,7 @@ fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let panel = &group.panels()[ix];
     let title = panels::frame(panel.panel_id(cx)).map_or(tr!("Panel"), |f| f.title);
-    let drag = drag_of(group, ix, cx);
-    h_flex()
+    let grip = h_flex()
         .id("panel-grip")
         .test_support()
         .h_full()
@@ -216,16 +219,21 @@ fn grip(group: &TabGroupContext, ix: usize, cx: &App) -> AnyElement {
         .tooltip(move |window, cx| {
             Tooltip::new(tr!("{title} – drag to dock it elsewhere", title = title)).build(window, cx)
         })
-        .child(Icon::new(IconName::Grip).xsmall())
-        .when_some(drag, |this, drag| {
-            this.on_drag(drag, move |drag, offset, _, cx| {
-                cx.stop_propagation();
-                drag.set_drag_offset(offset);
-                drag.set_preview_size(size(px(160.), px(32.)));
-                cx.new(|_| DragPreview(title.into()))
-            })
-        })
-        .into_any_element()
+        .child(Icon::new(IconName::Grip).xsmall());
+    drags(grip, group, ix, cx).into_any_element()
+}
+
+/// `element` drags panel `ix` elsewhere – where the dock lets it go (or it
+/// roams): the grip, the title of a panel alone, the empty rest of the row.
+fn drags<E: StatefulInteractiveElement + Styled>(element: E, group: &TabGroupContext, ix: usize, cx: &App) -> E {
+    let Some(drag) = drag_of(group, ix, cx) else { return element };
+    let title = panel_title(group, ix, cx);
+    element.cursor_grab().on_drag(drag, move |drag, offset, _, cx| {
+        cx.stop_propagation();
+        drag.set_drag_offset(offset);
+        drag.set_preview_size(size(px(160.), px(32.)));
+        cx.new(|_| DragPreview(title.clone()))
+    })
 }
 
 /// The name of panel `ix`: its tab name, else the title it was registered
@@ -407,14 +415,19 @@ mod tests {
         for roams in [true, false] {
             let (window, _) = open_roaming(cx, 1, roams);
             let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
-            let grip = vcx.update(|window, cx| {
+            // By the grip, by its title, by the grey rest of the row.
+            let handles = vcx.update(|window, cx| {
                 window.render_frame(cx);
-                window.find("panel-grip").bounds().center()
+                [window.find("panel-grip").bounds().center(), window.find("panel-title").bounds().center()]
             });
-            vcx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
-            vcx.simulate_mouse_move(grip + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
-            assert_eq!(vcx.update(|_, cx| cx.has_active_drag()), roams, "roams: {roams}");
-            vcx.simulate_mouse_up(grip + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
+            let space = vcx.debug_bounds("tab-space").expect("the rest of the row").center();
+            for (handle, what) in handles.into_iter().zip(["grip", "title"]).chain([(space, "grey")]) {
+                vcx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+                vcx.simulate_mouse_move(handle + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
+                assert_eq!(vcx.update(|_, cx| cx.has_active_drag()), roams, "{what}, roams: {roams}");
+                vcx.simulate_mouse_up(handle + point(px(40.), px(30.)), MouseButton::Left, Modifiers::none());
+                vcx.run_until_parked();
+            }
         }
     }
 
