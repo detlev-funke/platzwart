@@ -587,15 +587,21 @@ impl FolderTree {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        // Ctrl+C / X / V: the folder selected, as in the file list.
+        // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: the folder
+        // selected, as in the file list.
         let modifiers = event.keystroke.modifiers;
-        if (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift {
-            let command = match event.keystroke.key.as_str() {
-                "c" => Command::Copy,
-                "x" => Command::Cut,
-                "v" => Command::Paste,
-                _ => return,
-            };
+        let ctrl = (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift;
+        let plain = !(modifiers.control || modifiers.platform || modifiers.alt);
+        let command = match event.keystroke.key.as_str() {
+            "c" if ctrl => Some(Command::Copy),
+            "x" if ctrl => Some(Command::Cut),
+            "v" if ctrl => Some(Command::Paste),
+            "delete" if plain && modifiers.shift => Some(Command::Delete),
+            "delete" if plain => Some(Command::Trash),
+            "f2" if plain && !modifiers.shift => Some(Command::Rename),
+            _ => None,
+        };
+        if let Some(command) = command {
             if let (Some(node), Some(handler)) = (self.selected_folder(), self.on_command.clone()) {
                 // Deferred: the handler updates other views and may update this one.
                 window.defer(cx, move |window, cx| handler(command, node, window, cx));
@@ -1367,10 +1373,11 @@ mod place_tests {
         });
     }
 
-    /// Ctrl+C, X and V in the tree go to the folder selected, as in the file
-    /// list; on "This PC" they do nothing (only recorded, nothing copied).
+    /// Ctrl+C, X and V, Del, Shift+Del and F2 in the tree go to the folder
+    /// selected, as in the file list; on "This PC" they do nothing. Other
+    /// keys with Ctrl still move (only recorded: nothing copied or deleted).
     #[gpui_kit::test]
-    fn copy_keys(cx: &mut TestAppContext) {
+    fn keys_for_the_folder(cx: &mut TestAppContext) {
         use crate::model::Command;
         use gpui_kit::Focusable as _;
         use platzwart_core::NodeId;
@@ -1391,13 +1398,18 @@ mod place_tests {
             tree
         });
         cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
-        cx.simulate_keystrokes("ctrl-c");
+        cx.simulate_keystrokes("ctrl-c delete f2");
+        cx.run_until_parked();
         assert!(ran.borrow().is_empty(), "“This PC” is selected: nothing");
+        let before = tree.read_with(cx, |t, _| t.selected_row());
+        cx.simulate_keystrokes("ctrl-down");
+        assert_ne!(tree.read_with(cx, |t, _| t.selected_row()), before, "Ctrl+↓ still moves");
 
         tree.update(cx, |t, cx| t.reveal(folder, cx));
-        cx.simulate_keystrokes("ctrl-c ctrl-x ctrl-v");
+        cx.simulate_keystrokes("ctrl-c ctrl-x ctrl-v delete shift-delete f2");
         cx.run_until_parked();
-        assert_eq!(*ran.borrow(), [(Command::Copy, folder), (Command::Cut, folder), (Command::Paste, folder)]);
+        let expected = [Command::Copy, Command::Cut, Command::Paste, Command::Trash, Command::Delete, Command::Rename].map(|c| (c, folder));
+        assert_eq!(*ran.borrow(), expected);
     }
 
     /// Drives are not counted as visits, nor shown if they were before;
