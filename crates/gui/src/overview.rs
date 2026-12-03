@@ -3,12 +3,18 @@
 //! drawn here, with made-up entries, so they follow the language, light or
 //! dark and the zoom. A click on a tile moves all tiles into one column
 //! (they can be chosen from there too) and shows beside it how that feature
-//! is used; the X goes back to the tiles. Shown at the first start and from
-//! the settings; where the window is too small, it scrolls.
+//! is used: a line about it, a "screenshot" (see `scenes`) and the steps,
+//! keys and buttons set off; the X or `Esc` goes back to the tiles. Shown at
+//! the first start and from the settings; where the window is too small, it
+//! scrolls.
 
+mod scenes;
+
+use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -37,8 +43,10 @@ struct Feature {
     title: &'static str,
     lines: [&'static str; 2],
     glimpse: fn(&App) -> AnyElement,
-    /// What it is, in a sentence or two – then how it is used, step by step.
-    intro: &'static str,
+    /// What it is good for, in a line – then how it is used, step by step.
+    /// In the steps `Ctrl+C` is a key (or something typed) and “…” a
+    /// button or menu entry (in each language's own quotes); see [`rich`].
+    tagline: &'static str,
     steps: Vec<&'static str>,
 }
 
@@ -49,13 +57,13 @@ fn features() -> [Feature; 12] {
             title: tr!("Space at a glance"),
             lines: [tr!("All drives are read at the start"), tr!("Every folder shows its size")],
             glimpse: space,
-            intro: tr!("At the start Platzwart reads all local drives and adds up the size of every folder."),
+            tagline: tr!("See at once where your disk space went – down to the last folder."),
             steps: vec![
-                tr!("Tree, list and treemap fill up while it reads – you can work meanwhile."),
-                tr!("Every folder shows its size and its share of the folder above."),
+                tr!("Right after the start Platzwart reads all drives; tree, list and treemap fill up while you work."),
+                tr!("Every folder shows its size and how much of the folder above it takes up."),
                 tr!("“This PC” shows how full each drive is."),
-                tr!("The Details panel sums up the selection: size, file types, the largest files."),
-                tr!("F5 reads the folder shown again."),
+                tr!("The “Details” panel sums up the selection: size, file types and the largest files."),
+                tr!("`F5` reads the folder shown again."),
             ],
         },
         Feature {
@@ -63,14 +71,14 @@ fn features() -> [Feature; 12] {
             title: tr!("Search with chips"),
             lines: [tr!("Names at once, contents alongside"), tr!("*.pdf, folder/ and @code narrow it down")],
             glimpse: search,
-            intro: tr!("Type into the search field at the top: names are found at once, file contents in the background."),
+            tagline: tr!("Type and find – names at once, file contents in the background."),
             steps: vec![
-                tr!("* stands for any text, ? for one character."),
-                tr!("*.pdf, Projects/ or @code become chips that narrow the search to a type, a folder or a group."),
-                tr!("The button in the field lists the file types, your own search groups and file lists."),
+                tr!("Just type into the search field: `*` stands for any text, `?` for one character."),
+                tr!("`*.pdf`, `Projects/` or `@code` turn into chips that narrow the search to a type, a folder or a group."),
+                tr!("The button in the field lists file types, your own search groups and file lists."),
                 tr!("The arrow at its end opens more: several terms, options, exclusions and file size."),
-                tr!("“Flat” in the command bar lists all matches below the folder in one list."),
-                tr!("Esc turns search and filters off, Esc again turns them back on."),
+                tr!("“Flat” lists all matches below the folder in one list."),
+                tr!("`Esc` turns search and filters off – `Esc` again brings them back."),
             ],
         },
         Feature {
@@ -78,12 +86,12 @@ fn features() -> [Feature; 12] {
             title: tr!("Exclusions"),
             lines: [tr!("Hide files and folders everywhere"), tr!("By name, type or size")],
             glimpse: exclusions,
-            intro: tr!("Exclusions hide files and folders everywhere – in the lists, the tree and the treemap, with or without a search."),
+            tagline: tr!("Hide what you never want to see – everywhere, with or without a search."),
             steps: vec![
-                tr!("The arrow at the end of the search field opens them."),
-                tr!("node_modules/, *.log or @video each become a chip; a click on a chip switches it off."),
-                tr!("The slider leaves out files that are too small or too large."),
-                tr!("“Exclusions active” in the status bar: a click turns them all off."),
+                tr!("The arrow at the end of the search field opens the exclusions."),
+                tr!("`node_modules/`, `*.log` or `@video` each become a chip; a click switches it off and on again."),
+                tr!("The size slider leaves out files that are too small or too large."),
+                tr!("“Exclusions active” in the status bar turns them all off with one click."),
                 tr!("Sizes, copying and deleting count only what is shown."),
             ],
         },
@@ -92,13 +100,13 @@ fn features() -> [Feature; 12] {
             title: tr!("Copy and paste"),
             lines: [tr!("Works both ways with Explorer"), tr!("Takes only what is shown – exclusions count")],
             glimpse: copy_paste,
-            intro: tr!("Copy, cut and paste work with Explorer in both directions – and take only what is shown."),
+            tagline: tr!("Copy as in Explorer – but only what you see."),
             steps: vec![
-                tr!("Ctrl+C, Ctrl+X and Ctrl+V in the list and in the tree."),
-                tr!("Dragging moves on the same drive and copies to another one; Ctrl copies, Shift moves."),
+                tr!("`Ctrl+C`, `Ctrl+X` and `Ctrl+V` work in the list and in the tree – and with Explorer, both ways."),
+                tr!("Dragging moves on the same drive and copies to another one; hold `Ctrl` to copy, `Shift` to move."),
                 tr!("What exclusions hide stays behind; the folders keep their structure."),
-                tr!("Del moves to the Recycle Bin, Shift+Del deletes for good."),
-                tr!("Ctrl+Z undoes copying, moving, deleting and renaming."),
+                tr!("`Del` moves to the Recycle Bin, `Shift+Del` deletes for good."),
+                tr!("`Ctrl+Z` undoes copying, moving, deleting and renaming."),
             ],
         },
         Feature {
@@ -106,10 +114,10 @@ fn features() -> [Feature; 12] {
             title: tr!("Clipboard"),
             lines: [tr!("Shows what is on it right now"), tr!("Every format, as a view or as source")],
             glimpse: clipboard,
-            intro: tr!("The clipboard field in the command bar shows what is on the clipboard right now."),
+            tagline: tr!("Always know what is on the clipboard."),
             steps: vec![
-                tr!("Files are shown with their number and size, anything else with its type and size."),
-                tr!("A click opens a card with every format the clipboard holds."),
+                tr!("The clipboard field in the command bar shows it: files with their number and size, anything else with its type and size."),
+                tr!("A click unfolds a card with every format the clipboard holds."),
                 tr!("Each format can be seen as a view – text, web page, picture, file list – or as source and hex dump."),
             ],
         },
@@ -118,12 +126,12 @@ fn features() -> [Feature; 12] {
             title: tr!("Preview"),
             lines: [tr!("Code, Markdown, JSON, PDF, Office"), tr!("Archives show what they hold")],
             glimpse: preview,
-            intro: tr!("“Preview” in the command bar shows the selected file beside the list."),
+            tagline: tr!("Look inside files without opening them."),
             steps: vec![
+                tr!("“Preview” in the command bar shows the selected file beside the list."),
                 tr!("Source code in about two hundred languages, with colors and line numbers."),
                 tr!("Markdown, web pages and SVG rendered or as source; JSON and XML neatly formatted."),
-                tr!("PDF, Office and Outlook files the way Explorer shows them."),
-                tr!("Archives show what they hold, as a table."),
+                tr!("PDF, Office and Outlook files the way Explorer shows them; archives as a table of what they hold."),
             ],
         },
         Feature {
@@ -131,13 +139,12 @@ fn features() -> [Feature; 12] {
             title: tr!("Pictures with zoom"),
             lines: [tr!("Fast – the next ones load ahead"), tr!("Space for full screen, hold the mouse for 100 %")],
             glimpse: picture,
-            intro: tr!("Pictures open fast – the next ones are loaded ahead while you look."),
+            tagline: tr!("Flip through pictures as fast as you can look."),
             steps: vec![
-                tr!("Space or a double-click: full screen on black."),
-                tr!("The arrow keys or Space go to the next picture."),
+                tr!("`Space` or a double-click shows the picture full screen on black."),
+                tr!("The arrow keys or `Space` go to the next picture – it is loaded already."),
                 tr!("Hold the left mouse button for 100 % and move the mouse to look around."),
-                tr!("I shows the photo data."),
-                tr!("F or Esc leaves full screen."),
+                tr!("`I` shows the photo data, `F` or `Esc` leaves full screen."),
             ],
         },
         Feature {
@@ -145,12 +152,12 @@ fn features() -> [Feature; 12] {
             title: tr!("Photos and marks"),
             lines: [tr!("Date taken, camera, dimensions"), tr!("[1] … [9] put files on lists")],
             glimpse: photos,
-            intro: tr!("Platzwart reads the photo data of JPEG, HEIF, raw, PNG and WebP files."),
+            tagline: tr!("Sort photos by when they were taken – and pick your favorites with a key."),
             steps: vec![
-                tr!("Date taken, camera and dimensions as columns – sort by them."),
-                tr!("[1] … [9] and [^] put the selected files on a list; the same key takes them off again."),
+                tr!("Date taken, camera and dimensions come as columns – from JPEG, HEIF, raw, PNG and WebP."),
+                tr!("`1` … `9` and `^` put the selected files on a list; the same key takes them off again."),
                 tr!("Files on a list carry a colored badge."),
-                tr!("Each list is a .filelist file in the folder; &1 in the search finds list 1."),
+                tr!("Each list is a .filelist file in the folder; `&1` in the search finds list 1."),
             ],
         },
         Feature {
@@ -158,13 +165,13 @@ fn features() -> [Feature; 12] {
             title: tr!("Rename many"),
             lines: [tr!("Match by pattern: text, template or regex"), tr!("Preview every name, then apply all at once")],
             glimpse: rename,
-            intro: tr!("Rename many files by a pattern – see every new name first, then rename them all in one go."),
+            tagline: tr!("Rename hundreds of files by a pattern – and see every new name first."),
             steps: vec![
-                tr!("Select the files – or search for them – and choose “Rename many” in the command bar."),
-                tr!("Replace a text, use a template like [Artist] - [Title].mp3, or a regular expression."),
-                tr!("[#] numbers the files, [###] with leading zeros."),
+                tr!("Select the files – or search for them – and click “Rename” in the command bar."),
+                tr!("Replace a text, use a template like `[Artist] - [Title].mp3` or a regular expression."),
+                tr!("`[#]` numbers the files, `[###]` with leading zeros."),
                 tr!("The table shows every new name and every conflict before anything changes."),
-                tr!("“Rename now” renames them all at once; Ctrl+Z undoes it."),
+                tr!("“Rename now” renames them all at once – `Ctrl+Z` undoes it."),
             ],
         },
         Feature {
@@ -172,10 +179,10 @@ fn features() -> [Feature; 12] {
             title: tr!("Archives and GnuPG"),
             lines: [tr!("Pack ZIP, 7z and tar, unpack safely"), tr!("Encrypt and decrypt")],
             glimpse: archives,
-            intro: tr!("Pack and unpack archives without another program – and encrypt with a password or with GnuPG."),
+            tagline: tr!("Pack, unpack and encrypt – without another program."),
             steps: vec![
                 tr!("“Compress to archive…” in the context menu: ZIP, 7z, tar.gz or tar.zst; exclusions count."),
-                tr!("“Extract here” or “Extract to …” – also docx, epub, jar and apk; nothing lands outside the target."),
+                tr!("“Extract here” or “Extract to …” – also docx, epub, jar and apk; nothing lands outside the target folder."),
                 tr!("The archive dialog encrypts with a password or with GnuPG keys."),
                 tr!("“Decrypt …” opens encrypted files; “Manage keys …” needs GnuPG (Gpg4win)."),
             ],
@@ -185,10 +192,10 @@ fn features() -> [Feature; 12] {
             title: tr!("Console and network"),
             lines: [tr!("PowerShell, Git Bash … in a panel"), tr!("SSH hosts and LocalSend")],
             glimpse: console,
-            intro: tr!("A console in a panel, in the folder shown – and other computers right in the folder tree."),
+            tagline: tr!("A shell right where you are – and other computers in the folder tree."),
             steps: vec![
-                tr!("“Console” in the command bar: PowerShell, Command Prompt, Git Bash …"),
-                tr!("Several tabs; each can become a panel of its own. Tab completes."),
+                tr!("“Console” in the command bar opens PowerShell, Command Prompt or Git Bash in the folder shown."),
+                tr!("Several tabs; each can become a panel of its own, and `Tab` completes."),
                 tr!("“Open in console” in the context menu of a folder."),
                 tr!("“Add a host (SFTP, SCP) …” in the folder tree opens it in a panel; files dropped there are uploaded."),
                 tr!("“Find devices nearby (LocalSend) …” exchanges files with phones and computers."),
@@ -199,12 +206,11 @@ fn features() -> [Feature; 12] {
             title: tr!("Treemap"),
             lines: [tr!("Area is size, color is type"), tr!("Double-click zooms in")],
             glimpse: treemap,
-            intro: tr!("The treemap shows the folder as areas: the larger the area, the larger the file."),
+            tagline: tr!("Your folders as a map: the larger the area, the larger the file."),
             steps: vec![
-                tr!("“Treemap” in the command bar opens it."),
+                tr!("“Treemap” in the command bar opens it beside the list."),
                 tr!("Folders are frames with a title, files are tiles colored by type."),
-                tr!("A click selects the file in the list, a double-click zooms into a folder."),
-                tr!("A right-click zooms out again."),
+                tr!("A click selects the file in the list, a double-click zooms into a folder, a right-click zooms out."),
                 tr!("While searching it shows only the matches."),
             ],
         },
@@ -213,7 +219,7 @@ fn features() -> [Feature; 12] {
 
 /// The dialog. `Esc`, the button or a click beside it closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let overview = cx.new(|_| Overview::default());
+    let overview = cx.new(Overview::new);
     window.open_dialog(cx, move |dialog, window, _| {
         let columns = columns(window.viewport_size().width);
         dialog
@@ -246,7 +252,6 @@ fn due(saved: Option<&str>) -> bool {
 
 /// The dialog's content: the tiles side by side – or, once one is chosen,
 /// all of them in a column, and beside it how the chosen feature is used.
-#[derive(Default)]
 struct Overview {
     chosen: Option<usize>,
     column: ScrollHandle,
@@ -254,11 +259,21 @@ struct Overview {
     /// A tile to scroll to the top of the column, and how many frames that
     /// has been tried: the tiles' heights settle only after a frame or two.
     to_top: Option<(usize, u8)>,
+    /// Taken when a tile is chosen, so that `Esc` reaches the overview
+    /// (back to the tiles) before the dialog (closing).
+    focus: FocusHandle,
 }
 
 impl Overview {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self { chosen: None, column: ScrollHandle::new(), instructions: ScrollHandle::new(), to_top: None, focus: cx.focus_handle() }
+    }
+
     /// Shows the instructions for the tile `ix`, or (`None`) all tiles again.
-    fn choose(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+    fn choose(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if ix.is_some() {
+            self.focus.focus(window, cx);
+        }
         if self.chosen == ix {
             return;
         }
@@ -270,6 +285,16 @@ impl Overview {
         self.chosen = ix;
         self.instructions.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// `Esc`: from the instructions back to the tiles; on the tiles it
+    /// closes the dialog.
+    fn on_cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chosen.is_some() {
+            self.choose(None, window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     /// Scrolls the tile waiting for it to the top of the column – again in
@@ -292,16 +317,44 @@ impl Overview {
         window.request_animation_frame();
     }
 
-    /// The instructions for `feature`, with the X that goes back to the tiles.
+    /// The instructions for `feature`: its icon, title and line, the X that
+    /// goes back to the tiles; below the "screenshot" and the numbered steps.
     fn instructions(&self, ix: usize, feature: &Feature, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let steps = feature.steps.iter().map(|step| {
-            h_flex()
-                .items_start()
-                .gap_2()
-                .child(div().mt(px(7.)).size(px(5.)).flex_shrink_0().rounded_full().bg(theme.primary))
-                .child(div().flex_1().min_w(px(0.)).child(*step))
-        });
+        let steps: Vec<_> = feature
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(n, step)| {
+                h_flex()
+                    .items_start()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(20.))
+                            .rounded_full()
+                            .bg(theme.primary.opacity(0.15))
+                            .text_color(theme.primary)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child((n + 1).to_string()),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).pt(px(1.)).line_height(rems(1.35)).child(rich(step, cx)))
+            })
+            .collect();
+        let badge = div()
+            .flex_shrink_0()
+            .size(px(36.))
+            .rounded_lg()
+            .bg(theme.primary.opacity(0.12))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(feature.icon).text_color(theme.primary));
         v_flex()
             .id("overview-instructions")
             .debug_selector(move || format!("overview-detail-{ix}"))
@@ -315,22 +368,30 @@ impl Overview {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .gap_2()
+                    .items_start()
+                    .gap_3()
                     .pl_4()
                     .pr_2()
-                    .py_2()
+                    .py_3()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(Icon::new(feature.icon).text_color(theme.primary))
-                    .child(div().flex_1().min_w(px(0.)).text_lg().font_weight(FontWeight::SEMIBOLD).child(feature.title))
+                    .child(badge)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_0p5()
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(feature.title))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(feature.tagline)),
+                    )
                     .child(
                         div().debug_selector(|| "overview-back".into()).child(
                             Button::new("overview-back")
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::X))
-                                .tooltip(tr!("Back to all tiles"))
-                                .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
+                                .tooltip(tr!("Back to all tiles (Esc)"))
+                                .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))),
                         ),
                     ),
             )
@@ -349,9 +410,9 @@ impl Overview {
                             .py_3()
                             .gap_3()
                             .text_sm()
-                            .child(feature.intro)
+                            .child(div().debug_selector(move || format!("overview-scene-{ix}")).child(scenes::scene(ix, cx)))
                             .child(div().pt_1().font_weight(FontWeight::SEMIBOLD).child(tr!("How it works")))
-                            .child(v_flex().gap_1p5().children(steps)),
+                            .child(v_flex().gap_2().children(steps)),
                     )
                     .vertical_scrollbar(&self.instructions),
             )
@@ -371,16 +432,17 @@ impl Render for Overview {
             .map(|(ix, feature)| {
                 tile(ix, feature, chosen == Some(ix), cx)
                     .flex_shrink_0()
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(Some(ix), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose(Some(ix), window, cx)))
             })
             .collect();
+        let root = div().track_focus(&self.focus).on_action(cx.listener(Self::on_cancel));
         let Some(chosen) = chosen else {
-            return div().grid().grid_cols(columns as u16).gap(px(GAP)).children(tiles).into_any_element();
+            return root.child(div().grid().grid_cols(columns as u16).gap(px(GAP)).children(tiles));
         };
         // As tall as the tiles side by side were, as far as the window allows.
         let rows = features.len().div_ceil(columns) as f32;
         let height = (rows * TILE_HEIGHT + (rows - 1.) * GAP).min(viewport.height.as_f32() - 220.).max(240.);
-        h_flex()
+        let content = h_flex()
             .items_start()
             .gap(px(GAP))
             .h(px(height))
@@ -388,6 +450,7 @@ impl Render for Overview {
             .when(columns > 1, |row| {
                 row.child(
                     div()
+                        .debug_selector(|| "overview-column".into())
                         .relative()
                         .w(px(TILE))
                         .h_full()
@@ -404,9 +467,56 @@ impl Render for Overview {
                         .vertical_scrollbar(&self.column),
                 )
             })
-            .child(self.instructions(chosen, &features[chosen], cx))
-            .into_any_element()
+            .child(self.instructions(chosen, &features[chosen], cx));
+        root.child(content)
     }
+}
+
+/// A step as text: `Ctrl+C` set off like a key (the backticks dropped),
+/// “Rename now” – in any language's quotes: „…“, “…”, « … », „…” – in the
+/// accent color, as the button or menu entry it names.
+fn rich(step: &str, cx: &App) -> StyledText {
+    let theme = cx.theme();
+    let key = HighlightStyle {
+        background_color: Some(theme.secondary),
+        color: Some(theme.foreground),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let label = HighlightStyle { color: Some(theme.primary), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+    let (text, marks) = marked(step);
+    StyledText::new(text).with_highlights(marks.into_iter().map(|(range, is_key)| (range, if is_key { key } else { label })))
+}
+
+/// `step` without its marks, and where they were: `true` a key, `false` a
+/// label. A key keeps a thin space on either side, inside its background.
+pub(crate) fn marked(step: &str) -> (String, Vec<(Range<usize>, bool)>) {
+    const THIN: char = '\u{2009}';
+    let (mut text, mut marks) = (String::new(), Vec::new());
+    let mut open: Option<(usize, bool)> = None;
+    for c in step.chars() {
+        match (open, c) {
+            (None, '`') => {
+                open = Some((text.len(), true));
+                text.push(THIN);
+            }
+            (Some((start, true)), '`') => {
+                text.push(THIN);
+                marks.push((start..text.len(), true));
+                open = None;
+            }
+            (None, '„' | '“' | '«') => open = Some((text.len(), false)),
+            (Some((start, false)), '“' | '”' | '»') => {
+                let label = text[start..].trim_end().len();
+                text.truncate(start + label);
+                marks.push((start..text.len(), false));
+                open = None;
+            }
+            (Some((start, false)), ' ' | '\u{a0}' | '\u{202f}') if text.len() == start => {}
+            _ => text.push(c),
+        }
+    }
+    (text, marks)
 }
 
 /// As many tiles side by side as fit (the dialog keeps a margin), at most four.
@@ -754,11 +864,11 @@ fn treemap(cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_COLUMNS, columns, due, open};
+    use super::{MAX_COLUMNS, columns, due, marked, open};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, Modifiers, Pixels, Render, Styled as _, TestAppContext,
-        VisualTestContext, Window, WindowBounds, WindowOptions, div, point, px, size,
+        AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, Modifiers, Pixels, Render, ScrollDelta, ScrollEvent,
+        Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point, px, size,
     };
 
     struct Blank;
@@ -834,6 +944,74 @@ mod tests {
         let (first, second) = (drawn(cx, "feature-0".into()).unwrap(), drawn(cx, "feature-1".into()).unwrap());
         assert!(second.left() > first.left() && second.top() == first.top(), "side by side again");
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)), "still open");
+
+        // Esc: from the instructions back to the tiles, then it closes.
+        click(cx, "feature-3");
+        assert_eq!(shown(cx), [3]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shown(cx).is_empty(), "back to the tiles");
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)), "still open after the first Esc");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "the second Esc closes it");
+    }
+
+    /// Every tile opens its instructions with its picture – drawn, as tall as
+    /// planned, not wider than the instructions – in a narrow window, too.
+    #[gpui_kit::test]
+    fn every_tile_has_its_picture(cx: &mut TestAppContext) {
+        for (width, height) in [(1200., 800.), (700., 500.)] {
+            let window = blank_window(cx, width, height);
+            let cx = &mut VisualTestContext::from_window(window, cx);
+            cx.update(open);
+            cx.run_until_parked();
+            click(cx, "feature-0");
+            for ix in 0..12 {
+                // Like a user: the mouse wheel over the column until the
+                // tile is in view.
+                let tile = format!("feature-{ix}");
+                for _ in 0..20 {
+                    let column = drawn(cx, "overview-column".into()).expect("the column");
+                    if drawn(cx, tile.clone()).unwrap().bottom() <= column.bottom() {
+                        break;
+                    }
+                    let delta = ScrollDelta::Pixels(point(px(0.), px(-120.)));
+                    cx.simulate_event(ScrollEvent { position: column.center(), delta, ..Default::default() });
+                    cx.update(|window, _| window.refresh());
+                    cx.run_until_parked();
+                }
+                click(cx, &tile);
+                let detail = drawn(cx, format!("overview-detail-{ix}")).unwrap_or_else(|| panic!("instructions {ix}"));
+                let scene = drawn(cx, format!("overview-scene-{ix}")).unwrap_or_else(|| panic!("picture {ix}"));
+                assert_eq!(scene.size.height, px(super::scenes::HEIGHT), "picture {ix}");
+                assert!(scene.left() >= detail.left() && scene.right() <= detail.right(), "picture {ix} {scene:?} in {detail:?}");
+            }
+        }
+    }
+
+    /// Keys lose their backticks and keep a thin space on either side; a
+    /// button's name loses its quotes – in each language's style.
+    #[test]
+    fn keys_and_buttons_are_set_off() {
+        let (text, marks) = marked("`Ctrl+C` copies");
+        assert_eq!(text, "\u{2009}Ctrl+C\u{2009} copies");
+        assert_eq!(marks, [(0..text.find(" copies").unwrap(), true)]);
+        for (step, label) in [
+            ("“Rename now” renames", "Rename now"),
+            ("„Jetzt umbenennen“ benennt", "Jetzt umbenennen"),
+            ("« Renommer maintenant » renomme", "Renommer maintenant"),
+            ("„Zmień nazwy teraz” zmienia", "Zmień nazwy teraz"),
+        ] {
+            let (text, marks) = marked(step);
+            assert_eq!(marks.len(), 1, "{step}");
+            assert_eq!(&text[marks[0].0.clone()], label, "{step}");
+            assert!(!marks[0].1);
+            assert!(!text.contains(['“', '”', '„', '«', '»']), "{text}");
+        }
+        assert_eq!(marked("nothing set off").1, []);
     }
 
     /// Four side by side where there is room, fewer in a narrow window –

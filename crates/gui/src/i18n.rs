@@ -225,10 +225,8 @@ mod tests {
         let tr = regex::Regex::new(r#"\btr!\(\s*"((?:[^"\\]|\\.)*)""#).unwrap();
         let trn = regex::Regex::new(r#"\btrn!\([^"]*?"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)""#).unwrap();
         let (mut keys, mut plurals) = (BTreeSet::new(), BTreeSet::new());
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("i18n.rs") {
+        for path in sources_in(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
+            if path.ends_with("i18n.rs") {
                 continue;
             }
             // Without comments: an example like `tr!("Title")` in a doc
@@ -243,6 +241,20 @@ mod tests {
             plurals.extend(trn.captures_iter(&code).map(|c| unescape(&c[2])));
         }
         (keys, plurals)
+    }
+
+    /// Every `.rs` file in `dir` and the folders below it.
+    fn sources_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(sources_in(&path));
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+        files
     }
 
     fn unescape(s: &str) -> String {
@@ -263,6 +275,34 @@ mod tests {
 
     fn placeholders(text: &str) -> BTreeSet<String> {
         regex::Regex::new(r"\{[a-z_]+\}").unwrap().find_iter(text).map(|m| m.as_str().to_string()).collect()
+    }
+
+    /// The overview's texts with keys set off (`Ctrl+C`) keep them in every
+    /// language, and as many buttons in quotes – in that language's quotes –
+    /// as the English text has (see `overview::marked`).
+    #[test]
+    fn keys_and_buttons_survive_translation() {
+        use crate::overview::marked;
+        let overview = include_str!("overview.rs");
+        let kinds = |text: &str| {
+            let (plain, marks) = marked(text);
+            let keys = marks.iter().filter(|(_, key)| *key).count();
+            (keys, marks.len() - keys, plain.contains('`'))
+        };
+        let mut checked = 0;
+        for lang in LANGUAGES.into_iter().filter(|l| *l != "en") {
+            for (key, value) in dictionary(lang) {
+                if !key.contains(['`', '“']) || !overview.contains(&format!("tr!(\"{key}\")")) {
+                    continue;
+                }
+                checked += 1;
+                let (wanted, found) = (kinds(&key), kinds(&value));
+                assert!(!found.2, "{lang}: a backtick left over in \"{value}\"");
+                assert_eq!(found, wanted, "{lang}: keys and buttons of \"{key}\" → \"{value}\"");
+            }
+        }
+        // The filter must not let everything through unseen.
+        assert!(checked > 6 * 30, "only {checked} texts checked");
     }
 
     #[test]
