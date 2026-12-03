@@ -72,9 +72,8 @@ dock_panel!(PreviewPanel, "preview", tr!("Preview"), {
     }
 });
 
-/// Text is shown up to this size; the rest is left out.
-const MAX_TEXT: u64 = 4 * 1024 * 1024;
-/// Formatted text (Markdown, documents) up to this size: laying it out
+/// Text is shown up to the size set (see `preview_limit`); the rest is
+/// left out. Formatted text (Markdown, documents) up to this size: laying it out
 /// takes longer than plain text.
 const MAX_FORMATTED: u64 = 256 * 1024;
 /// Waits this long after the selection changed, so that arrowing through a
@@ -97,6 +96,13 @@ const RENDERED: &[&str] = &["mht", "mhtml", "xps"];
 const MARKDOWN: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
 /// Endings of web pages, shown rendered (by the app, not a previewer).
 const HTML: &[&str] = &["html", "htm", "xhtml"];
+/// Endings of JSON files, shown laid out (or as they are).
+const JSON: &[&str] = &["json", "jsonc", "json5", "jsonl", "ndjson", "geojson", "webmanifest", "har", "ipynb"];
+/// Endings of XML files, shown laid out (or as they are).
+const XML: &[&str] = &[
+    "xml", "xsd", "xsl", "xslt", "xaml", "csproj", "vcxproj", "fsproj", "vbproj", "props", "targets", "resx", "manifest", "plist",
+    "config", "nuspec", "musicxml", "kml", "gpx", "rss", "atom", "wsdl", "xlf", "xliff",
+];
 
 /// Text that is shown rendered, and (but documents) as its source too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +112,9 @@ enum Form {
     Svg,
     /// An office document's text, as Markdown: rendered only.
     Document,
+    /// Code laid out (an entry, an element a line) – or as it is.
+    Json,
+    Xml,
 }
 
 impl Form {
@@ -115,6 +124,10 @@ impl Form {
             Some(Form::Markdown)
         } else if HTML.contains(&ending.as_str()) {
             Some(Form::Html)
+        } else if JSON.contains(&ending.as_str()) {
+            Some(Form::Json)
+        } else if XML.contains(&ending.as_str()) {
+            Some(Form::Xml)
         } else {
             (ending == "svg").then_some(Form::Svg)
         }
@@ -129,8 +142,29 @@ impl Form {
         match self {
             Form::Markdown | Form::Document => "markdown",
             Form::Html => "html",
-            Form::Svg => "xml",
+            Form::Svg | Form::Xml => "xml",
+            Form::Json => "json",
         }
+    }
+
+    /// Laid out rather than rendered: shown as code either way.
+    fn is_code(self) -> bool {
+        matches!(self, Form::Json | Form::Xml)
+    }
+
+    /// The text laid out, for code.
+    fn laid_out(self, text: &str) -> Option<String> {
+        match self {
+            Form::Json => Some(crate::pretty::json(text)),
+            Form::Xml => Some(crate::pretty::xml(text)),
+            _ => None,
+        }
+    }
+
+    /// Read up to this much: code up to `limit` (the setting), what is
+    /// rendered less (laying it out takes longer).
+    fn limit(self, limit: u64) -> u64 {
+        if self.is_code() { limit } else { MAX_FORMATTED.min(limit) }
     }
 }
 
@@ -187,9 +221,12 @@ enum Content {
     Image(PathBuf),
     Text {
         text: SharedString,
+        /// Code laid out (JSON, XML), shown while formatted.
+        pretty: Option<SharedString>,
         language: SharedString,
-        /// Left out beyond [`MAX_TEXT`] (formatted: [`MAX_FORMATTED`]).
+        /// Left out beyond `limit`.
         truncated: bool,
+        limit: u64,
         /// Rendered (`Some(true)`) or as source (`Some(false)`); plain
         /// text: `None`.
         formatted: Option<bool>,
@@ -601,11 +638,12 @@ impl PreviewPanel {
     /// list, only the file kept selected is read (a newer selection drops
     /// this task). With `native` its previewer may show it.
     fn load(&mut self, path: PathBuf, native: bool, cx: &mut Context<Self>) {
+        let limit = crate::preview_limit::bytes(cx);
         self._task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             let read = cx.background_executor().spawn({
                 let path = path.clone();
-                async move { find(&path, native) }
+                async move { find(&path, native, limit) }
             });
             let found = read.await;
             this.update(cx, |this, cx| {
@@ -613,8 +651,10 @@ impl PreviewPanel {
                     return;
                 }
                 this.content = match found {
-                    Found::Text { text, truncated, form } => Content::Text {
+                    Found::Text { text, truncated, form, pretty, limit } => Content::Text {
                         text: text.into(),
+                        pretty: pretty.map(SharedString::from),
+                        limit,
                         language: form.map_or_else(|| language_of(&path), |f| f.language().to_string()).into(),
                         truncated,
                         formatted: form.map(|f| !this.as_source.contains(&f)),
@@ -637,10 +677,14 @@ impl PreviewPanel {
 
     /// Rendered or as source (kept for the next files of the kind).
     fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
-        if let Content::Text { formatted: Some(formatted), form: Some(form), .. } = &mut self.content
+        if let Content::Text { formatted: Some(formatted), form: Some(form), editor, .. } = &mut self.content
             && form.has_source()
         {
             *formatted = !source;
+            // Code shows the one text or the other in the same editor.
+            if form.is_code() {
+                *editor = None;
+            }
             let form = *form;
             if source {
                 self.as_source.insert(form);
@@ -738,7 +782,7 @@ fn ending(path: &Path) -> String {
 enum Found {
     /// `form`: shown rendered (Markdown, a web page, SVG, an office
     /// document's text).
-    Text { text: String, truncated: bool, form: Option<Form> },
+    Text { text: String, truncated: bool, form: Option<Form>, pretty: Option<String>, limit: u64 },
     /// Its previewer shows it.
     Native,
     /// An archive's entries.
@@ -746,15 +790,18 @@ enum Found {
     Nothing,
 }
 
-/// Reads the file (blocking): as text, else through its previewer (if
-/// `native` and one is installed), else an office document's text.
-fn find(path: &Path, native: bool) -> Found {
+/// Reads the file (blocking): as text (up to `limit`), else through its
+/// previewer (if `native` and one is installed), else an office document's
+/// text.
+fn find(path: &Path, native: bool, limit: u64) -> Found {
     let ending = ending(path);
     let previewer = native && PreviewPane::has_handler(path);
     let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
     let form = Form::of(path);
-    if as_text && let Some((text, truncated)) = read_text(path, if form.is_some() { MAX_FORMATTED } else { MAX_TEXT }) {
-        return Found::Text { text, truncated, form };
+    let limit = form.map_or(limit, |f| f.limit(limit));
+    if as_text && let Some((text, truncated)) = read_text(path, limit) {
+        let pretty = form.and_then(|f| f.laid_out(&text));
+        return Found::Text { text, truncated, form, pretty, limit };
     }
     if previewer {
         return Found::Native;
@@ -763,7 +810,13 @@ fn find(path: &Path, native: bool) -> Found {
         && let Ok(document) = platzwart_archive::read_document(path, MAX_FORMATTED as usize)
         && !document.blocks.is_empty()
     {
-        return Found::Text { text: document_markdown(&document), truncated: document.truncated, form: Some(Form::Document) };
+        return Found::Text {
+            text: document_markdown(&document),
+            truncated: document.truncated,
+            form: Some(Form::Document),
+            pretty: None,
+            limit: MAX_FORMATTED,
+        };
     }
     if platzwart_archive::ExtractKind::of(path).is_some()
         && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES)
@@ -1130,11 +1183,12 @@ impl Render for PreviewPanel {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
             Content::Loading => centered(div().child(tr!("Loading …")).into_any_element()).into_any_element(),
             Content::Image(_) => picture.unwrap_or_else(|| div().into_any_element()),
-            Content::Text { text, language, truncated, formatted, form, editor, view } => {
+            Content::Text { text, pretty, language, truncated, limit, formatted, form, editor, view } => {
+                let code = form.is_some_and(Form::is_code);
                 let shown: AnyElement = if *formatted == Some(true) && *form == Some(Form::Svg) {
                     let path = self.shown.clone().unwrap_or_default();
                     div().flex_1().min_h_0().p_2().child(img(path).size_full().object_fit(ObjectFit::Contain)).into_any_element()
-                } else if *formatted == Some(true) {
+                } else if *formatted == Some(true) && !code {
                     let html = *form == Some(Form::Html);
                     let view = view
                         .get_or_insert_with(|| {
@@ -1159,9 +1213,11 @@ impl Render for PreviewPanel {
                 } else {
                     // Prose wraps and needs no line numbers; code the other way.
                     let markdown = matches!(form, Some(Form::Markdown | Form::Document));
+                    // Code: laid out while formatted, else as it is.
+                    let laid_out = pretty.as_ref().filter(|_| *formatted == Some(true));
                     let editor = editor
                         .get_or_insert_with(|| {
-                            let (text, language) = (text.clone(), language.clone());
+                            let (text, language) = (laid_out.unwrap_or(text).clone(), language.clone());
                             cx.new(|cx| {
                                 EditorState::new(window, cx)
                                     .language(language)
@@ -1175,6 +1231,12 @@ impl Render for PreviewPanel {
                 };
                 let switch = form.filter(|f| f.has_source()).map(|_| {
                     let rendered = *formatted == Some(true);
+                    // Code is laid out, not rendered.
+                    let (shown_label, shown_icon, source_label) = if code {
+                        (tr!("Formatted"), IconName::ListIndentIncrease, tr!("Original"))
+                    } else {
+                        (tr!("Rendered"), IconName::Eye, tr!("Source"))
+                    };
                     h_flex()
                         .flex_shrink_0()
                         .px_2()
@@ -1187,8 +1249,8 @@ impl Render for PreviewPanel {
                             Button::new("preview-rendered")
                                 .xsmall()
                                 .ghost()
-                                .icon(Icon::new(IconName::Eye))
-                                .label(tr!("Rendered"))
+                                .icon(Icon::new(shown_icon))
+                                .label(shown_label)
                                 .selected(rendered)
                                 .on_click(cx.listener(|this, _, _, cx| this.set_source(false, cx))),
                         )
@@ -1197,7 +1259,7 @@ impl Render for PreviewPanel {
                                 .xsmall()
                                 .ghost()
                                 .icon(Icon::new(IconName::Code))
-                                .label(tr!("Source"))
+                                .label(source_label)
                                 .selected(!rendered)
                                 .on_click(cx.listener(|this, _, _, cx| this.set_source(true, cx))),
                         )
@@ -1207,7 +1269,7 @@ impl Render for PreviewPanel {
                     .children(switch)
                     .child(shown)
                     .when(*truncated, |this| {
-                        let limit = if formatted.is_some() { MAX_FORMATTED } else { MAX_TEXT };
+                        let limit = *limit;
                         this.child(
                             div()
                                 .px_2()
@@ -1346,6 +1408,9 @@ fn modified_of(path: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{Content, Form, Found, PreviewPanel, SETTLE, SortBy, decode, document_markdown, find, language_of, percent_decoded};
+
+    /// What the preview reads at most, in these tests.
+    const LIMIT: u64 = 4 * 1024 * 1024;
     use gpui_kit::{AppContext as _, TestAppContext};
     use platzwart_archive::{Block, Document};
     use std::path::Path;
@@ -1419,17 +1484,17 @@ mod tests {
         platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
         let docx = dir.join("Bericht.docx");
         std::fs::rename(&zip, &docx).unwrap();
-        assert!(matches!(find(&docx, false), Found::Text { text, form: Some(Form::Document), truncated: false } if text == "Hallo Welt\n"));
+        assert!(matches!(find(&docx, false, LIMIT), Found::Text { text, form: Some(Form::Document), truncated: false, .. } if text == "Hallo Welt\n"));
 
         let readme = dir.join("README.md");
         std::fs::write(&readme, "# Titel\n").unwrap();
-        assert!(matches!(find(&readme, false), Found::Text { form: Some(Form::Markdown), .. }));
+        assert!(matches!(find(&readme, false, LIMIT), Found::Text { form: Some(Form::Markdown), .. }));
         // Web pages and drawings are the app's to render, previewer or not.
         let (page, drawing) = (dir.join("seite.html"), dir.join("bild.svg"));
         std::fs::write(&page, "<h1>Titel</h1><p>Text</p>").unwrap();
         std::fs::write(&drawing, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
-        assert!(matches!(find(&page, true), Found::Text { form: Some(Form::Html), .. }));
-        assert!(matches!(find(&drawing, true), Found::Text { form: Some(Form::Svg), .. }));
+        assert!(matches!(find(&page, true, LIMIT), Found::Text { form: Some(Form::Html), .. }));
+        assert!(matches!(find(&drawing, true, LIMIT), Found::Text { form: Some(Form::Svg), .. }));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1516,6 +1581,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// JSON and XML come laid out; switched to the original, the next JSON
+    /// file comes as it is too. A file beyond the size set is cut there.
+    #[gpui_kit::test]
+    fn json_and_xml_laid_out(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-pretty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second, xml, big) = (dir.join("a.json"), dir.join("b.jsonc"), dir.join("c.musicxml"), dir.join("d.json"));
+        std::fs::write(&first, r#"{"a":[1,2]}"#).unwrap();
+        std::fs::write(&second, r#"{"b":true}"#).unwrap();
+        std::fs::write(&xml, "<score><part><note>C</note></part></score>").unwrap();
+        std::fs::write(&big, format!("[{}1]", "1,".repeat(600_000))).unwrap();
+        let panel = cx.new(PreviewPanel::new);
+        let show = |path: &std::path::Path, cx: &mut TestAppContext| {
+            panel.update(cx, |p, cx| p.show(Some(path.to_path_buf()), false, cx));
+            cx.executor().advance_clock(SETTLE * 2);
+            cx.run_until_parked();
+            panel.read_with(cx, |p, _| match &p.content {
+                Content::Text { formatted, pretty, language, truncated, limit, .. } => {
+                    (*formatted, pretty.as_ref().map(|t| t.to_string()), language.to_string(), *truncated, *limit)
+                }
+                _ => panic!("not shown as text"),
+            })
+        };
+
+        let (formatted, pretty, language, truncated, _) = show(&first, cx);
+        assert_eq!((formatted, language.as_str(), truncated), (Some(true), "json", false));
+        assert_eq!(pretty.as_deref(), Some("{\n  \"a\": [\n    1,\n    2\n  ]\n}"));
+        panel.update(cx, |p, cx| p.set_source(true, cx));
+        assert_eq!(show(&second, cx).0, Some(false), "the original kept for the next");
+
+        let (formatted, pretty, language, ..) = show(&xml, cx);
+        assert_eq!((formatted, language.as_str()), (Some(true), "xml"));
+        assert_eq!(pretty.as_deref(), Some("<score>\n  <part>\n    <note>C</note>\n  </part>\n</score>"));
+
+        cx.update(|cx| crate::preview_limit::set_mb(1, cx));
+        let (_, pretty, _, truncated, limit) = show(&big, cx);
+        assert!(truncated && limit == 1024 * 1024, "cut at the size set");
+        assert!(pretty.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The native previewer is placed over the whole panel, from its top –
     /// not below the "Loading" text (drawn in a window that is never shown;
     /// no previewer is started).
@@ -1577,7 +1683,7 @@ mod tests {
             entries: vec![source.clone()],
         };
         platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
-        match find(&zip, false) {
+        match find(&zip, false, LIMIT) {
             Found::Archive(contents) => assert!(contents.entries.iter().any(|e| e.path == "inhalt/liesmich.txt" && e.size == 5)),
             _ => panic!("not listed"),
         }

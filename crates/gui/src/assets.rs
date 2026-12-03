@@ -55,6 +55,7 @@ gpui_kit::assets::icon_assets!(
         LayoutGrid,
         LayoutList,
         List,
+        ListIndentIncrease,
         Monitor,
         Music,
         PackageOpen,

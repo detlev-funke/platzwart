@@ -267,5 +267,8 @@
   "On the clipboard: {forms}": "Negli appunti: {forms}",
   "Only the beginning is shown.": "Viene mostrato solo l’inizio.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Questo formato viene passato come oggetto grafico; la sua immagine è in CF_DIB.",
-  "only what is shown": "solo il visibile"
+  "only what is shown": "solo il visibile",
+  "Formatted": "Formattato",
+  "Original": "Originale",
+  "Preview: read files up to": "Anteprima: leggi i file fino a"
 }

@@ -198,6 +198,8 @@ pub struct Platzwart {
     settings_closed_at: Option<std::time::Instant>,
     /// Memory for file contents between content searches (a step of [`content_memory::STEPS_MB`]).
     cache_slider: Entity<SliderState>,
+    /// How much of a file the preview reads (a step of [`crate::preview_limit::STEPS_MB`]).
+    preview_slider: Entity<SliderState>,
     /// What Explorer's menu was last read ahead for: selection and folder shown.
     explorer_prepared: Option<(Vec<NodeId>, NodeId)>,
     /// The last finished content search: files from memory, files searched.
@@ -276,6 +278,10 @@ impl Platzwart {
             SliderState::new().min(tiles::MIN_SHARE).max(tiles::MAX_SHARE).step(1.).default_value(tiles::view().share)
         });
         let cache_step = content_memory::step_of(content_memory::size_mb(cx)) as f32;
+        let preview_step = crate::preview_limit::step_of(crate::preview_limit::mb(cx)) as f32;
+        let preview_slider = cx.new(|_| {
+            SliderState::new().min(0.).max((crate::preview_limit::STEPS_MB.len() - 1) as f32).step(1.).default_value(preview_step)
+        });
         let cache_slider = cx.new(|_| {
             SliderState::new().min(0.).max((content_memory::STEPS_MB.len() - 1) as f32).step(1.).default_value(cache_step)
         });
@@ -470,6 +476,16 @@ impl Platzwart {
                     this.refresh_views(cx);
                 }
             }),
+            cx.subscribe(&preview_slider, |_, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                if let SliderValue::Single(step) = value
+                    && let Some(&mb) = crate::preview_limit::STEPS_MB.get(step.round() as usize)
+                    && mb != crate::preview_limit::mb(cx)
+                {
+                    crate::preview_limit::set_mb(mb, cx);
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&cache_slider, |_, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
                 if let SliderValue::Single(step) = value
@@ -546,6 +562,7 @@ impl Platzwart {
             settings_open: false,
             settings_closed_at: None,
             cache_slider,
+            preview_slider,
             last_content_search: None,
             explorer_prepared: None,
             archive_jobs: Vec::new(),
@@ -3036,6 +3053,14 @@ impl Platzwart {
                             }))),
                     )
                     .child(div().text_xs().text_color(theme.muted_foreground).child(cache_line))
+                    .child(div().h(px(4.)))
+                    .child(heading(tr!("Preview: read files up to")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Slider::new(&self.preview_slider)))
+                            .child(div().w(px(56.)).text_right().child(crate::preview_limit::label(crate::preview_limit::mb(cx)))),
+                    )
                     // Which Platzwart this is (CHANGELOG.md tells what it brought).
                     .child(
                         div()

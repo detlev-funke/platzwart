@@ -267,5 +267,8 @@
   "On the clipboard: {forms}": "In der Zwischenablage: {forms}",
   "Only the beginning is shown.": "Nur der Anfang wird gezeigt.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Diese Form wird als Zeichenobjekt übergeben; ihr Bild steckt in CF_DIB.",
-  "only what is shown": "nur Sichtbares"
+  "only what is shown": "nur Sichtbares",
+  "Formatted": "Formatiert",
+  "Original": "Original",
+  "Preview: read files up to": "Vorschau: Dateien lesen bis"
 }

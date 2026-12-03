@@ -267,5 +267,8 @@
   "On the clipboard: {forms}": "En el portapapeles: {forms}",
   "Only the beginning is shown.": "Solo se muestra el principio.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Este formato se entrega como objeto de dibujo; su imagen está en CF_DIB.",
-  "only what is shown": "solo lo visible"
+  "only what is shown": "solo lo visible",
+  "Formatted": "Formateado",
+  "Original": "Original",
+  "Preview: read files up to": "Vista previa: leer archivos hasta"
 }

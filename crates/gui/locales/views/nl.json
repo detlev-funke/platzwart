@@ -267,5 +267,8 @@
   "On the clipboard: {forms}": "Op het klembord: {forms}",
   "Only the beginning is shown.": "Alleen het begin wordt getoond.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Deze vorm wordt als tekenobject doorgegeven; de afbeelding staat in CF_DIB.",
-  "only what is shown": "alleen het zichtbare"
+  "only what is shown": "alleen het zichtbare",
+  "Formatted": "Opgemaakt",
+  "Original": "Origineel",
+  "Preview: read files up to": "Voorbeeld: bestanden lezen tot"
 }

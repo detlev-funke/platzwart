@@ -26,6 +26,8 @@ mod lines;
 mod entry_menu;
 mod menu_custom;
 mod preview_panel;
+mod preview_limit;
+mod pretty;
 mod remote_panel;
 mod explorer_menu;
 mod console_panel;
@@ -83,6 +85,7 @@ fn main() {
             zoom::restore(window, cx);
             lines::restore(cx);
             content_memory::restore(cx);
+            preview_limit::restore(cx);
             cx.new(|cx| app::Platzwart::new(window, cx))
         })
         .expect("failed to open window");

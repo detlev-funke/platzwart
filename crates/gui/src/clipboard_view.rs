@@ -27,10 +27,6 @@ use platzwart_shell::{ClipboardFiles, ClipboardFormat};
 use crate::clip_plan::Clip;
 use crate::model::SharedTree;
 
-/// Read at most this much of a form.
-const LIMIT: usize = 16 << 20;
-/// Text shown at most (characters).
-const MAX_TEXT: usize = 512 * 1024;
 /// Bytes shown as hex at most.
 const MAX_HEX: usize = 64 * 1024;
 /// How often the clipboard's sequence number is asked.
@@ -266,9 +262,7 @@ pub fn decode(form: &Form, bytes: &[u8]) -> Shown {
 }
 
 fn text(text: String, language: &'static str, html: Option<String>) -> Shown {
-    let truncated = text.chars().count() > MAX_TEXT;
-    let text = if truncated { text.chars().take(MAX_TEXT).collect() } else { text };
-    Shown::Text { text, language, html, truncated }
+    Shown::Text { text, language, html, truncated: false }
 }
 
 /// UTF-16 (little endian) up to the first NUL.
@@ -495,9 +489,17 @@ impl ClipboardView {
             return;
         }
         let (reader, loading) = (self.reader, self.loading);
+        // As much as the preview reads of a file (a setting).
+        let limit = crate::preview_limit::bytes(cx) as usize;
         let work = cx.background_executor().spawn(async move {
-            match reader(form.id, LIMIT) {
-                Ok(bytes) => decode(&form, &bytes),
+            match reader(form.id, limit) {
+                Ok(bytes) => {
+                    let mut shown = decode(&form, &bytes);
+                    if let Shown::Text { truncated, .. } = &mut shown {
+                        *truncated = form.size.is_some_and(|size| size > bytes.len());
+                    }
+                    shown
+                }
                 Err(err) if err.kind() == io::ErrorKind::Unsupported => Shown::Failed(tr!("This form is handed over as a drawing object; its picture is in CF_DIB.").into()),
                 Err(err) => Shown::Failed(tr!("Could not read the clipboard: {error}", error = err)),
             }
