@@ -18,12 +18,26 @@ use crate::Icon;
 pub(crate) fn thumbnail(file: &Path, size: u32, only_thumbnail: bool) -> Option<Icon> {
     com::ensure_initialized();
     let wide = path::wide_nul(file.as_os_str())?;
-    let flags: SIIGBF = if only_thumbnail { SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY } else { SIIGBF_RESIZETOFIT };
     let size = size.clamp(16, 1024) as i32;
     // SAFETY: COM is initialized on this thread; `wide` is NUL-terminated
-    // and outlives the call; the bitmap returned is ours and deleted below.
+    // and outlives the call.
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>).ok()? };
+    // Asked for "thumbnail or icon" at once, the shell often gives the icon
+    // for a file it has no thumbnail cached of (photos never opened in
+    // Explorer): ask for the thumbnail – made by the type's handler when
+    // missing – and only then for the icon.
+    let thumbnail = image(&factory, size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY);
+    if only_thumbnail || thumbnail.is_some() {
+        return thumbnail;
+    }
+    image(&factory, size, SIIGBF_RESIZETOFIT)
+}
+
+fn image(factory: &IShellItemImageFactory, size: i32, flags: SIIGBF) -> Option<Icon> {
+    // SAFETY: the factory was made on this thread (COM initialized); the
+    // bitmap returned is ours and deleted below.
     unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>).ok()?;
         let bitmap = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let picture = icon::menu_bitmap_to_icon(bitmap.0);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));

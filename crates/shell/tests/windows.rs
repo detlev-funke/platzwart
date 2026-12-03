@@ -540,8 +540,16 @@ fn thumbnails_from_the_shell() {
     assert!(thumb.width <= 48 && thumb.height <= 48 && thumb.width > thumb.height, "{thumb:?}");
     let left = &thumb.rgba[..4];
     assert!(left[0] > 200 && left[2] < 60 && left[3] == 255, "left pixel {left:?}");
+    // Thumbnail or icon (the tiles): still the picture, not the type's
+    // icon – the shell gives the icon there unless asked for the thumbnail
+    // first. A fresh file at a size not asked for yet.
+    let fresh = dir.path().join("frisch.bmp");
+    std::fs::write(&fresh, &bmp).unwrap();
+    let tile = platzwart_shell::thumbnail(&fresh, 96, false).expect("a picture");
+    assert!(tile.width > tile.height && tile.rgba[3] == 255, "the picture, not an icon: {}x{}", tile.width, tile.height);
 
     let text = dir.write("notiz.txt", "Hallo");
     assert!(platzwart_shell::thumbnail(&text, 96, false).is_some());
     assert!(platzwart_shell::thumbnail(&text, 96, true).is_none());
 }
+
