@@ -102,7 +102,6 @@
   "Archives show what they hold": "Archieven tonen hun inhoud",
   "Pictures with zoom": "Afbeeldingen met zoom",
   "Fast – the next ones load ahead": "Snel – de volgende worden alvast geladen",
-  "F for full screen, hold the mouse for 100 %": "F voor volledig scherm, muisknop vasthouden voor 100 %",
   "Photos and marks": "Foto’s en markeringen",
   "Date taken, camera, dimensions": "Opnamedatum, camera, afmetingen",
   "[1] … [9] put files on lists": "[1] … [9] zetten bestanden op lijsten",
@@ -115,5 +114,6 @@
   "PowerShell, Git Bash … in a panel": "PowerShell, Git Bash … in een paneel",
   "SSH hosts and LocalSend": "SSH-hosts en LocalSend",
   "Area is size, color is type": "Oppervlak is grootte, kleur is type",
-  "Double-click zooms in": "Dubbelklik zoomt in"
+  "Double-click zooms in": "Dubbelklik zoomt in",
+  "Space for full screen, hold the mouse for 100 %": "Spatiebalk voor volledig scherm, muisknop vasthouden voor 100 %"
 }

@@ -22,6 +22,8 @@ pub enum DetailsEvent {
     Reveal(NodeId),
     /// Show these files as one table.
     ShowFiles { title: String, nodes: Vec<NodeId> },
+    /// [F] or [Space]: the file selected in the preview, over the whole window.
+    Fullscreen,
 }
 
 impl EventEmitter<DetailsEvent> for DetailsPanel {}
@@ -408,6 +410,14 @@ impl Render for DetailsPanel {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
+            // [F] or [Space]: the file selected over the whole window.
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                let keystroke = &event.keystroke;
+                if matches!(keystroke.key.as_str(), "f" | "space") && !keystroke.modifiers.modified() {
+                    cx.emit(DetailsEvent::Fullscreen);
+                    cx.stop_propagation();
+                }
+            }))
             .child(div().id("details-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().child(body))
     }
 }
@@ -455,5 +465,38 @@ mod tests {
         assert_eq!(files_below(&tree, &[top], Some(&matches), |n| n.ends_with(".rs")).len(), 2);
         assert_eq!(files_below(&tree, &[top], Some(&matches), |_| true).len(), 3);
         assert_eq!(files_below(&tree, &[top], None, |_| true).len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{DetailsEvent, DetailsPanel};
+    use gpui_kit::{Focusable as _, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// [F] and [Space] in the details ask for the file in full screen, with
+    /// Ctrl not (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn f_asks_for_the_full_screen(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (details, cx) = cx.add_window_view(|_, cx| DetailsPanel::new(cx));
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&details, move |_, event: &DetailsEvent, _| {
+                if matches!(event, DetailsEvent::Fullscreen) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| window.focus(&details.read(cx).focus_handle(cx), cx));
+        cx.simulate_keystrokes("f");
+        assert_eq!(asked.get(), 1);
+        cx.simulate_keystrokes("space");
+        assert_eq!(asked.get(), 2);
+        cx.simulate_keystrokes("ctrl-f g");
+        assert_eq!(asked.get(), 2, "other keys not");
     }
 }

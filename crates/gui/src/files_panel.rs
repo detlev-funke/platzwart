@@ -3,6 +3,8 @@
 //!
 //! Keys (Explorer): ↑ ↓ Home End (with ⇧ to extend), Ctrl+A, Enter opens,
 //! Del to the recycle bin (Shift+Del: for good), F2 renames, ⌫ goes up, Ctrl+C/X/V clipboard.
+//! Letters jump to the first entry starting with them (see `type_ahead`),
+//! the space bar shows the file over the whole window.
 //!
 //! As tiles (see `tiles`), the entries are pictures in a grid: ← → ↑ ↓ move
 //! through it, Ctrl + mouse wheel changes their size.
@@ -22,6 +24,7 @@ use platzwart_core::{NodeId, format};
 
 use crate::file_list::{FileList, Move};
 use crate::tiles::{self, SharedThumbs, ThumbCache};
+use crate::type_ahead::{self, TypeAhead};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, SharedTree};
@@ -32,7 +35,7 @@ use gpui_kit::component::{Selectable as _, Size, Sizable as _};
 pub enum FilesEvent {
     /// The user clicked into this panel or toggled its pin.
     Activated,
-    /// [F]: the file in the preview, over the whole window.
+    /// [Space]: the file in the preview, over the whole window.
     Fullscreen,
     /// Files were marked (or unmarked) on a list – or, with a message, not.
     Marked(Option<String>),
@@ -56,6 +59,8 @@ pub struct FilesPanel {
     tile_columns: usize,
     /// The tile right-clicked (`None`: the empty area).
     menu_node: Rc<Cell<Option<NodeId>>>,
+    /// The letters typed to jump to an entry.
+    typing: TypeAhead,
     _observe: Subscription,
 }
 
@@ -74,6 +79,7 @@ impl FilesPanel {
             tiles_area: Rc::new(Cell::new(None)),
             tile_columns: 1,
             menu_node: Rc::new(Cell::new(None)),
+            typing: TypeAhead::default(),
             _observe: observe,
         }
     }
@@ -173,6 +179,7 @@ impl FilesPanel {
         if self.table.read(cx).delegate().is_editing() {
             return;
         }
+        self.typing.clear();
         self.move_selection(delta, Move::Select, cx);
         cx.stop_propagation();
     }
@@ -221,6 +228,7 @@ impl FilesPanel {
             } else {
                 Move::Select
             };
+            self.typing.clear();
             self.move_selection(delta, how, cx);
             cx.stop_propagation();
             return;
@@ -242,7 +250,17 @@ impl FilesPanel {
             cx.stop_propagation();
             return;
         }
-        if keystroke.key == "f" && !ctrl && !shift && !keystroke.modifiers.alt {
+        // Letters (and a space within a word): to the first entry starting so.
+        let now = std::time::Instant::now();
+        if let Some(text) = type_ahead::typed(keystroke, self.typing.in_progress(now)) {
+            let word = self.typing.push(text, now).to_owned();
+            self.jump_to(&word, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Any other key ends the word.
+        self.typing.clear();
+        if keystroke.key == "space" && !ctrl && !shift && !keystroke.modifiers.alt {
             cx.emit(FilesEvent::Activated);
             cx.emit(FilesEvent::Fullscreen);
             cx.stop_propagation();
@@ -278,6 +296,38 @@ impl FilesPanel {
             self.run(command, node, window, cx);
             cx.stop_propagation();
         }
+    }
+
+    /// The first entry whose name starts with `word` (see `type_ahead::pick`)
+    /// selected and in sight; none such: as it was.
+    fn jump_to(&mut self, word: &str, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let tiled = self.shows_tiles(cx);
+        let target = {
+            let list = self.table.read(cx).delegate();
+            // In the order shown: the tiles show every entry, the table not
+            // those of folded groups.
+            let shown = if tiled { list.entries().to_vec() } else { list.shown() };
+            let current = list.cursor().and_then(|c| shown.iter().position(|&n| n == c));
+            let tree = tree.borrow();
+            type_ahead::pick(word, shown.iter().map(|&n| tree.display_name(n)), current).map(|ix| shown[ix])
+        };
+        let Some(node) = target else { return };
+        let columns = self.tile_columns.max(1);
+        let tile_scroll = self.tile_scroll.clone();
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().select_only(node);
+            if tiled {
+                let at = table.delegate().entries().iter().position(|&e| e == node).unwrap_or(0);
+                tile_scroll.scroll_to_item(at / columns, ScrollStrategy::Center);
+            } else if let Some(row) = table.delegate().row_of(node) {
+                let visible = table.visible_range().rows().clone();
+                if !visible.contains(&row) || row + 1 >= visible.end {
+                    table.scroll_to_row(row, cx);
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// ↑ ↓ (and page, Home, End): the cursor moves by `delta` entries, and
@@ -1066,11 +1116,11 @@ mod fullscreen_key_tests {
     use std::path::Path;
     use std::rc::Rc;
 
-    /// [F] asks for the full screen; going through the list for it, folders
-    /// are passed, and with no file left that way it stays (drawn in a
-    /// window never shown).
+    /// [Space] asks for the full screen; going through the list for it,
+    /// folders are passed, and with no file left that way it stays (drawn
+    /// in a window never shown).
     #[gpui_kit::test]
-    fn f_and_steps_through_files(cx: &mut TestAppContext) {
+    fn space_and_steps_through_files(cx: &mut TestAppContext) {
         let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
         crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
         cx.update(gpui_kit::init);
@@ -1120,8 +1170,8 @@ mod fullscreen_key_tests {
         cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
         assert_eq!(cursor(cx), Some(b));
-        cx.simulate_keystrokes("f");
-        assert!(asked.get(), "[F] asks for the full screen");
+        cx.simulate_keystrokes("space");
+        assert!(asked.get(), "[Space] asks for the full screen");
 
         panel.update(cx, |p, cx| p.step_to_file(1, cx));
         assert_eq!(cursor(cx), Some(d));
@@ -1131,6 +1181,101 @@ mod fullscreen_key_tests {
         assert_eq!(cursor(cx), Some(b));
         panel.update(cx, |p, cx| p.step_to_file(-1, cx));
         assert_eq!(cursor(cx), Some(b), "only folders before it: it stays");
+    }
+
+    /// Letters jump to the first entry starting with them, typed quickly
+    /// one word; the same letter again goes on to the next. [F] is a
+    /// letter as any other, a space only within a word (drawn in a window
+    /// never shown; "a pause" clears the word).
+    #[gpui_kit::test]
+    fn letters_jump_to_the_name(cx: &mut TestAppContext) {
+        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let entry = |name: &str, dir: Option<u32>| Entry {
+            name: name.to_string(),
+            kind: if dir.is_some() { NodeKind::Dir } else { NodeKind::File },
+            size: 10,
+            modified: 0,
+            created: 0,
+            subdir: dir,
+        };
+        let entries = vec![
+            entry("Bilder", Some(1)),
+            entry("Dokumente", Some(2)),
+            entry("downloads", Some(3)),
+            entry("bericht.txt", None),
+            entry("musik.mp3", None),
+            entry("mein text.txt", None),
+        ];
+        tree.apply(Listing { token: 0, entries, errors: 0 });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
+        let [bilder, dokumente, downloads, bericht, musik, mein] =
+            ["Bilder", "Dokumente", "downloads", "bericht.txt", "musik.mp3", "mein text.txt"].map(at);
+        let tree = Rc::new(RefCell::new(tree));
+        let asked = Rc::new(Cell::new(0));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        let count = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &FilesEvent, _| {
+                if matches!(event, FilesEvent::Fullscreen) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let cursor = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.table.read(cx).delegate().cursor());
+        let selected = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection());
+        let pause = |cx: &mut gpui_kit::VisualTestContext| panel.update(cx, |p, _| p.typing.clear());
+        // The keys go to the list after a click into it.
+        let row = cx.debug_bounds("row-0").expect("rows drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(cursor(cx), Some(bilder));
+
+        cx.simulate_keystrokes("d");
+        assert_eq!(selected(cx), [dokumente], "the first with D, big or small");
+        cx.simulate_keystrokes("o w");
+        assert_eq!(selected(cx), [downloads], "“dow”: one word");
+        pause(cx);
+        cx.simulate_keystrokes("b");
+        assert_eq!(cursor(cx), Some(bilder), "a new word: the first with B");
+        pause(cx);
+        cx.simulate_keystrokes("b");
+        assert_eq!(cursor(cx), Some(bericht), "B again: the next with it");
+        cx.simulate_keystrokes("b");
+        assert_eq!(cursor(cx), Some(bilder), "“bb”: round to the first");
+        pause(cx);
+        cx.simulate_keystrokes("f");
+        assert_eq!(cursor(cx), Some(bilder), "no name with F: it stays");
+        assert_eq!(asked.get(), 0, "[F] is a letter now");
+        pause(cx);
+        cx.simulate_keystrokes("m e i n space t");
+        assert_eq!(cursor(cx), Some(mein), "a space within a word");
+        assert_eq!(asked.get(), 0);
+        pause(cx);
+        cx.simulate_keystrokes("m u");
+        assert_eq!(cursor(cx), Some(musik));
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("space");
+        assert_eq!(asked.get(), 1, "an arrow ends the word: [Space] is full screen again");
     }
 }
 

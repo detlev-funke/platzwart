@@ -28,6 +28,7 @@ use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
+use crate::type_ahead::{self, TypeAhead};
 use crate::visits::{self, Visit, Visits};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -215,7 +216,7 @@ enum Row {
     Device(usize),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Selection {
     Favorite(usize),
     Visit(NodeId),
@@ -250,6 +251,8 @@ pub struct FolderTree {
     icons: Option<SharedIcons>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The letters typed to jump to a row.
+    typing: TypeAhead,
 }
 
 impl FolderTree {
@@ -286,6 +289,7 @@ impl FolderTree {
             icons: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            typing: TypeAhead::default(),
         }
     }
 
@@ -510,6 +514,28 @@ impl FolderTree {
         self.rows.iter().position(|r| matches!(r, Row::Node { node: n, .. } if *n == node))
     }
 
+    /// The row `word` picks (see `type_ahead::pick`): first among the rows
+    /// of the kind selected – favorites, visited folders, the folders of the
+    /// tree, hosts –, else among all.
+    fn row_named(&self, word: &str) -> Option<usize> {
+        let tree = self.tree.as_ref()?.borrow();
+        let names: Vec<(u8, &str)> = self
+            .rows
+            .iter()
+            .map(|row| match *row {
+                Row::Favorite(ix) => (1, self.favorites.get(ix).map_or("", |f| f.label.as_str())),
+                Row::Visit(node) => (2, tree.display_name(node)),
+                Row::Node { node, .. } => (3, tree.display_name(node)),
+                Row::Host(ix) => (4, self.hosts.get(ix).map_or("", |h| h.name.as_str())),
+                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) => (0, ""),
+            })
+            .collect();
+        let current = self.selected_row();
+        let kind = current.map(|row| names[row].0);
+        let of_kind = names.iter().map(|&(k, name)| if Some(k) == kind { name } else { "" });
+        type_ahead::pick(word, of_kind, current).or_else(|| type_ahead::pick(word, names.iter().map(|&(_, name)| name), current))
+    }
+
     fn selected_row(&self) -> Option<usize> {
         match self.selected? {
             Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
@@ -609,6 +635,19 @@ impl FolderTree {
             }
             return;
         }
+        // Letters (and a space within a word): to the first row starting so.
+        let now = std::time::Instant::now();
+        if let Some(text) = type_ahead::typed(&event.keystroke, self.typing.in_progress(now)) {
+            let word = self.typing.push(text, now).to_owned();
+            if let Some(target) = self.row_named(&word) {
+                self.activate_row(self.rows[target], cx);
+                self.scroll.scroll_to_item(target, ScrollStrategy::Center);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // Any other key ends the word.
+        self.typing.clear();
         let current = self.selected_row();
         let last = self.rows.len().saturating_sub(1);
         let selected_node = match self.selected {
@@ -1410,6 +1449,66 @@ mod place_tests {
         cx.run_until_parked();
         let expected = [Command::Copy, Command::Cut, Command::Paste, Command::Trash, Command::Delete, Command::Rename].map(|c| (c, folder));
         assert_eq!(*ran.borrow(), expected);
+    }
+
+    /// Letters jump to the first folder shown that starts with them, the
+    /// same letter again to the next; typed quickly, one word (only
+    /// recorded: nothing opened).
+    #[gpui_kit::test]
+    fn letters_jump_to_the_folder(cx: &mut TestAppContext) {
+        use super::Selection;
+        use gpui_kit::Focusable as _;
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-letters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["alpha", "beta", "bravo", "Gamma", "beta/unten"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let top = scanned.node(scanned.root()).first_child;
+        let [alpha, beta, bravo, gamma] = ["alpha", "beta", "bravo", "Gamma"].map(|n| scanned.find_path(&root.join(n)).unwrap());
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let opened: Rc<std::cell::RefCell<Vec<platzwart_core::NodeId>>> = Rc::default();
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            tree.expanded.insert(top);
+            tree.refresh(cx);
+            tree.reveal(top, cx);
+            tree
+        });
+        let record = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| {
+                if let FolderEvent::Selected(node) = event {
+                    record.borrow_mut().push(*node);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
+        let selected = |cx: &mut gpui_kit::VisualTestContext| tree.read_with(cx, |t, _| t.selected);
+        let pause = |cx: &mut gpui_kit::VisualTestContext| tree.update(cx, |t, _| t.typing.clear());
+
+        cx.simulate_keystrokes("g");
+        assert_eq!(selected(cx), Some(Selection::Node(gamma)), "big or small alike");
+        pause(cx);
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected(cx), Some(Selection::Node(beta)));
+        cx.simulate_keystrokes("r");
+        assert_eq!(selected(cx), Some(Selection::Node(bravo)), "“br”: one word");
+        pause(cx);
+        cx.simulate_keystrokes("b");
+        assert_eq!(selected(cx), Some(Selection::Node(beta)), "B again from bravo: round to beta");
+        pause(cx);
+        cx.simulate_keystrokes("u");
+        assert_eq!(selected(cx), Some(Selection::Node(beta)), "“unten” is folded away: it stays");
+        pause(cx);
+        cx.simulate_keystrokes("a");
+        assert_eq!(selected(cx), Some(Selection::Node(alpha)));
+        cx.run_until_parked();
+        assert_eq!(*opened.borrow(), [gamma, beta, bravo, beta, alpha], "each shown in the list");
     }
 
     /// Drives are not counted as visits, nor shown if they were before;

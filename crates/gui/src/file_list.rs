@@ -286,6 +286,17 @@ impl FileList {
         &self.entries
     }
 
+    /// The entries in the table's order (without those of folded groups).
+    pub fn shown(&self) -> Vec<NodeId> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Entry(node) => Some(*node),
+                Row::Group { .. } => None,
+            })
+            .collect()
+    }
+
     fn entry_at(&self, row: usize) -> Option<NodeId> {
         match self.rows.get(row)? {
             Row::Entry(node) => Some(*node),

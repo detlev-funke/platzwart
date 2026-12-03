@@ -102,7 +102,6 @@
   "Archives show what they hold": "Gli archivi mostrano il loro contenuto",
   "Pictures with zoom": "Immagini con zoom",
   "Fast – the next ones load ahead": "Veloce: le successive si caricano in anticipo",
-  "F for full screen, hold the mouse for 100 %": "F per lo schermo intero, tieni premuto il mouse per il 100 %",
   "Photos and marks": "Foto e contrassegni",
   "Date taken, camera, dimensions": "Data di scatto, fotocamera, dimensioni",
   "[1] … [9] put files on lists": "[1] … [9] mettono i file in liste",
@@ -115,5 +114,6 @@
   "PowerShell, Git Bash … in a panel": "PowerShell, Git Bash … in un pannello",
   "SSH hosts and LocalSend": "Host SSH e LocalSend",
   "Area is size, color is type": "L’area è la dimensione, il colore il tipo",
-  "Double-click zooms in": "Doppio clic per ingrandire"
+  "Double-click zooms in": "Doppio clic per ingrandire",
+  "Space for full screen, hold the mouse for 100 %": "Spazio per lo schermo intero, tieni premuto il mouse per il 100 %"
 }

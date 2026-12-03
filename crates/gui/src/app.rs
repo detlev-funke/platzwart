@@ -411,6 +411,7 @@ impl Platzwart {
                     }
                 }
                 DetailsEvent::ShowFiles { title, nodes } => this.show_files(title, nodes.clone(), window, cx),
+                DetailsEvent::Fullscreen => this.preview_fullscreen(window, cx),
             }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
                 match event {
@@ -743,7 +744,7 @@ impl Platzwart {
         cx.notify();
     }
 
-    /// [F] in a list: its file in the preview, over the whole window.
+    /// [Space] in a list (or [F] in the details): its file in the preview, over the whole window.
     fn preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_panel_open(PanelKind::Preview, true, window, cx);
         self.update_details(cx);

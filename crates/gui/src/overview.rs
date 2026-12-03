@@ -80,7 +80,7 @@ fn features() -> [Feature; 12] {
         Feature {
             icon: IconName::Image,
             title: tr!("Pictures with zoom"),
-            lines: [tr!("Fast – the next ones load ahead"), tr!("F for full screen, hold the mouse for 100 %")],
+            lines: [tr!("Fast – the next ones load ahead"), tr!("Space for full screen, hold the mouse for 100 %")],
             glimpse: picture,
         },
         Feature {

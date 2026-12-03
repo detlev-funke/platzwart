@@ -12,7 +12,7 @@
 //! The images next to the one shown in the list are read ahead, so
 //! arrowing through pictures shows each at once.
 //!
-//! Full screen ([F], or the button at the top right; [F] or [Esc] leave
+//! Full screen ([Space] or [F], or the button at the top right; [F] or [Esc] leave
 //! it): the preview over the whole window, the arrow keys go through the
 //! list; holding the left mouse button over a picture shows it at 100 %,
 //! moving the mouse moves the part shown; [I] shows what a photo tells
@@ -357,7 +357,7 @@ impl PreviewPanel {
         cx.notify();
     }
 
-    /// The panel's keys: [F] full screen; in it [Esc] leaves, the arrows
+    /// The panel's keys: [F] (or [Space]) full screen; in it [Esc] leaves, the arrows
     /// (on text: left and right only) go through the list, [I] shows what
     /// a photo tells.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -378,6 +378,7 @@ impl PreviewPanel {
         let text = matches!(self.content, Content::Text { .. } | Content::Archive(_));
         match k.key.as_str() {
             "f" => self.set_fullscreen(!self.fullscreen, window, cx),
+            "space" if !self.fullscreen => self.set_fullscreen(true, window, cx),
             "escape" if self.fullscreen => self.set_fullscreen(false, window, cx),
             "i" if self.fullscreen => {
                 self.show_exif = !self.show_exif;
@@ -502,7 +503,7 @@ impl PreviewPanel {
                     .xsmall()
                     .ghost()
                     .icon(Icon::new(if self.fullscreen { IconName::Minimize } else { IconName::Maximize }))
-                    .tooltip(if self.fullscreen { tr!("Leave full screen (F or Esc)") } else { tr!("Full screen (F)") })
+                    .tooltip(if self.fullscreen { tr!("Leave full screen (F or Esc)") } else { tr!("Full screen (Space)") })
                     .on_click(cx.listener(|this, _, window, cx| this.set_fullscreen(!this.fullscreen, window, cx))),
             )
             .into_any_element()

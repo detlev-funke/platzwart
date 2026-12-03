@@ -52,6 +52,7 @@ mod search_chips;
 mod search_terms;
 mod shell;
 mod tiles;
+mod type_ahead;
 mod trash_dialog;
 mod treemap_view;
 mod version;

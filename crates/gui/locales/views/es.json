@@ -246,7 +246,6 @@
   "Dimensions": "Dimensiones",
   "Photo details (I)": "Detalles de la foto (I)",
   "Leave full screen (F or Esc)": "Salir de pantalla completa (F o Esc)",
-  "Full screen (F)": "Pantalla completa (F)",
   "No details in this photo": "Esta foto no tiene detalles",
   "Could not write the list: {error}": "No se pudo escribir la lista: {error}",
   "Files on the list “{name}” – {name}.filelist in their folder": "Archivos de la lista «{name}» – {name}.filelist en su carpeta",
@@ -270,5 +269,6 @@
   "only what is shown": "solo lo visible",
   "Formatted": "Formateado",
   "Original": "Original",
-  "Preview: read files up to": "Vista previa: leer archivos hasta"
+  "Preview: read files up to": "Vista previa: leer archivos hasta",
+  "Full screen (Space)": "Pantalla completa (Espacio)"
 }
