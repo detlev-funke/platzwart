@@ -259,5 +259,13 @@
   "Remove “{name}”": "Rimuovi “{name}”",
   "Show hidden entries": "Mostra le voci nascoste",
   "“{name}” could not be started: {error}": "Impossibile avviare “{name}”: {error}",
-  "“{name}” is not a program.": "“{name}” non è un programma."
+  "“{name}” is not a program.": "“{name}” non è un programma.",
+  "Clipboard empty": "Appunti vuoti",
+  "Could not read the clipboard: {error}": "Impossibile leggere gli appunti: {error}",
+  "MIME type": "Tipo MIME",
+  "Not every folder is known to the index yet.": "Non tutte le cartelle sono ancora note all’indice.",
+  "On the clipboard: {forms}": "Negli appunti: {forms}",
+  "Only the beginning is shown.": "Viene mostrato solo l’inizio.",
+  "This form is handed over as a drawing object; its picture is in CF_DIB.": "Questo formato viene passato come oggetto grafico; la sua immagine è in CF_DIB.",
+  "only what is shown": "solo il visibile"
 }

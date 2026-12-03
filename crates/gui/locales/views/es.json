@@ -259,5 +259,13 @@
   "Remove “{name}”": "Quitar “{name}”",
   "Show hidden entries": "Mostrar entradas ocultas",
   "“{name}” could not be started: {error}": "No se pudo iniciar “{name}”: {error}",
-  "“{name}” is not a program.": "“{name}” no es un programa."
+  "“{name}” is not a program.": "“{name}” no es un programa.",
+  "Clipboard empty": "Portapapeles vacío",
+  "Could not read the clipboard: {error}": "No se pudo leer el portapapeles: {error}",
+  "MIME type": "Tipo MIME",
+  "Not every folder is known to the index yet.": "Aún no todas las carpetas están en el índice.",
+  "On the clipboard: {forms}": "En el portapapeles: {forms}",
+  "Only the beginning is shown.": "Solo se muestra el principio.",
+  "This form is handed over as a drawing object; its picture is in CF_DIB.": "Este formato se entrega como objeto de dibujo; su imagen está en CF_DIB.",
+  "only what is shown": "solo lo visible"
 }

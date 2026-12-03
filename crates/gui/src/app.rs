@@ -239,6 +239,9 @@ pub struct Platzwart {
     /// Copied or cut while something was hidden: what of it was shown,
     /// which is what a paste takes along.
     clip: Option<crate::clip_plan::Clip>,
+    /// The field in the command bar telling what is on the clipboard, and
+    /// its card.
+    clipboard: Entity<crate::clipboard_view::ClipboardView>,
     /// Bulk renaming; docked at the bottom while in use.
     rename: Entity<RenamePanel>,
     /// What the rename panel last took (see `rename_fingerprint`).
@@ -328,6 +331,8 @@ impl Platzwart {
         panels::register(preview.entity_id(), frame(PanelKind::Preview));
         panels::register(console.entity_id(), frame(PanelKind::Console));
         let rename = cx.new(|cx| RenamePanel::new(window, cx));
+        // Tests never read the real clipboard.
+        let clipboard = cx.new(|cx| crate::clipboard_view::ClipboardView::new(platzwart_shell::clipboard_data, !cfg!(test), cx));
         panels::register(
             rename.entity_id(),
             PanelFrame {
@@ -358,6 +363,7 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
+            cx.observe(&clipboard, |_, _, cx| cx.notify()),
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
             // Full screen: the arrows go through the list; leaving it, the keys go back to it.
@@ -547,6 +553,7 @@ impl Platzwart {
             refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
             clip: None,
+            clipboard,
             rename: rename.clone(),
             rename_sync: None,
             layout_saved: String::new(),
@@ -777,6 +784,7 @@ impl Platzwart {
             view.panel.update(cx, |p, cx| p.set_tree(tree.clone(), drives, cx));
         }
         self.treemap.update(cx, |t, cx| t.set_tree(tree.clone(), cx));
+        self.clipboard.update(cx, |c, cx| c.set_tree(tree.clone(), cx));
         let icons = self.icons.clone();
         self.details.update(cx, |d, cx| d.set_tree(tree, icons, cx));
         self.set_address(0, window, cx);
@@ -1465,7 +1473,7 @@ impl Platzwart {
                 let erase = command == Command::Delete || window.modifiers().shift;
                 self.ask_delete(&targets, erase, window, cx);
             }
-            Command::Copy | Command::Cut => self.copy_to_clipboard(&targets, &paths, command == Command::Cut),
+            Command::Copy | Command::Cut => self.copy_to_clipboard(&targets, &paths, command == Command::Cut, cx),
             Command::Paste => {
                 // Into the folder itself, or into the folder a file sits in.
                 let dest = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
@@ -1493,7 +1501,7 @@ impl Platzwart {
     /// Puts `paths` (of `targets`) on the clipboard, to be copied or (`cut`)
     /// moved. While exclusions or a search hide something in them, notes
     /// what is shown: a paste in Platzwart takes only that along.
-    fn copy_to_clipboard(&mut self, targets: &[NodeId], paths: &[PathBuf], cut: bool) {
+    fn copy_to_clipboard(&mut self, targets: &[NodeId], paths: &[PathBuf], cut: bool, cx: &mut Context<Self>) {
         use crate::clip_plan::Noted;
         let Some(tree) = self.tree.clone() else { return };
         let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
@@ -1529,6 +1537,7 @@ impl Platzwart {
                 trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) is left out.", "Only what is shown goes along: {n} hidden files ({size}) are left out.", size = size)
             });
         }
+        self.clipboard.update(cx, |c, cx| c.set_note(clip.clone(), cx));
         self.clip = clip;
         self.message = Some(message.into());
     }
@@ -3845,6 +3854,8 @@ impl Platzwart {
             .child(delete)
             .child(undo_button)
             .child(separator())
+            .child(crate::clipboard_view::field(&self.clipboard, cx))
+            .child(separator())
             .child(sort)
             .child(view)
             .child(self.render_view_switch(window, cx))
@@ -4087,6 +4098,7 @@ impl Render for Platzwart {
             .child(zoom::wheel_listener())
             .child(toolbar)
             .children(search_card)
+            .when(self.clipboard.read(cx).expanded(), |this| this.child(self.clipboard.clone()))
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
             // The menu about a context menu entry, above everything.

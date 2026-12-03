@@ -259,5 +259,13 @@
   "Remove “{name}”": "“{name}” verwijderen",
   "Show hidden entries": "Verborgen items weergeven",
   "“{name}” could not be started: {error}": "“{name}” kon niet worden gestart: {error}",
-  "“{name}” is not a program.": "“{name}” is geen programma."
+  "“{name}” is not a program.": "“{name}” is geen programma.",
+  "Clipboard empty": "Klembord leeg",
+  "Could not read the clipboard: {error}": "Het klembord kon niet worden gelezen: {error}",
+  "MIME type": "MIME-type",
+  "Not every folder is known to the index yet.": "Nog niet elke map is bekend in de index.",
+  "On the clipboard: {forms}": "Op het klembord: {forms}",
+  "Only the beginning is shown.": "Alleen het begin wordt getoond.",
+  "This form is handed over as a drawing object; its picture is in CF_DIB.": "Deze vorm wordt als tekenobject doorgegeven; de afbeelding staat in CF_DIB.",
+  "only what is shown": "alleen het zichtbare"
 }

@@ -259,5 +259,13 @@
   "Remove “{name}”": "„{name}“ entfernen",
   "Show hidden entries": "Ausgeblendete Einträge anzeigen",
   "“{name}” could not be started: {error}": "„{name}“ ließ sich nicht starten: {error}",
-  "“{name}” is not a program.": "„{name}“ ist kein Programm."
+  "“{name}” is not a program.": "„{name}“ ist kein Programm.",
+  "Clipboard empty": "Zwischenablage leer",
+  "Could not read the clipboard: {error}": "Die Zwischenablage ließ sich nicht lesen: {error}",
+  "MIME type": "MIME-Typ",
+  "Not every folder is known to the index yet.": "Noch nicht jeder Ordner ist im Index bekannt.",
+  "On the clipboard: {forms}": "In der Zwischenablage: {forms}",
+  "Only the beginning is shown.": "Nur der Anfang wird gezeigt.",
+  "This form is handed over as a drawing object; its picture is in CF_DIB.": "Diese Form wird als Zeichenobjekt übergeben; ihr Bild steckt in CF_DIB.",
+  "only what is shown": "nur Sichtbares"
 }

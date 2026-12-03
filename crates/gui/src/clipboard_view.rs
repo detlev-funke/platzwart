@@ -1,0 +1,896 @@
+//! The clipboard at a glance. A small field in the command bar tells what
+//! is on it: files and folders (how many files, how large – and whether a
+//! paste takes only what was shown, see `clip_plan`), or other content (its
+//! MIME type and size). A click unfolds a card below the bar, like the
+//! search's: every form the clipboard holds its content in, as a table
+//! (format, MIME type, size), and the one picked, rendered or as source.
+//!
+//! The clipboard is watched by its sequence number, which costs next to
+//! nothing; only when that changes is it read, off the UI thread. Tests
+//! never read the real one: they hand in the forms and a reader of their own.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use platzwart_core::{FsTree, format};
+use platzwart_shell::{ClipboardFiles, ClipboardFormat};
+
+use crate::clip_plan::Clip;
+use crate::model::SharedTree;
+
+/// Read at most this much of a form.
+const LIMIT: usize = 16 << 20;
+/// Text shown at most (characters).
+const MAX_TEXT: usize = 512 * 1024;
+/// Bytes shown as hex at most.
+const MAX_HEX: usize = 64 * 1024;
+/// How often the clipboard's sequence number is asked.
+const WATCH: Duration = Duration::from_millis(400);
+
+/// Reads the first bytes of a form (the real clipboard, or a test's).
+pub type Reader = fn(u32, usize) -> io::Result<Vec<u8>>;
+
+/// One form of the content, with the MIME type it goes by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub id: u32,
+    pub name: String,
+    pub mime: Option<String>,
+    pub size: Option<usize>,
+}
+
+impl Form {
+    pub fn new(format: ClipboardFormat) -> Self {
+        Self { mime: mime_of(&format.name), id: format.id, name: format.name, size: format.size }
+    }
+
+    /// The MIME type, or else the format's name.
+    fn kind(&self) -> &str {
+        self.mime.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// The MIME type a clipboard format's content has, where it is known.
+pub fn mime_of(name: &str) -> Option<String> {
+    let mime = match name {
+        "CF_UNICODETEXT" | "CF_TEXT" | "CF_OEMTEXT" | "CF_DSPTEXT" | "FileNameW" | "FileName" => "text/plain",
+        "HTML Format" => "text/html",
+        "Rich Text Format" | "Rich Text Format Without Objects" | "RTF As Text" => "text/rtf",
+        "CSV" | "Csv" => "text/csv",
+        "PNG" => "image/png",
+        "JFIF" | "JPEG" | "JPG" => "image/jpeg",
+        "GIF" => "image/gif",
+        "CF_DIB" | "CF_DIBV5" | "CF_BITMAP" | "CF_DSPBITMAP" => "image/bmp",
+        "CF_TIFF" | "TIFF" => "image/tiff",
+        "CF_ENHMETAFILE" | "CF_DSPENHMETAFILE" => "image/emf",
+        "CF_METAFILEPICT" | "CF_DSPMETAFILEPICT" => "image/wmf",
+        "CF_WAVE" => "audio/wav",
+        "CF_HDROP" | "UniformResourceLocatorW" | "UniformResourceLocator" => "text/uri-list",
+        "XML Spreadsheet" => "application/xml",
+        // Some programs name their formats by MIME type already.
+        _ if name.contains('/') && !name.contains(char::is_whitespace) => return Some(name.to_lowercase()),
+        _ => return None,
+    };
+    Some(mime.to_string())
+}
+
+/// The form that tells best what the content is: a picture before HTML,
+/// HTML before plain text.
+fn main_form(forms: &[Form]) -> Option<&Form> {
+    const ORDER: [&str; 9] =
+        ["image/png", "image/jpeg", "image/gif", "image/svg+xml", "image/bmp", "text/html", "text/rtf", "text/csv", "text/plain"];
+    ORDER.iter().find_map(|mime| forms.iter().find(|f| f.mime.as_deref() == Some(*mime))).or(forms.first())
+}
+
+/// The files and folders on the clipboard, counted with the index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Files {
+    pub cut: bool,
+    pub entries: Vec<FileEntry>,
+    /// Files in all of them, and their bytes.
+    pub files: u64,
+    pub bytes: u64,
+    /// Folders the index does not know (not counted).
+    pub unknown: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileEntry {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// Files and bytes in it; `None` if not known.
+    pub count: Option<(u64, u64)>,
+}
+
+/// Counts what `clipboard` holds, by the index where it knows the entries.
+pub fn count(clipboard: &ClipboardFiles, tree: Option<&FsTree>) -> Files {
+    let entries: Vec<FileEntry> = clipboard
+        .paths
+        .iter()
+        .map(|path| {
+            let known = tree.and_then(|tree| {
+                let node = tree.find_path(path)?;
+                let node = tree.node(node);
+                (!node.removed).then(|| (node.is_dir(), if node.is_dir() { node.files } else { 1 }, node.size))
+            });
+            match known {
+                Some((is_dir, files, bytes)) => FileEntry { path: path.clone(), is_dir, count: Some((files, bytes)) },
+                None => {
+                    let meta = std::fs::metadata(path).ok();
+                    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                    let count = meta.filter(|m| m.is_file()).map(|m| (1, m.len()));
+                    FileEntry { path: path.clone(), is_dir, count }
+                }
+            }
+        })
+        .collect();
+    let files = entries.iter().filter_map(|e| e.count).map(|(files, _)| files).sum();
+    let bytes = entries.iter().filter_map(|e| e.count).map(|(_, bytes)| bytes).sum();
+    let unknown = entries.iter().filter(|e| e.count.is_none()).count();
+    Files { cut: clipboard.cut, entries, files, bytes, unknown }
+}
+
+/// What the field in the command bar says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summary {
+    pub icon: IconName,
+    pub label: String,
+    pub tooltip: String,
+    /// Only what was shown goes along (exclusions or a search).
+    pub only_shown: bool,
+}
+
+pub fn summary(forms: &[Form], files: Option<&Files>, note: Option<&Clip>) -> Summary {
+    if let Some(files) = files {
+        let n = files.entries.len();
+        let mut tooltip = if files.cut {
+            trn!(n, "{n} item cut – paste with Ctrl+V", "{n} items cut – paste with Ctrl+V")
+        } else {
+            trn!(n, "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V")
+        };
+        let paths: Vec<PathBuf> = files.entries.iter().map(|e| e.path.clone()).collect();
+        let note = note.filter(|clip| clip.is_on(&paths));
+        let (count, bytes) = note.map_or((files.files, files.bytes), |clip| (clip.files, clip.bytes));
+        let mut label = format!("{} · {}", trn!(count, "{n} file", "{n} files"), format::bytes(bytes));
+        if let Some(clip) = note {
+            label = format!("{label} · {}", tr!("only what is shown"));
+            let size = format::bytes(clip.kept_bytes);
+            tooltip.push('\n');
+            tooltip.push_str(&if files.cut {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) stays.", "Only what is shown goes along: {n} hidden files ({size}) stay.", size = size)
+            } else {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) is left out.", "Only what is shown goes along: {n} hidden files ({size}) are left out.", size = size)
+            });
+        }
+        if files.unknown > 0 {
+            tooltip.push('\n');
+            tooltip.push_str(tr!("Not every folder is known to the index yet."));
+        }
+        let icon = if files.cut { IconName::Scissors } else { IconName::Copy };
+        return Summary { icon, label, tooltip, only_shown: note.is_some() };
+    }
+    let Some(main) = main_form(forms) else {
+        return Summary { icon: IconName::Clipboard, label: tr!("Clipboard empty").into(), tooltip: tr!("Clipboard empty").into(), only_shown: false };
+    };
+    let label = match main.size {
+        Some(size) => format!("{} · {}", main.kind(), format::bytes(size as u64)),
+        None => main.kind().to_string(),
+    };
+    let kinds: Vec<&str> = forms.iter().map(Form::kind).collect();
+    let tooltip = tr!("On the clipboard: {forms}", forms = kinds.join(", "));
+    let icon = if main.mime.as_deref().is_some_and(|m| m.starts_with("image/")) { IconName::Image } else { IconName::ClipboardList };
+    Summary { icon, label, tooltip, only_shown: false }
+}
+
+/// A form's content, ready to be shown.
+#[derive(Clone)]
+pub enum Shown {
+    /// Text; `html`: the part of it to render, if it is HTML.
+    Text { text: String, language: &'static str, html: Option<String>, truncated: bool },
+    Image { image: Arc<Image>, hex: String },
+    /// The files on the clipboard (from [`Files`]).
+    Files,
+    /// Bytes without a preview.
+    Hex(String),
+    Failed(String),
+}
+
+impl Shown {
+    fn has_rendering(&self) -> bool {
+        matches!(self, Shown::Text { html: Some(_), .. } | Shown::Image { .. } | Shown::Files)
+    }
+}
+
+/// Decodes the bytes of `form`.
+pub fn decode(form: &Form, bytes: &[u8]) -> Shown {
+    let name = form.name.as_str();
+    let mime = form.mime.as_deref().unwrap_or_default();
+    let image = |format: ImageFormat, bytes: Vec<u8>| Shown::Image { hex: hex_dump(&bytes), image: Arc::new(Image::from_bytes(format, bytes)) };
+    match name {
+        "CF_UNICODETEXT" | "FileNameW" | "UniformResourceLocatorW" => return text(utf16(bytes), "text", None),
+        "HTML Format" => {
+            let source = utf8(bytes);
+            let html = fragment(&source).map(str::to_string);
+            return text(source, "html", html);
+        }
+        "CF_DIB" | "CF_DIBV5" => {
+            return match dib_to_bmp(bytes) {
+                Some(bmp) => image(ImageFormat::Bmp, bmp),
+                None => Shown::Hex(hex_dump(bytes)),
+            };
+        }
+        "CF_LOCALE" if bytes.len() >= 4 => {
+            let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            return text(format!("LCID 0x{id:04X}"), "text", None);
+        }
+        "Preferred DropEffect" if bytes.len() >= 4 => {
+            let effect = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let names: Vec<&str> = [(1, "copy"), (2, "move"), (4, "link")].into_iter().filter(|(bit, _)| effect & bit != 0).map(|(_, n)| n).collect();
+            return text(format!("{effect} ({})", names.join(", ")), "text", None);
+        }
+        _ => {}
+    }
+    let picture = match mime {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/gif" => Some(ImageFormat::Gif),
+        "image/webp" => Some(ImageFormat::Webp),
+        "image/tiff" => Some(ImageFormat::Tiff),
+        "image/bmp" => Some(ImageFormat::Bmp),
+        "image/svg+xml" => Some(ImageFormat::Svg),
+        _ => None,
+    };
+    if let Some(format) = picture {
+        return image(format, bytes.to_vec());
+    }
+    if mime.starts_with("text/") || mime.ends_with("xml") || mime.ends_with("json") || name.ends_with("Text") {
+        let language = match mime {
+            "text/html" => "html",
+            "application/xml" | "text/xml" | "image/svg+xml" => "xml",
+            "application/json" => "json",
+            _ => "text",
+        };
+        let html = (mime == "text/html").then(|| utf8(bytes));
+        return text(utf8(bytes), language, html);
+    }
+    Shown::Hex(hex_dump(bytes))
+}
+
+fn text(text: String, language: &'static str, html: Option<String>) -> Shown {
+    let truncated = text.chars().count() > MAX_TEXT;
+    let text = if truncated { text.chars().take(MAX_TEXT).collect() } else { text };
+    Shown::Text { text, language, html, truncated }
+}
+
+/// UTF-16 (little endian) up to the first NUL.
+fn utf16(bytes: &[u8]) -> String {
+    let words: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes(*w)).take_while(|&w| w != 0).collect();
+    String::from_utf16_lossy(&words)
+}
+
+/// UTF-8 (or what comes close) up to the first NUL.
+fn utf8(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// The HTML in Windows' "HTML Format": its header tells where it starts
+/// and ends (offsets in bytes).
+fn fragment(source: &str) -> Option<&str> {
+    let offset = |key: &str| -> Option<usize> {
+        let line = source.lines().take(12).find_map(|line| line.strip_prefix(key))?;
+        line.trim().parse::<i64>().ok().filter(|&n| n >= 0).map(|n| n as usize)
+    };
+    let (start, end) = (offset("StartHTML:")?, offset("EndHTML:")?);
+    source.get(start..end.min(source.len())).filter(|html| !html.trim().is_empty())
+}
+
+/// A device-independent bitmap (`CF_DIB`, `CF_DIBV5`) as a BMP file: the
+/// 14 bytes of file header in front.
+fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    let read32 = |at: usize| dib.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let header = read32(0)? as usize;
+    if header < 12 || dib.len() < header {
+        return None;
+    }
+    let (bits, compression, used) = if header == 12 {
+        (u16::from_le_bytes([dib[10], dib[11]]) as usize, 0, 0)
+    } else {
+        (u16::from_le_bytes([*dib.get(14)?, *dib.get(15)?]) as usize, read32(16)?, read32(32)? as usize)
+    };
+    let entry = if header == 12 { 3 } else { 4 };
+    let palette = if bits <= 8 { if used > 0 { used } else { 1 << bits } } else { used } * entry;
+    // BI_BITFIELDS with the small header: the three masks follow it.
+    let masks = if header == 40 && compression == 3 { 12 } else { 0 };
+    let offset = 14 + header + masks + palette;
+    let size = 14 + dib.len();
+    let mut bmp = Vec::with_capacity(size);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(size as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&(offset as u32).to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Some(bmp)
+}
+
+/// Bytes as a hex dump: offset, 16 bytes, what they read as.
+pub fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row, chunk) in bytes[..bytes.len().min(MAX_HEX)].chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+        let ascii: String = chunk.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+        out.push_str(&format!("{:08X}  {:<47}  {ascii}\n", row * 16, hex.join(" ")));
+    }
+    if bytes.len() > MAX_HEX {
+        out.push_str("…\n");
+    }
+    out
+}
+
+pub struct ClipboardView {
+    reader: Reader,
+    tree: Option<SharedTree>,
+    /// What copying noted last (only what was shown).
+    note: Option<Clip>,
+    sequence: Option<u32>,
+    forms: Vec<Form>,
+    files: Option<Files>,
+    error: Option<String>,
+    expanded: bool,
+    selected: Option<usize>,
+    shown: Option<Shown>,
+    /// Counts the forms loaded, so a late answer for another is dropped.
+    loading: u64,
+    source: bool,
+    /// Made when first shown (they need the window).
+    editor: Option<Entity<EditorState>>,
+    view: Option<Entity<TextViewState>>,
+    _watch: Option<Task<()>>,
+}
+
+impl ClipboardView {
+    /// `watch`: follow the real clipboard (tests do not).
+    pub fn new(reader: Reader, watch: bool, cx: &mut Context<Self>) -> Self {
+        let watch = watch.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let sequence = platzwart_shell::clipboard_sequence();
+                    let Ok(changed) = this.update(cx, |this, _| this.sequence != Some(sequence)) else { return };
+                    if changed {
+                        let read = cx.background_executor().spawn(async move {
+                            let forms = platzwart_shell::clipboard_formats();
+                            (forms, platzwart_shell::files_from_clipboard())
+                        });
+                        let (forms, files) = read.await;
+                        let ok = this.update(cx, |this, cx| {
+                            this.sequence = Some(sequence);
+                            match forms {
+                                Ok(forms) => this.show(forms.into_iter().map(Form::new).collect(), files, cx),
+                                Err(err) => {
+                                    this.error = Some(err.to_string());
+                                    cx.notify();
+                                }
+                            }
+                        });
+                        if ok.is_err() {
+                            return;
+                        }
+                    }
+                    cx.background_executor().timer(WATCH).await;
+                }
+            })
+        });
+        Self {
+            reader,
+            tree: None,
+            note: None,
+            sequence: None,
+            forms: Vec::new(),
+            files: None,
+            error: None,
+            expanded: false,
+            selected: None,
+            shown: None,
+            loading: 0,
+            source: false,
+            editor: None,
+            view: None,
+            _watch: watch,
+        }
+    }
+
+    pub fn set_tree(&mut self, tree: SharedTree, cx: &mut Context<Self>) {
+        self.tree = Some(tree);
+        self.recount(cx);
+    }
+
+    pub fn set_note(&mut self, note: Option<Clip>, cx: &mut Context<Self>) {
+        self.note = note;
+        cx.notify();
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        if self.expanded {
+            self.recount(cx);
+            if self.shown.is_none() {
+                self.load(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn summary(&self) -> Summary {
+        summary(&self.forms, self.files.as_ref(), self.note.as_ref())
+    }
+
+    /// The clipboard holds `forms` now (and `files`, if those are files).
+    pub fn show(&mut self, forms: Vec<Form>, files: Option<ClipboardFiles>, cx: &mut Context<Self>) {
+        let before = self.selected.and_then(|ix| self.forms.get(ix)).map(|f| f.name.clone());
+        self.error = None;
+        self.forms = forms;
+        self.files = files.map(|files| count(&files, self.tree.as_ref().map(|t| t.borrow()).as_deref()));
+        // The same form as before, else the one that tells most.
+        self.selected = before
+            .and_then(|name| self.forms.iter().position(|f| f.name == name))
+            .or_else(|| self.forms.iter().position(|f| f.name == "CF_HDROP"))
+            .or_else(|| main_form(&self.forms).and_then(|main| self.forms.iter().position(|f| f == main)));
+        self.shown = None;
+        self.editor = None;
+        self.view = None;
+        if self.expanded {
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
+    fn recount(&mut self, cx: &mut Context<Self>) {
+        if let Some(files) = &self.files {
+            let clipboard = ClipboardFiles { paths: files.entries.iter().map(|e| e.path.clone()).collect(), cut: files.cut };
+            self.files = Some(count(&clipboard, self.tree.as_ref().map(|t| t.borrow()).as_deref()));
+            cx.notify();
+        }
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.selected == Some(ix) {
+            return;
+        }
+        self.selected = Some(ix);
+        self.shown = None;
+        self.editor = None;
+        self.view = None;
+        self.load(cx);
+        cx.notify();
+    }
+
+    fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
+        self.source = source;
+        self.editor = None;
+        cx.notify();
+    }
+
+    /// Reads and decodes the form picked, off the UI thread.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.selected.and_then(|ix| self.forms.get(ix)).cloned() else { return };
+        self.loading += 1;
+        if form.name == "CF_HDROP" && self.files.is_some() {
+            self.shown = Some(Shown::Files);
+            return;
+        }
+        let (reader, loading) = (self.reader, self.loading);
+        let work = cx.background_executor().spawn(async move {
+            match reader(form.id, LIMIT) {
+                Ok(bytes) => decode(&form, &bytes),
+                Err(err) if err.kind() == io::ErrorKind::Unsupported => Shown::Failed(tr!("This form is handed over as a drawing object; its picture is in CF_DIB.").into()),
+                Err(err) => Shown::Failed(tr!("Could not read the clipboard: {error}", error = err)),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let shown = work.await;
+            this.update(cx, |this, cx| {
+                if this.loading == loading {
+                    this.shown = Some(shown);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let cell = |text: String, width: f32| div().w(px(width)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
+        let head = h_flex()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(cell(tr!("Format").into(), 150.))
+            .child(cell(tr!("MIME type").into(), 110.))
+            .child(div().flex_1().text_right().child(tr!("Size")));
+        let rows = self.forms.iter().enumerate().map(|(ix, form)| {
+            let selected = self.selected == Some(ix);
+            h_flex()
+                .id(("clipboard-form", ix))
+                .debug_selector(move || format!("clipboard-form-{ix}"))
+                .px_2()
+                .py_0p5()
+                .gap_2()
+                .text_sm()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(selected, |row| row.bg(theme.accent).text_color(theme.accent_foreground))
+                .when(!selected, |row| row.hover(|row| row.bg(theme.muted)))
+                .child(cell(form.name.clone(), 150.))
+                .child(cell(form.mime.clone().unwrap_or_else(|| "–".into()), 110.))
+                .child(div().flex_1().text_right().whitespace_nowrap().child(form.size.map(|s| format::bytes(s as u64)).unwrap_or_else(|| "–".into())))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+        });
+        let body = if self.forms.is_empty() {
+            div().p_2().text_sm().text_color(theme.muted_foreground).child(match &self.error {
+                Some(error) => tr!("Could not read the clipboard: {error}", error = error),
+                None => tr!("Clipboard empty").to_string(),
+            })
+        } else {
+            div()
+        };
+        v_flex()
+            .w(px(360.))
+            .flex_shrink_0()
+            .h_full()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(head)
+            .child(div().id("clipboard-forms").flex_1().min_h_0().overflow_y_scroll().p_1().children(rows).child(body))
+            .when(!self.forms.is_empty(), |this| {
+                // What the field says, with the hint on exclusions.
+                let summary = self.summary();
+                this.child(
+                    v_flex()
+                        .debug_selector(|| "clipboard-summary".into())
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_1()
+                        .gap_0p5()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(summary.label))
+                        .children(summary.tooltip.lines().map(|line| div().text_color(theme.muted_foreground).child(line.to_string()))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(form) = self.selected.and_then(|ix| self.forms.get(ix)).cloned() else {
+            return div().into_any_element();
+        };
+        let Some(shown) = self.shown.clone() else {
+            return div().p_3().text_sm().text_color(theme.muted_foreground).child(tr!("Loading …")).into_any_element();
+        };
+        let source = self.source || !shown.has_rendering();
+        let switch = shown.has_rendering().then(|| {
+            h_flex()
+                .gap_0p5()
+                .child(
+                    Button::new("clipboard-rendered")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(IconName::Eye))
+                        .label(tr!("Rendered"))
+                        .selected(!source)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_source(false, cx))),
+                )
+                .child(
+                    Button::new("clipboard-source")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(IconName::Code))
+                        .label(tr!("Source"))
+                        .selected(source)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_source(true, cx))),
+                )
+        });
+        let size = form.size.map(|s| format::bytes(s as u64)).unwrap_or_default();
+        let header = h_flex()
+            .flex_shrink_0()
+            .px_2()
+            .py_0p5()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{} · {} · {size}", form.name, form.kind())))
+            .children(switch);
+        let body: AnyElement = match (&shown, source) {
+            (Shown::Text { html: Some(html), .. }, false) => {
+                let view = self.view.get_or_insert_with(|| {
+                    let html = html.clone();
+                    cx.new(|cx| TextViewState::html(&html, cx))
+                });
+                div()
+                    .debug_selector(|| "clipboard-rendered".into())
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .child(TextView::new(view).scrollable(true).selectable(true).size_full())
+                    .into_any_element()
+            }
+            (Shown::Image { image, .. }, false) => div()
+                .debug_selector(|| "clipboard-picture".into())
+                .flex_1()
+                .min_h_0()
+                .p_2()
+                .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element(),
+            (Shown::Files, false) => self.render_files(cx),
+            (Shown::Failed(message), _) => div().p_3().text_sm().text_color(theme.muted_foreground).child(message.clone()).into_any_element(),
+            (shown, _) => {
+                let (text, language, wrap) = match shown {
+                    Shown::Text { text, language, .. } => (text.clone(), *language, *language == "text"),
+                    Shown::Image { hex, .. } | Shown::Hex(hex) => (hex.clone(), "text", false),
+                    Shown::Files => {
+                        let paths: Vec<String> = self.files.iter().flat_map(|f| &f.entries).map(|e| e.path.display().to_string()).collect();
+                        (paths.join("\n"), "text", false)
+                    }
+                    Shown::Failed(_) => unreachable!("handled above"),
+                };
+                let editor = self.editor.get_or_insert_with(|| {
+                    cx.new(|cx| EditorState::new(window, cx).language(language).line_number(!wrap).soft_wrap(wrap).default_value(text))
+                });
+                div()
+                    .debug_selector(|| "clipboard-source".into())
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(editor).readonly(true).bordered(false).size_full())
+                    .into_any_element()
+            }
+        };
+        let truncated = matches!(shown, Shown::Text { truncated: true, .. });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(body)
+            .when(truncated, |this| {
+                this.child(div().px_2().py_0p5().text_xs().text_color(theme.muted_foreground).child(tr!("Only the beginning is shown.")))
+            })
+            .into_any_element()
+    }
+
+    fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(files) = &self.files else { return div().into_any_element() };
+        let rows = files.entries.iter().map(|entry| {
+            let count = match entry.count {
+                Some((files, bytes)) if entry.is_dir => format!("{} · {}", trn!(files, "{n} file", "{n} files"), format::bytes(bytes)),
+                Some((_, bytes)) => format::bytes(bytes),
+                None => "?".into(),
+            };
+            h_flex()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .text_sm()
+                .child(Icon::new(if entry.is_dir { IconName::Folder } else { IconName::File }).small().text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(entry.path.display().to_string()))
+                .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(count))
+        });
+        div()
+            .id("clipboard-files")
+            .debug_selector(|| "clipboard-files".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py_1()
+            .children(rows)
+            .into_any_element()
+    }
+}
+
+impl Render for ClipboardView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let table = self.render_table(cx);
+        let content = self.render_content(window, cx);
+        div().px_2().pb_2().border_b_1().border_color(theme.border).child(
+            h_flex()
+                .debug_selector(|| "clipboard-card".into())
+                .h(crate::zoom::scaled(280., cx))
+                .items_stretch()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .overflow_hidden()
+                .child(table)
+                .child(content),
+        )
+    }
+}
+
+/// The field in the command bar; a click unfolds the card.
+pub fn field(view: &Entity<ClipboardView>, cx: &App) -> Button {
+    let (summary, expanded) = {
+        let view = view.read(cx);
+        (view.summary(), view.expanded)
+    };
+    let view = view.clone();
+    let label: SharedString = summary.label.into();
+    Button::new("clipboard-field")
+        .ghost()
+        .icon(Icon::new(if summary.only_shown { IconName::Funnel } else { summary.icon }))
+        .label(label)
+        .dropdown_caret(true)
+        .selected(expanded)
+        .tooltip(summary.tooltip)
+        .on_click(move |_, _, cx| view.update(cx, |view, cx| view.toggle(cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClipboardView, Form, Shown, count, decode, dib_to_bmp, field, fragment, hex_dump, main_form, mime_of, summary};
+    use crate::clip_plan::Clip;
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, div, px, size};
+    use platzwart_shell::ClipboardFiles;
+
+    fn form(id: u32, name: &str, size: usize) -> Form {
+        Form { id, name: name.into(), mime: mime_of(name), size: Some(size) }
+    }
+
+    const HTML: &str = "Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000142\r\nStartFragment:0000000117\r\nEndFragment:0000000128\r\n<html><body><b>Fett</b></body></html>";
+
+    /// Formats get MIME types; the one telling most leads.
+    #[test]
+    fn forms_and_their_types() {
+        assert_eq!(mime_of("CF_UNICODETEXT").as_deref(), Some("text/plain"));
+        assert_eq!(mime_of("HTML Format").as_deref(), Some("text/html"));
+        assert_eq!(mime_of("PNG").as_deref(), Some("image/png"));
+        assert_eq!(mime_of("image/SVG+xml").as_deref(), Some("image/svg+xml"));
+        assert_eq!(mime_of("Chromium internal source URL"), None);
+        let forms = [form(13, "CF_UNICODETEXT", 10), form(49_000, "HTML Format", 500), form(49_001, "PNG", 2000)];
+        assert_eq!(main_form(&forms).unwrap().name, "PNG");
+        assert_eq!(main_form(&forms[..2]).unwrap().name, "HTML Format");
+
+        let s = summary(&forms[..2], None, None);
+        assert_eq!(s.label, "text/html · 500 bytes");
+        assert!(s.tooltip.contains("text/plain") && s.tooltip.contains("text/html"));
+        assert_eq!(summary(&[], None, None).label, "Clipboard empty");
+    }
+
+    /// Files are counted by the index (or the disk); with a note of what
+    /// was shown, that counts, and the field says so.
+    #[test]
+    fn files_on_the_clipboard() {
+        let dir = std::env::temp_dir().join(format!("platzwart-clipboard-view-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(dir.join("ordner")).unwrap();
+        std::fs::write(dir.join("a.txt"), vec![0u8; 300]).unwrap();
+        std::fs::write(dir.join("ordner").join("b.txt"), vec![0u8; 700]).unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        let paths = vec![dir.join("a.txt"), dir.join("ordner")];
+        let clipboard = ClipboardFiles { paths: paths.clone(), cut: false };
+
+        let files = count(&clipboard, Some(&tree));
+        assert_eq!((files.files, files.bytes, files.unknown), (2, 1000, 0));
+        let s = summary(&[], Some(&files), None);
+        assert_eq!(s.label, "2 files · 1000 bytes");
+        assert!(!s.only_shown);
+        // Without the index: the file from the disk, the folder unknown.
+        let unindexed = count(&clipboard, None);
+        assert_eq!((unindexed.files, unindexed.unknown), (1, 1));
+        assert!(summary(&[], Some(&unindexed), None).tooltip.contains("index"));
+
+        let note = Clip { sources: paths.clone(), entries: Vec::new(), files: 1, bytes: 300, kept_files: 1, kept_bytes: 700 };
+        let s = summary(&[], Some(&files), Some(&note));
+        assert_eq!(s.label, "1 file · 300 bytes · only what is shown");
+        assert!(s.only_shown && s.tooltip.contains("left out"));
+        let other = Clip { sources: vec![dir.join("a.txt")], ..note };
+        assert!(!summary(&[], Some(&files), Some(&other)).only_shown, "another clipboard");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Text, HTML, pictures and the rest decode for showing.
+    #[test]
+    fn decoding_forms() {
+        let unicode: Vec<u8> = "Grüße\0Rest".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let Shown::Text { text, html: None, .. } = decode(&form(13, "CF_UNICODETEXT", 0), &unicode) else { panic!("text") };
+        assert_eq!(text, "Grüße");
+
+        assert_eq!(fragment(HTML), Some("<html><body><b>Fett</b></body></html>"));
+        let Shown::Text { html: Some(html), language: "html", .. } = decode(&form(1, "HTML Format", 0), HTML.as_bytes()) else { panic!("html") };
+        assert!(html.contains("<b>Fett</b>"));
+
+        // A 1×1 picture, 24 bits, as a DIB: becomes a BMP file.
+        let mut dib = Vec::new();
+        for value in [40u32, 1, 1] {
+            dib.extend_from_slice(&value.to_le_bytes());
+        }
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&24u16.to_le_bytes());
+        dib.extend_from_slice(&[0; 24]);
+        dib.extend_from_slice(&[0, 0, 255, 0]);
+        let bmp = dib_to_bmp(&dib).unwrap();
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize, bmp.len());
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54, "pixels after both headers");
+        assert!(matches!(decode(&form(8, "CF_DIB", 0), &dib), Shown::Image { .. }));
+        assert!(dib_to_bmp(&[1, 2]).is_none());
+
+        assert!(matches!(decode(&form(2, "Ole Private Data", 0), &[1, 2, 3]), Shown::Hex(_)));
+        assert_eq!(hex_dump(b"AB\x00"), format!("00000000  {:<47}  AB.\n", "41 42 00"));
+        let effect = decode(&form(3, "Preferred DropEffect", 0), &5u32.to_le_bytes());
+        assert!(matches!(effect, Shown::Text { text, .. } if text == "5 (copy, link)"));
+    }
+
+    fn fake_reader(id: u32, _: usize) -> std::io::Result<Vec<u8>> {
+        Ok(match id {
+            13 => "Hallo".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            _ => HTML.as_bytes().to_vec(),
+        })
+    }
+
+    /// The field unfolds the card: the forms as a table, the one telling
+    /// most shown rendered, another picked shown as source (in a window
+    /// never shown; the real clipboard stays untouched).
+    #[gpui_kit::test]
+    fn the_card(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        struct Root(gpui_kit::Entity<ClipboardView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+                let expanded = self.0.read(cx).expanded();
+                div().size_full().child(field(&self.0, cx)).children(expanded.then(|| self.0.clone()))
+            }
+        }
+        let view = cx.new(|cx| ClipboardView::new(fake_reader, false, cx));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            Root(view.clone())
+        });
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        view.update(cx, |v, cx| v.show(vec![form(13, "CF_UNICODETEXT", 12), form(49_000, "HTML Format", 141)], None, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.summary().label), "text/html · 141 bytes");
+
+        let click = |cx: &mut gpui_kit::VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} drawn")).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        view.update(cx, |v, cx| v.toggle(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("clipboard-card").is_some());
+        assert!(cx.debug_bounds("clipboard-rendered").is_some(), "HTML rendered");
+        assert!(cx.debug_bounds("clipboard-summary").is_some(), "the summary below the table");
+
+        click(cx, "clipboard-form-0");
+        assert!(cx.debug_bounds("clipboard-source").is_some(), "plain text as source");
+        assert!(matches!(view.read_with(cx, |v, _| v.shown.clone()), Some(Shown::Text { ref text, .. }) if text == "Hallo"));
+
+        view.update(cx, |v, cx| v.toggle(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("clipboard-card").is_none());
+    }
+}

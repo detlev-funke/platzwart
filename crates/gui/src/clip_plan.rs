@@ -18,6 +18,9 @@ pub struct Clip {
     /// What goes: each entry shown, with its path below the folder its
     /// selected entry is in.
     pub entries: Vec<(PathBuf, PathBuf)>,
+    /// Files and bytes that go.
+    pub files: u64,
+    pub bytes: u64,
     /// Files and bytes hidden, which stay behind.
     pub kept_files: u64,
     pub kept_bytes: u64,
@@ -78,7 +81,7 @@ pub fn note(tree: &FsTree, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, f
             Some((path, below))
         })
         .collect();
-    Noted::Shown(Clip { sources: tops, entries, kept_files: plan.kept_files, kept_bytes: plan.kept_bytes })
+    Noted::Shown(Clip { sources: tops, entries, files: plan.files, bytes: plan.bytes, kept_files: plan.kept_files, kept_bytes: plan.kept_bytes })
 }
 
 /// Where the copies of `sources` (the entries on the clipboard) land in

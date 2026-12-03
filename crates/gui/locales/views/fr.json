@@ -259,5 +259,13 @@
   "Remove “{name}”": "Retirer « {name} »",
   "Show hidden entries": "Afficher les entrées masquées",
   "“{name}” could not be started: {error}": "Impossible de lancer « {name} » : {error}",
-  "“{name}” is not a program.": "« {name} » n’est pas un programme."
+  "“{name}” is not a program.": "« {name} » n’est pas un programme.",
+  "Clipboard empty": "Presse-papiers vide",
+  "Could not read the clipboard: {error}": "Impossible de lire le presse-papiers : {error}",
+  "MIME type": "Type MIME",
+  "Not every folder is known to the index yet.": "Tous les dossiers ne sont pas encore connus de l’index.",
+  "On the clipboard: {forms}": "Dans le presse-papiers : {forms}",
+  "Only the beginning is shown.": "Seul le début est affiché.",
+  "This form is handed over as a drawing object; its picture is in CF_DIB.": "Ce format est transmis comme objet de dessin ; son image se trouve dans CF_DIB.",
+  "only what is shown": "seulement le visible"
 }
