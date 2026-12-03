@@ -309,12 +309,13 @@ impl FolderTree {
 
     // --- visited folders ------------------------------------------------------
 
-    /// The app opened `node`: count it for "Frequent folders" and "Recent folders".
+    /// The app opened `node`: count it for "Frequent folders" and "Recent
+    /// folders" – drives (and "This PC") are not, they stand below anyway.
     pub fn record_visit(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
         let path = {
             let tree = tree.borrow();
-            if node == tree.root() {
+            if is_drive_or_root(&tree, node) {
                 return;
             }
             tree.path(node)
@@ -346,14 +347,15 @@ impl FolderTree {
             self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
             self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
 
-            // Visited folders that are scanned (and still there); a folder
-            // listed as frequent is not repeated as recent.
+            // Visited folders that are scanned (and still there), but no
+            // drives (visited before they were left out); a folder listed as
+            // frequent is not repeated as recent.
             let resolve = |visits: &[&Visit]| -> Vec<(NodeId, usize)> {
                 visits
                     .iter()
                     .enumerate()
                     .filter_map(|(ix, v)| tree.find_path(&v.path).map(|n| (n, ix)))
-                    .filter(|&(n, _)| tree.node(n).is_dir() && !tree.node(n).removed)
+                    .filter(|&(n, _)| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(&tree, n))
                     .take(VISITS_SHOWN)
                     .collect()
             };
@@ -1033,6 +1035,11 @@ fn common_root_path(tree: &FsTree, visible: &HashSet<NodeId>) -> Vec<NodeId> {
     }
 }
 
+/// "This PC" or one of the drives (the scanned roots) right below it.
+fn is_drive_or_root(tree: &FsTree, node: NodeId) -> bool {
+    node == tree.root() || tree.node(node).parent == tree.root()
+}
+
 /// Subfolders of `id`, by name like Explorer, restricted to `filter` if set.
 fn subfolders(
     tree: &FsTree,
@@ -1190,6 +1197,36 @@ mod place_tests {
             let remote = t.rows.iter().position(|r| *r == Row::Heading(Section::Remote)).unwrap();
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
             assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
+        });
+    }
+
+    /// Drives are not counted as visits, nor shown if they were before;
+    /// their folders are.
+    #[gpui_kit::test]
+    fn drives_are_no_visits(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-visits-drives-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("projekte")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let drive = scanned.node(scanned.root()).first_child;
+        let folder = scanned.find_path(&root.join("projekte")).unwrap();
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
+        let visits = |t: &FolderTree| t.rows.iter().filter_map(|r| if let Row::Visit(n) = r { Some(*n) } else { None }).collect::<Vec<_>>();
+        tree.update(cx, |t, cx| {
+            t.set_tree(shared.clone(), cx);
+            for _ in 0..3 {
+                t.record_visit(drive, cx);
+                t.record_visit(folder, cx);
+            }
+            assert_eq!(visits(t), [folder], "the drive is no visit");
+            // One remembered from before: not shown.
+            t.visits.record(&root, crate::visits::now());
+            t.visits.record(&root, crate::visits::now());
+            t.refresh(cx);
+            assert_eq!(visits(t), [folder]);
         });
     }
 
