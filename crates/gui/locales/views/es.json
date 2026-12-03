@@ -240,5 +240,8 @@
   "New host …": "Configurar un host nuevo …",
   "Rendered": "Vista",
   "Source": "Código fuente",
-  "Only what the search found": "Solo lo que encontró la búsqueda"
+  "Only what the search found": "Solo lo que encontró la búsqueda",
+  "Date taken": "Fecha de captura",
+  "Camera": "Cámara",
+  "Dimensions": "Dimensiones"
 }

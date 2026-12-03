@@ -341,6 +341,16 @@ impl Focusable for FilesPanel {
 
 impl Render for FilesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sorted by what photos tell: as more are read, the order follows.
+        if self.table.read(cx).delegate().sorts_by_photos() {
+            crate::photos::watch(cx);
+            if self.table.read(cx).delegate().photos_arrived() {
+                self.table.update(cx, |t, cx| {
+                    t.delegate_mut().rebuild();
+                    cx.notify();
+                });
+            }
+        }
         let this_pc = self.table.read(cx).delegate().is_this_pc();
         let tiled = self.shows_tiles(cx);
         // The rubber band while marking, drawn over everything at the pointer.

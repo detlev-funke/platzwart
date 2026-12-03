@@ -17,6 +17,7 @@ use platzwart_core::search::Matched;
 use platzwart_core::{FsTree, NodeId, NodeKind, format};
 
 use crate::explorer_menu;
+use crate::photos;
 use crate::entry_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{
@@ -34,13 +35,39 @@ enum Col {
     Modified,
     Created,
     Files,
+    /// What photos tell (EXIF): when taken, the camera, the size in pixels.
+    Taken,
+    Camera,
+    Dimensions,
 }
 
 /// In this order; "Date created" is hidden at first (see `HIDDEN_AT_FIRST`).
-const FOLDER_COLUMNS: &[Col] = &[Col::Name, Col::Modified, Col::Type, Col::Size, Col::Share, Col::Files, Col::Created];
-const FLAT_COLUMNS: &[Col] = &[Col::Name, Col::Folder, Col::Modified, Col::Type, Col::Size, Col::Files, Col::Created];
+const FOLDER_COLUMNS: &[Col] = &[
+    Col::Name,
+    Col::Modified,
+    Col::Type,
+    Col::Size,
+    Col::Share,
+    Col::Files,
+    Col::Created,
+    Col::Taken,
+    Col::Camera,
+    Col::Dimensions,
+];
+const FLAT_COLUMNS: &[Col] = &[
+    Col::Name,
+    Col::Folder,
+    Col::Modified,
+    Col::Type,
+    Col::Size,
+    Col::Files,
+    Col::Created,
+    Col::Taken,
+    Col::Camera,
+    Col::Dimensions,
+];
 /// Columns that can be switched on, but are off until then.
-const HIDDEN_AT_FIRST: &[Col] = &[Col::Created];
+const HIDDEN_AT_FIRST: &[Col] = &[Col::Created, Col::Taken, Col::Camera, Col::Dimensions];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListMode {
@@ -92,6 +119,9 @@ pub struct FileList {
     widths: HashMap<Col, Pixels>,
     /// Per column, the values to show (from the header's context menu).
     value_filters: HashMap<Col, HashSet<String>>,
+    /// Sorted by what photos tell: the photos' generation then (more
+    /// arrived since: sorted anew).
+    photo_generation: u64,
     /// The folder's entries before the value filters, for the menu counts.
     unfiltered: Vec<NodeId>,
     collapsed: HashSet<DateGroup>,
@@ -132,6 +162,7 @@ impl FileList {
             flat_order: FLAT_COLUMNS.to_vec(),
             widths: HashMap::new(),
             value_filters: HashMap::new(),
+            photo_generation: 0,
             unfiltered: Vec::new(),
             collapsed: HashSet::new(),
             selection: HashSet::new(),
@@ -284,6 +315,13 @@ impl FileList {
         if !self.value_filters.is_empty() {
             let entries = std::mem::take(&mut self.entries);
             self.entries = entries.into_iter().filter(|&n| self.passes_value_filters(&tree, n)).collect();
+        }
+        // Sorted by what photos tell: all of them are read (what is known sorts now).
+        if self.sort.col.is_photo() {
+            self.photo_generation = photos::generation();
+            for &node in &self.entries {
+                photos::want(&tree.path(node), tree.node(node).modified);
+            }
         }
         sort_rows(&tree, &mut self.entries, self.sort, self.matched.as_deref());
 
@@ -579,23 +617,46 @@ impl FileList {
             SortOrder { col, descending: !self.sort.descending }
         } else {
             // Sizes, counts and dates read best largest / newest first.
-            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Created | Col::Files);
+            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Created | Col::Files | Col::Taken | Col::Dimensions);
             SortOrder { col, descending }
         };
         self.rebuild();
     }
 
     /// For the "Sort" menu: the columns shown (by their translated title),
-    /// and the one sorted by.
+    /// and the one sorted by – with photos in the list also when they
+    /// were taken, the column shown or not.
     pub fn sort_choices(&self) -> Vec<(&'static str, bool)> {
-        self.columns().into_iter().map(|col| (col.title(), col == self.sort.col)).collect()
+        let mut columns = self.columns();
+        if !columns.contains(&Col::Taken) && self.has_photos() {
+            columns.push(Col::Taken);
+        }
+        columns.into_iter().map(|col| (col.title(), col == self.sort.col)).collect()
+    }
+
+    /// Whether the list holds photos (by their endings).
+    fn has_photos(&self) -> bool {
+        let Some(tree) = &self.tree else { return false };
+        let tree = tree.borrow();
+        self.entries.iter().any(|&n| !tree.node(n).is_dir() && platzwart_core::photo::is_photo(tree.name(n)))
+    }
+
+    /// Sorted by what photos tell, and more of them have been read since:
+    /// time to sort anew.
+    pub fn photos_arrived(&self) -> bool {
+        self.sort.col.is_photo() && photos::generation() != self.photo_generation
+    }
+
+    /// Sorted by what photos tell (they are read meanwhile).
+    pub fn sorts_by_photos(&self) -> bool {
+        self.sort.col.is_photo()
     }
 
     /// Sort by a column, given by its id (`"Name"`, `"Folder"`, `"Size"`,
     /// `"Share"`, `"Type"`, `"Date modified"`, `"Files"`) or by its title as
     /// `sort_choices` gives it.
     pub fn sort_by_title(&mut self, title: &str) {
-        if let Some(col) = self.columns().into_iter().find(|col| col.is(title))
+        if let Some(col) = self.all_columns().iter().copied().find(|col| col.is(title))
             && col != self.sort.col
         {
             self.sort_by(col);
@@ -645,6 +706,22 @@ impl FileList {
             }
             Col::Files if !n.is_dir() => tr!("File").to_string(),
             Col::Files => count_bucket(self.files_of(tree, node)),
+            Col::Taken | Col::Camera | Col::Dimensions => {
+                let path = tree.path(node);
+                photos::want(&path, n.modified);
+                match photos::known(&path, n.modified) {
+                    None if platzwart_core::photo::is_photo(tree.name(node)) => "…".to_string(),
+                    None | Some(None) => "–".to_string(),
+                    Some(Some(photo)) => match col {
+                        Col::Taken => photo.taken.and_then(photos::timestamp).map_or_else(
+                            || "–".to_string(),
+                            |at| DateGroup::of(at, chrono::Local::now().date_naive()).label().to_string(),
+                        ),
+                        Col::Camera => photo.camera.clone().unwrap_or_else(|| "–".to_string()),
+                        _ => megapixel_bucket(&photo),
+                    },
+                }
+            }
         }
     }
 
@@ -695,6 +772,10 @@ impl FileList {
             Col::Created => model::format_date(n.created),
             Col::Files if n.is_dir() => format::count(self.files_of(tree, node)),
             Col::Files => String::new(),
+            Col::Taken | Col::Camera | Col::Dimensions => {
+                let Some(Some(photo)) = photos::known(&tree.path(node), n.modified) else { return String::new() };
+                photo_text(&photo, col)
+            }
         }
     }
 
@@ -743,6 +824,9 @@ impl Col {
             Col::Modified => "Date modified",
             Col::Created => "Date created",
             Col::Files => "Files",
+            Col::Taken => "Date taken",
+            Col::Camera => "Camera",
+            Col::Dimensions => "Dimensions",
         }
     }
 
@@ -757,7 +841,15 @@ impl Col {
             Col::Modified => tr!("Date modified"),
             Col::Created => tr!("Date created"),
             Col::Files => tr!("Files"),
+            Col::Taken => tr!("Date taken"),
+            Col::Camera => tr!("Camera"),
+            Col::Dimensions => tr!("Dimensions"),
         }
+    }
+
+    /// A column of what photos tell (read in the background).
+    fn is_photo(self) -> bool {
+        matches!(self, Col::Taken | Col::Camera | Col::Dimensions)
     }
 
     /// Whether `name` is this column's id or its title.
@@ -776,6 +868,31 @@ fn size_bucket(size: u64) -> String {
         s if s < 1 << 30 => format!("100 {mb} – 1 {gb}"),
         _ => format!("≥ 1 {gb}"),
     }
+}
+
+/// What a photo tells, for column `col`.
+fn photo_text(photo: &platzwart_core::photo::Photo, col: Col) -> String {
+    match col {
+        Col::Taken => photo.taken.and_then(photos::timestamp).map(model::format_date).unwrap_or_default(),
+        Col::Camera => photo.camera.clone().unwrap_or_default(),
+        _ => match (photo.width, photo.height) {
+            (Some(w), Some(h)) => format!("{w} × {h}"),
+            _ => String::new(),
+        },
+    }
+}
+
+/// A photo's size for the filter menu, in megapixels.
+fn megapixel_bucket(photo: &platzwart_core::photo::Photo) -> String {
+    let (Some(w), Some(h)) = (photo.width, photo.height) else { return "–".to_string() };
+    match u64::from(w) * u64::from(h) {
+        p if p < 2_000_000 => "< 2 MP",
+        p if p < 8_000_000 => "2 – 8 MP",
+        p if p < 16_000_000 => "8 – 16 MP",
+        p if p < 30_000_000 => "16 – 30 MP",
+        _ => "≥ 30 MP",
+    }
+    .to_string()
 }
 
 fn count_bucket(count: u64) -> String {
@@ -934,6 +1051,24 @@ fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, matched: Optio
         Col::Modified => rows.sort_by_key(|id| (files_last(id), model::recency(tree, *id))),
         Col::Created => rows.sort_by_key(|id| (files_last(id), tree.node(*id).created)),
         Col::Files => rows.sort_by_key(|id| (files_last(id), files(*id))),
+        // What photos tell, as far as read: the others (and files without) last.
+        Col::Taken | Col::Camera | Col::Dimensions => {
+            let photo = |id: NodeId| photos::known(&tree.path(id), tree.node(id).modified).flatten();
+            match sort.col {
+                Col::Taken => rows.sort_by_cached_key(|id| {
+                    let taken = photo(*id).and_then(|p| p.taken);
+                    (files_last(id), taken.is_some() == sort.descending, taken)
+                }),
+                Col::Camera => rows.sort_by_cached_key(|id| {
+                    let camera = photo(*id).and_then(|p| p.camera.clone()).map(|c| c.to_lowercase());
+                    (files_last(id), camera.is_some() == sort.descending, camera)
+                }),
+                _ => rows.sort_by_cached_key(|id| {
+                    let pixels = photo(*id).and_then(|p| Some(u64::from(p.width?) * u64::from(p.height?)));
+                    (files_last(id), pixels.is_some() == sort.descending, pixels)
+                }),
+            }
+        }
     }
     if sort.descending {
         // Keep folders first when reversing.
@@ -971,6 +1106,9 @@ impl TableDelegate for FileList {
             Col::Modified => ("modified", 135.),
             Col::Created => ("created", 135.),
             Col::Files => ("files", 85.),
+            Col::Taken => ("taken", 135.),
+            Col::Camera => ("camera", 150.),
+            Col::Dimensions => ("dimensions", 110.),
         };
         let width = self.widths.get(&col).copied().unwrap_or(px(width));
         let mut column = Column::new(key, col.title()).width(width);
@@ -1152,6 +1290,10 @@ impl TableDelegate for FileList {
         let Some(tree) = self.tree.clone() else { return div().into_any_element() };
         let tree = tree.borrow();
         let node = tree.node(node_id);
+        // What a photo tells is read when its row is drawn; the row follows.
+        if col.is_photo() && !node.is_dir() {
+            photos::get(&tree.path(node_id), node.modified, cx);
+        }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let incomplete = node.is_dir() && !node.is_complete();
@@ -1244,7 +1386,7 @@ impl TableDelegate for FileList {
                 .when(incomplete, |this| this.italic().text_color(muted))
                 .child(text)
                 .into_any_element(),
-            Col::Folder | Col::Type | Col::Modified | Col::Created => div()
+            Col::Folder | Col::Type | Col::Modified | Col::Created | Col::Taken | Col::Camera | Col::Dimensions => div()
                 .w_full()
                 .overflow_hidden()
                 .text_ellipsis()
@@ -1375,7 +1517,7 @@ mod tests {
     use super::{Col, FOLDER_COLUMNS, move_column_in};
 
     fn shown(order: &[Col]) -> Vec<Col> {
-        order.iter().copied().filter(|&c| c != Col::Created).collect()
+        order.iter().copied().filter(|c| !super::HIDDEN_AT_FIRST.contains(c)).collect()
     }
 
     #[test]
@@ -1494,5 +1636,93 @@ mod menu_tests {
         cx.run_until_parked();
         assert!(shown(cx, "A  (2)") && shown(cx, "B  (1)"), "the values, counted");
         assert!(!shown(cx, "Loading …"));
+    }
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::{Col, FileList, ListMode};
+    use gpui_kit::component::table::{DataTable, TableState};
+    use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Host(Entity<TableState<FileList>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    /// With photos in the folder "Date taken" is offered for sorting; so
+    /// sorted, the order follows as their dates are read – the newest
+    /// first, a file without one last –, and the camera shows in its
+    /// column (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn sorted_by_when_photos_were_taken(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = platzwart_core::photo::sample_jpeg;
+        std::fs::write(dir.join("a_alt.jpg"), sample("2019:01:01 10:00:00", "Kamera Alt")).unwrap();
+        std::fs::write(dir.join("b_neu.jpg"), sample("2024:06:30 12:00:00", "Kamera Neu")).unwrap();
+        std::fs::write(dir.join("c_mitte.jpg"), sample("2021:03:15 08:00:00", "Kamera Mitte")).unwrap();
+        std::fs::write(dir.join("d_notiz.txt"), "keine Aufnahme").unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        let folder = tree.node(tree.root()).first_child;
+        let tree = Rc::new(RefCell::new(tree));
+
+        cx.update(gpui_kit::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            Host(table)
+        });
+        cx.simulate_resize(size(px(900.), px(400.)));
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        let names = |cx: &mut gpui_kit::VisualTestContext| {
+            table.read_with(cx, |t, _| {
+                let list = t.delegate();
+                let tree = tree.borrow();
+                list.entries().iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>()
+            })
+        };
+        let offered = table.read_with(cx, |t, _| t.delegate().sort_choices().into_iter().any(|(title, _)| title == Col::Taken.title()));
+        assert!(offered, "with photos, sorting by when they were taken is offered");
+        table.update(cx, |t, cx| {
+            t.delegate_mut().sort_by_title("Date taken");
+            crate::photos::watch(cx);
+            t.refresh(cx);
+        });
+        let want = ["b_neu.jpg", "c_mitte.jpg", "a_alt.jpg", "d_notiz.txt"];
+        for _ in 0..300 {
+            cx.executor().advance_clock(crate::photos::tests_poll());
+            cx.run_until_parked();
+            if table.read_with(cx, |t, _| t.delegate().photos_arrived()) {
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().rebuild();
+                    cx.notify();
+                });
+            }
+            if names(cx) == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(names(cx), want);
+        let camera = table.read_with(cx, |t, _| {
+            let list = t.delegate();
+            let tree = tree.borrow();
+            list.text(&tree, list.entries()[0], Col::Camera)
+        });
+        assert_eq!(camera, "Kamera Neu");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

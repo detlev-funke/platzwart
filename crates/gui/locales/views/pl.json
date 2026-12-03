@@ -264,5 +264,8 @@
   "New host …": "Skonfiguruj nowy host …",
   "Rendered": "Widok",
   "Source": "Źródło",
-  "Only what the search found": "Tylko to, co znalazło wyszukiwanie"
+  "Only what the search found": "Tylko to, co znalazło wyszukiwanie",
+  "Date taken": "Data wykonania",
+  "Camera": "Aparat",
+  "Dimensions": "Wymiary"
 }

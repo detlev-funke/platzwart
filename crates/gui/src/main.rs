@@ -36,6 +36,7 @@ mod host_dialog;
 mod hosts;
 mod model;
 mod nearby;
+mod photos;
 mod zoom;
 mod chip_help;
 mod search_chips;

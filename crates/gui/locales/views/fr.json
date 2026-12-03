@@ -240,5 +240,8 @@
   "New host …": "Configurer un nouvel hôte …",
   "Rendered": "Rendu",
   "Source": "Source",
-  "Only what the search found": "Seulement ce que la recherche a trouvé"
+  "Only what the search found": "Seulement ce que la recherche a trouvé",
+  "Date taken": "Date de prise de vue",
+  "Camera": "Appareil photo",
+  "Dimensions": "Dimensions"
 }

@@ -112,6 +112,32 @@ pub fn exposure_text(seconds: f64) -> String {
     }
 }
 
+/// Test photos for other crates: a JPEG with nothing but EXIF data – the
+/// time taken (`"2023:07:14 18:30:05"`) and the camera's model.
+#[doc(hidden)]
+pub fn sample_jpeg(taken: &str, model: &str) -> Vec<u8> {
+    use exif::{Field, Value};
+    let fields = [
+        Field { tag: Tag::DateTimeOriginal, ifd_num: In::PRIMARY, value: Value::Ascii(vec![taken.as_bytes().to_vec()]) },
+        Field { tag: Tag::Model, ifd_num: In::PRIMARY, value: Value::Ascii(vec![model.as_bytes().to_vec()]) },
+    ];
+    let mut writer = exif::experimental::Writer::new();
+    for field in &fields {
+        writer.push_field(field);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    if writer.write(&mut tiff, false).is_err() {
+        return Vec::new();
+    }
+    let tiff = tiff.into_inner();
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    jpeg
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Photo, Taken, exposure_text, is_photo, read};

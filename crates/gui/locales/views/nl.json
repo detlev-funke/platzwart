@@ -240,5 +240,8 @@
   "New host …": "Nieuwe host instellen …",
   "Rendered": "Weergave",
   "Source": "Bron",
-  "Only what the search found": "Alleen wat de zoekopdracht vond"
+  "Only what the search found": "Alleen wat de zoekopdracht vond",
+  "Date taken": "Opnamedatum",
+  "Camera": "Camera",
+  "Dimensions": "Afmetingen"
 }
