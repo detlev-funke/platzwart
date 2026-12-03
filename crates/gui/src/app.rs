@@ -3701,7 +3701,8 @@ impl Platzwart {
         let rename_many = Button::new("rename-many")
             .ghost()
             .icon(Icon::new(IconName::ReplaceAll))
-            .label(tr!("Rename many"))
+            .label(tr!("Rename"))
+            .tooltip(tr!("Rename many"))
             .selected(rename_open)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if rename_open {
