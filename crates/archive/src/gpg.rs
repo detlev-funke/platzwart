@@ -377,6 +377,9 @@ uid:r::::1600000000::HASH::Widerrufen <weg@example.com>::::::::::0:
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        // No smartcards here: else the agent waits seconds for its card daemon
+        // at the first secret key used.
+        std::fs::write(home.join("gpg-agent.conf"), "disable-scdaemon\n").unwrap();
         let gpg = Gpg::with_home(found.program().to_path_buf(), home.clone());
         assert!(gpg.keys().unwrap().is_empty());
 
@@ -393,13 +396,14 @@ uid:r::::1600000000::HASH::Widerrufen <weg@example.com>::::::::::0:
         gpg.encrypt(&plain, &sealed, &Encryption::Keys(vec![key.fingerprint.clone()])).unwrap();
         assert_ne!(std::fs::read(&sealed).unwrap(), std::fs::read(&plain).unwrap());
         let opened = dir.path().join("geöffnet.txt");
-        assert!(gpg.decrypt(&sealed, &opened, "falsch").is_err());
         gpg.decrypt(&sealed, &opened, "geheim 123").unwrap();
         assert_eq!(std::fs::read_to_string(&opened).unwrap(), "Vertraulich: äöü");
 
         let with_password = dir.path().join("mit-passwort.gpg");
         gpg.encrypt(&plain, &with_password, &Encryption::Password("Kennwort!".into())).unwrap();
         let opened = dir.path().join("wieder.txt");
+        // A wrong password fails (tried here: for a key the agent waits seconds after it).
+        assert!(gpg.decrypt(&with_password, &opened, "falsch").is_err());
         gpg.decrypt(&with_password, &opened, "Kennwort!").unwrap();
         assert_eq!(std::fs::read_to_string(&opened).unwrap(), "Vertraulich: äöü");
 

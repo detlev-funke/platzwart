@@ -576,9 +576,11 @@ fn cancel_during_write_deletes_partial_output() {
 #[test]
 fn sevenz_multithreaded_large_file() {
     let tree = Tree::new();
-    let mut data = Vec::with_capacity(20 << 20);
+    // Level 1 cuts chunks of at most 2 MiB: 5 MiB are several, compressed
+    // side by side (the same code at every level; higher ones are only slower).
+    let mut data = Vec::with_capacity(5 << 20);
     let mut i: u64 = 0;
-    while data.len() < 20 << 20 {
+    while data.len() < 5 << 20 {
         data.extend_from_slice(
             format!("Zeile {i}: {}\n", i.wrapping_mul(0x9E37_79B9) % 100_003).as_bytes(),
         );
@@ -586,18 +588,13 @@ fn sevenz_multithreaded_large_file() {
     }
     let file = tree.src().join("lines.txt");
     fs::write(&file, &data).unwrap();
-    for level in [1, 3] {
-        let spec = spec(&tree, Format::SevenZ, level, tree.src(), vec![file.clone()]);
-        let summary = run(&spec, None);
-        assert_eq!(summary.bytes_in, data.len() as u64);
-        assert!(summary.bytes_out < summary.bytes_in / 2);
-        let (listing, _) = read_archive(Format::SevenZ, &spec.output, "");
-        assert_eq!(listing.len(), 1);
-        assert!(
-            listing["lines.txt"] == Node::File(data.clone()),
-            "level {level}"
-        );
-    }
+    let spec = spec(&tree, Format::SevenZ, 1, tree.src(), vec![file.clone()]);
+    let summary = run(&spec, None);
+    assert_eq!(summary.bytes_in, data.len() as u64);
+    assert!(summary.bytes_out < summary.bytes_in / 2);
+    let (listing, _) = read_archive(Format::SevenZ, &spec.output, "");
+    assert_eq!(listing.len(), 1);
+    assert!(listing["lines.txt"] == Node::File(data));
 }
 
 /// A file opened without sharing by another handle cannot be read; it is skipped.
