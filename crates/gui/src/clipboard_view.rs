@@ -372,9 +372,12 @@ impl ClipboardView {
                         });
                         let (forms, files) = read.await;
                         let ok = this.update(cx, |this, cx| {
-                            this.sequence = Some(sequence);
                             match forms {
-                                Ok(forms) => this.show(forms.into_iter().map(Form::new).collect(), files, cx),
+                                Ok(forms) => {
+                                    this.sequence = Some(sequence);
+                                    this.show(forms.into_iter().map(Form::new).collect(), files, cx);
+                                }
+                                // Another program holds it open: read again on the next round.
                                 Err(err) => {
                                     this.error = Some(err.to_string());
                                     cx.notify();
