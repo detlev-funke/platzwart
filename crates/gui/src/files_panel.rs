@@ -34,6 +34,8 @@ pub enum FilesEvent {
     Activated,
     /// [F]: the file in the preview, over the whole window.
     Fullscreen,
+    /// Files were marked (or unmarked) on a list – or, with a message, not.
+    Marked(Option<String>),
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -114,6 +116,29 @@ impl FilesPanel {
         if let Some(handler) = self.on_command.clone() {
             window.defer(cx, move |window, cx| handler(command, node, window, cx));
         }
+    }
+
+    /// The selected files (or the one at the cursor) on list `list`, or
+    /// off it if all are on it.
+    fn mark(&mut self, list: &str, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let paths: Vec<std::path::PathBuf> = {
+            let table = self.table.read(cx);
+            let list = table.delegate();
+            let mut nodes = list.selection();
+            if nodes.is_empty() {
+                nodes.extend(list.cursor());
+            }
+            let tree = tree.borrow();
+            nodes.into_iter().filter(|&n| !tree.node(n).is_dir()).map(|n| tree.path(n)).collect()
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let error = crate::marks::toggle(&paths, list).err().map(|err| tr!("Could not write the list: {error}", error = err));
+        self.table.update(cx, |_, cx| cx.notify());
+        cx.emit(FilesEvent::Marked(error));
+        cx.notify();
     }
 
     /// The next (`delta` 1) or previous (-1) file, past folders – the
@@ -211,6 +236,12 @@ impl FilesPanel {
             return;
         }
 
+        // [^], [1] … [9]: the selected files (or the one at the cursor) on that list, or off it.
+        if let Some(list) = crate::marks::list_of_key(&keystroke.key).filter(|_| !ctrl && !keystroke.modifiers.alt) {
+            self.mark(list, cx);
+            cx.stop_propagation();
+            return;
+        }
         if keystroke.key == "f" && !ctrl && !shift && !keystroke.modifiers.alt {
             cx.emit(FilesEvent::Activated);
             cx.emit(FilesEvent::Fullscreen);
@@ -685,6 +716,8 @@ impl FilesPanel {
         let accent = theme.accent;
         // The cursor moved with Ctrl, on a tile not selected: a frame.
         let framed = self.table.read(cx).delegate().framed() == Some(node);
+        // The lists it is marked for, at the picture's top left.
+        let marks = if is_dir { None } else { crate::marks::badges(&crate::marks::lists_of(&path), cx) };
         v_flex()
             .id(("tile", node as usize))
             .debug_selector(|| format!("tile-{ix}"))
@@ -698,7 +731,16 @@ impl FilesPanel {
             .border_color(if framed { theme.primary } else { transparent_black() })
             .when(selected, |this| this.bg(theme.list_active))
             .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
-            .child(div().size(size).flex().items_center().justify_center().child(picture))
+            .child(
+                div()
+                    .size(size)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture)
+                    .children(marks.map(|marks| div().absolute().top_0().left_0().child(marks))),
+            )
             .child(
                 div()
                     .w_full()
@@ -1038,5 +1080,67 @@ mod fullscreen_key_tests {
         assert_eq!(cursor(cx), Some(b));
         panel.update(cx, |p, cx| p.step_to_file(-1, cx));
         assert_eq!(cursor(cx), Some(b), "only folders before it: it stays");
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::{FilesEvent, FilesPanel};
+    use crate::file_list::{FileList, ListMode};
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px, size};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    /// [1] puts the file at the cursor on list 1 (written next to it) and
+    /// says so; [1] again takes it off (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn keys_mark_files(cx: &mut TestAppContext) {
+        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
+        let dir = std::env::temp_dir().join(format!("platzwart-mark-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bild.jpg"), "x").unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        let folder = tree.node(tree.root()).first_child;
+        let tree = Rc::new(RefCell::new(tree));
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        let marked = Rc::new(Cell::new(0));
+        let count = marked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &FilesEvent, _| {
+                if matches!(event, FilesEvent::Marked(None)) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.simulate_resize(size(px(800.), px(400.)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("row-0").expect("rows drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("1");
+        let picture = dir.join("bild.jpg");
+        assert_eq!(crate::marks::lists_of(&picture), ["1"]);
+        assert_eq!(std::fs::read_to_string(dir.join("1.filelist")).unwrap(), "bild.jpg\n");
+        cx.simulate_keystrokes("1");
+        assert!(crate::marks::lists_of(&picture).is_empty() && !dir.join("1.filelist").exists());
+        assert_eq!(marked.get(), 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

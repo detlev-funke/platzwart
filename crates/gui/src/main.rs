@@ -34,6 +34,7 @@ mod folder_tree;
 mod group_dialog;
 mod host_dialog;
 mod hosts;
+mod marks;
 mod model;
 mod nearby;
 mod photos;

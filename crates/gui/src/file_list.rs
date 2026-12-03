@@ -1356,11 +1356,15 @@ impl TableDelegate for FileList {
                             .child(format!("{text}{suffix}")),
                     )
                     .when(node.repository, |this| this.child(model::repository_mark()));
+                // The lists it is marked for ([^], [1] …).
+                let marks = if node.is_dir() { None } else { crate::marks::badges(&crate::marks::lists_of(&tree.path(node_id)), cx) };
                 h_flex()
                     .w_full()
+                    .gap_1p5()
                     .overflow_hidden()
                     .when(self.grouped, |this| this.pl(px(14.)))
                     .child(name)
+                    .children(marks)
                     .into_any_element()
             }
             Col::Share => {

@@ -42,6 +42,7 @@ pub enum Look {
     Extension,
     Folder,
     File,
+    List,
 }
 
 impl Look {
@@ -52,6 +53,7 @@ impl Look {
             Look::Extension => IconName::FileText,
             Look::Folder => IconName::Folder,
             Look::File => IconName::File,
+            Look::List => IconName::ListChecks,
         }
     }
 
@@ -63,6 +65,7 @@ impl Look {
             Look::Extension => hsla(0.08, 0.85, 0.5, 1.),
             Look::Folder => hsla(0.58, 0.65, 0.5, 1.),
             Look::File => hsla(0.45, 0.5, 0.4, 1.),
+            Look::List => hsla(0.0, 0.65, 0.5, 1.),
         }
     }
 
@@ -72,6 +75,7 @@ impl Look {
             ChipKind::Folder(_) => Look::Folder,
             ChipKind::Group(_) => Look::Group,
             ChipKind::Own(_) => Look::Own,
+            ChipKind::List(_) => Look::List,
         }
     }
 }

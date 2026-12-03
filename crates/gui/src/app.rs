@@ -367,6 +367,7 @@ impl Platzwart {
                         window.focus(&table.focus_handle(cx), cx);
                     }
                 }
+                PreviewEvent::Marked(error) => this.marks_changed(error.clone(), cx),
             }),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
                 DetailsEvent::Reveal(node) => {
@@ -604,8 +605,10 @@ impl Platzwart {
             if let Some(ix) = this.views.iter().position(|v| &v.panel == panel) {
                 this.activate_view(ix, cx);
             }
-            if let FilesEvent::Fullscreen = event {
-                this.preview_fullscreen(window, cx);
+            match event {
+                FilesEvent::Fullscreen => this.preview_fullscreen(window, cx),
+                FilesEvent::Marked(error) => this.marks_changed(error.clone(), cx),
+                FilesEvent::Activated => {}
             }
         }));
         self._subscriptions.push(cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
@@ -672,6 +675,26 @@ impl Platzwart {
         }
     }
 
+    /// Files were marked on a list (in a list or the preview): every list
+    /// and the preview show it; a list that could not be written says so.
+    fn marks_changed(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if let Some(error) = error {
+            self.message = Some(error.into());
+        }
+        // Lists searched for or left out: that follows.
+        let lists_in_use =
+            !self.exclusion_editor.read(cx).lists().is_empty() || !search_chips::lists(&self.search_chips).is_empty();
+        if lists_in_use {
+            self.run_search(cx);
+        }
+        for view in &self.views {
+            view.table.update(cx, |_, cx| cx.notify());
+            view.panel.update(cx, |_, cx| cx.notify());
+        }
+        self.preview.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     /// [F] in a list: its file in the preview, over the whole window.
     fn preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_panel_open(PanelKind::Preview, true, window, cx);
@@ -719,7 +742,11 @@ impl Platzwart {
         self.scanned_drives = roots.len();
         let (tree, scanner) = scan::start(roots, excluded);
         let tree: SharedTree = Rc::new(std::cell::RefCell::new(tree));
-        tree.borrow_mut().set_exclusions(self.exclusions.as_deref());
+        // A new tree: what was left out one by one (by the old one's nodes) is found anew.
+        let by_name = self.exclusions.as_deref().map(|e| Exclusions { nodes: Default::default(), ..e.clone() });
+        tree.borrow_mut().set_exclusions(by_name.as_ref());
+        // Lists edited elsewhere meanwhile are read again.
+        crate::marks::forget();
 
         self.main_scan = Some(scanner);
         self.rescans.clear();
@@ -1845,7 +1872,17 @@ impl Platzwart {
             extensions,
             folders,
         };
-        (options, self.exclusion_editor.read(cx).exclusions().clone())
+        let editor = self.exclusion_editor.read(cx);
+        let mut exclusions = editor.exclusions().clone();
+        // `&1` among the exclusions: the files on those lists, found in this tree.
+        let lists = editor.lists();
+        if !lists.is_empty()
+            && let Some(tree) = &self.tree
+        {
+            let tree = tree.borrow();
+            exclusions.nodes = std::sync::Arc::new(crate::marks::members(&tree, tree.root(), &lists).into_iter().collect());
+        }
+        (options, exclusions)
     }
 
     /// Hide excluded entries everywhere and leave them out of all sizes.
@@ -1895,8 +1932,11 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         let (options, exclusions) = self.search_options(cx);
         self.apply_exclusions(exclusions.clone(), cx);
+        // `&1` in the search: only the files on those lists.
+        let lists = search_chips::lists(&self.search_chips);
         let query = match Query::new(&options) {
-            Ok(Some(query)) => query,
+            Ok(Some(query)) => Some(query),
+            Ok(None) if !lists.is_empty() => None,
             Ok(None) => return self.clear_search(cx),
             Err(err) => {
                 self.message = Some(tr!("Invalid regular expression: {error}", error = err).into());
@@ -1905,20 +1945,38 @@ impl Platzwart {
         };
         let scope = self.search.as_ref().map_or(self.current, |s| s.scope);
         let scope_name = tree.borrow().display_name(scope).to_string();
+        let listed = (!lists.is_empty()).then(|| crate::marks::members(&tree.borrow(), scope, &lists));
+        let on_lists = |node: NodeId| listed.as_ref().is_none_or(|l| l.contains(&node));
 
         // Contents only with terms; chips alone are a matter of names.
-        let active = if options.contents && query.has_terms() {
-            let files: Vec<_> = search::files_below(&tree.borrow(), scope, &exclusions)
-                .into_iter()
-                .filter(|(_, path)| query.accepts_path(path))
-                .collect();
-            let summary =
-                trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
-            ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, &query, content_memory::cache(cx))), summary, from_details: false }
-        } else {
-            let hits = search::find_by_name(&tree.borrow(), scope, &query, &exclusions, usize::MAX);
-            let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
-            ActiveSearch { scope, hits, contents: None, summary, from_details: false }
+        let active = match &query {
+            Some(query) if options.contents && query.has_terms() => {
+                let files: Vec<_> = search::files_below(&tree.borrow(), scope, &exclusions)
+                    .into_iter()
+                    .filter(|(node, path)| on_lists(*node) && query.accepts_path(path))
+                    .collect();
+                let summary =
+                    trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
+                ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, query, content_memory::cache(cx))), summary, from_details: false }
+            }
+            Some(query) => {
+                let mut hits = search::find_by_name(&tree.borrow(), scope, query, &exclusions, usize::MAX);
+                hits.retain(|&h| on_lists(h));
+                let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
+                ActiveSearch { scope, hits, contents: None, summary, from_details: false }
+            }
+            // Only lists: what they hold, but what is left out.
+            None => {
+                let tree = tree.borrow();
+                let mut hits: Vec<NodeId> = listed.iter().flatten().copied().filter(|&n| {
+                    let node = tree.node(n);
+                    !tree.ancestors_and_self(n).any(|a| tree.node(a).hidden || tree.node(a).removed)
+                        && !exclusions.excludes_node(n, tree.name(n), node.is_dir(), node.size)
+                }).collect();
+                hits.sort_unstable();
+                let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
+                ActiveSearch { scope, hits, contents: None, summary, from_details: false }
+            }
         };
         self.search = Some(active);
         // Matches are expected as one list: "Flat" goes on for the search
@@ -3238,6 +3296,7 @@ impl Platzwart {
             ChipKind::Folder(_) => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder),
             ChipKind::Group(_) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType),
             ChipKind::Own(_) => (hsla(0.38, 0.55, 0.42, 1.), IconName::Star),
+            ChipKind::List(_) => (chip_help::Look::List.color(), chip_help::Look::List.icon()),
         };
         let muted = cx.theme().muted_foreground;
         let (on, explain) = (chip.on, chip.kind.explain());

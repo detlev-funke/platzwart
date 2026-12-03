@@ -4,7 +4,8 @@
 //! Typing `folder/` makes a folder chip, `*.log` an extension chip,
 //! `name.txt` or `report*.pdf` a file chip (see `Exclusions::classify`),
 //! `@code` or `@name` a group chip: a type group or a search group of
-//! one's own, which leaves out what it holds (as it is when applied).
+//! one's own, which leaves out what it holds (as it is when applied);
+//! `&1` a list chip: leaves out the files on that list (see `marks`).
 //! Enter, comma or semicolon turn the text into a chip; Backspace in the
 //! empty field removes the last one. Clicking a chip switches it on or off,
 //! its symbol switches the kind, × removes it. While typing, a list below
@@ -63,6 +64,8 @@ enum Kind {
     Plain(ExclusionKind),
     /// A search group by key (built in) or name (one's own).
     Group,
+    /// The files on a list, by its name (they are found by the app).
+    List,
 }
 
 impl Chip {
@@ -83,7 +86,8 @@ fn add_group(exclusions: &mut Exclusions, group: &ChipKind) {
                     exclusions.add(ExclusionKind::Extension, ext.to_string());
                 }
             }
-            ChipKind::Own(_) => {}
+            // Lists: their files are found by the app, see `ExclusionEditor::lists`.
+            ChipKind::Own(_) | ChipKind::List(_) => {}
         }
     }
 }
@@ -115,6 +119,7 @@ impl Saved {
                 "datei" => Kind::Plain(ExclusionKind::File),
                 "endung" => Kind::Plain(ExclusionKind::Extension),
                 "gruppe" => Kind::Group,
+                "liste" => Kind::List,
                 "groesse" => {
                     saved.min_size = b.parse().ok();
                     saved.max_size = c.parse().ok();
@@ -140,6 +145,7 @@ impl Saved {
                 Kind::Plain(ExclusionKind::File) => "datei",
                 Kind::Plain(ExclusionKind::Extension) => "endung",
                 Kind::Group => "gruppe",
+                Kind::List => "liste",
             };
             let state = if chip.enabled { "an" } else { "aus" };
             text.push_str(&format!("{kind}\t{state}\t{}\n", chip.value));
@@ -243,6 +249,29 @@ impl ExclusionEditor {
         &self.exclusions
     }
 
+    /// The lists whose files are left out (switched on, and the
+    /// exclusions on as a whole).
+    pub fn lists(&self) -> Vec<String> {
+        if !self.active {
+            return Vec::new();
+        }
+        let mut lists = Vec::new();
+        for chip in self.saved.chips.iter().filter(|c| c.enabled) {
+            match chip.kind {
+                Kind::List => lists.push(chip.value.clone()),
+                // A group of one's own may hold lists too.
+                Kind::Group => lists.extend(chip.group().map_or_else(Vec::new, |g| {
+                    search_chips::expand(&[g]).into_iter().filter_map(|m| match m {
+                        ChipKind::List(name) => Some(name),
+                        _ => None,
+                    }).collect()
+                })),
+                Kind::Plain(_) => {}
+            }
+        }
+        lists
+    }
+
     /// "Reset": switch the exclusions off as a whole; the chips and
     /// their own state stay for next time.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,6 +295,8 @@ impl ExclusionEditor {
                         add_group(&mut exclusions, &group);
                     }
                 }
+                // Their files are found by the app, see `lists`.
+                Kind::List => {}
             }
         }
         self.exclusions = exclusions;
@@ -319,6 +350,7 @@ impl ExclusionEditor {
             // `@code`, `@name`: by key or name, as the search field takes them.
             Some(ChipKind::Group(key)) => (Kind::Group, key.to_string()),
             Some(ChipKind::Own(name)) => (Kind::Group, name),
+            Some(ChipKind::List(name)) => (Kind::List, name),
             _ if part.trim().starts_with('@') => return false,
             _ => match Exclusions::classify(part) {
                 Some((kind, value)) => (Kind::Plain(kind), value),
@@ -359,8 +391,8 @@ impl ExclusionEditor {
                 (Kind::Plain(ExclusionKind::Extension), ext.to_lowercase())
             }
             Kind::Plain(ExclusionKind::Extension) => (Kind::Plain(ExclusionKind::Folder), chip.value.clone()),
-            // A group stays a group.
-            Kind::Group => return,
+            // A group stays a group, a list a list.
+            Kind::Group | Kind::List => return,
         };
         if !value.is_empty() {
             chip.kind = kind;
@@ -377,6 +409,10 @@ impl ExclusionEditor {
             Kind::Plain(ExclusionKind::File) => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), tr!("{kind} – click to change the type", kind = tr!("File"))),
             Kind::Plain(ExclusionKind::Extension) => {
                 (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), tr!("{kind} – click to change the type", kind = tr!("Extension")))
+            }
+            Kind::List => {
+                let list = ChipKind::List(chip.value.clone());
+                (chip_help::Look::List.color(), chip_help::Look::List.icon(), list.label(), list.explain())
             }
             Kind::Group => match chip.group() {
                 Some(group) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType, group.label(), group.explain()),
@@ -579,6 +615,25 @@ mod group_tests {
             assert!(ex.folders.iter().any(|f| f == "build"));
             assert!(ex.excludes("main.rs", false, 10) && ex.excludes("build", true, 0) && !ex.excludes("notiz.txt", false, 10));
         });
+    }
+
+    /// `&1` is a list chip: its files are left out (found by the app);
+    /// it is remembered as such.
+    #[gpui_kit::test]
+    fn lists_as_exclusions(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (editor, cx) = cx.add_window_view(|window, cx| ExclusionEditor::with(Saved::default(), window, cx));
+        editor.update_in(cx, |e, window, cx| {
+            e.input.update(cx, |i, cx| i.set_value("&1, *.tmp", window, cx));
+            e.commit(window, cx);
+        });
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.lists(), ["1"]);
+            assert_eq!(e.saved.chips.iter().filter(|c| c.kind == Kind::List).count(), 1);
+            assert!(e.exclusions().excludes("a.tmp", false, 1), "the others still apply");
+        });
+        editor.update(cx, |e, cx| e.set_active(false, cx));
+        assert!(editor.read_with(cx, |e, _| e.lists().is_empty()), "switched off: none");
     }
 
     /// A suggestion taken with Tab in the field becomes a chip; a group

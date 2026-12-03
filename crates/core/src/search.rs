@@ -1,6 +1,7 @@
 //! Search by name (in the scanned tree, instant) and by content (reads the
 //! files, in the background), with exclusions.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -90,6 +91,9 @@ pub struct Exclusions {
     pub min_size: Option<u64>,
     /// Files larger than this are left out.
     pub max_size: Option<u64>,
+    /// Entries left out one by one (the files on lists): by node, so valid
+    /// for the tree they were found in only.
+    pub nodes: Arc<BTreeSet<NodeId>>,
 }
 
 /// The kind of a typed exclusion, see [`Exclusions::classify`].
@@ -114,6 +118,7 @@ impl Exclusions {
             && self.extensions.is_empty()
             && self.min_size.is_none()
             && self.max_size.is_none()
+            && self.nodes.is_empty()
     }
 
     /// Guess what typed text means and normalize it:
@@ -164,6 +169,11 @@ impl Exclusions {
         self.matcher().excludes(name, is_dir, size)
     }
 
+    /// The same for an entry of the tree: also those left out one by one.
+    pub fn excludes_node(&self, id: NodeId, name: &str, is_dir: bool, size: u64) -> bool {
+        self.nodes.contains(&id) || self.excludes(name, is_dir, size)
+    }
+
     /// The exclusions prepared for checking many entries quickly.
     pub fn matcher(&self) -> ExclusionMatcher {
         ExclusionMatcher {
@@ -172,6 +182,7 @@ impl Exclusions {
             extensions: self.extensions.iter().map(|e| e.to_lowercase()).collect(),
             min_size: self.min_size,
             max_size: self.max_size,
+            nodes: self.nodes.clone(),
         }
     }
 }
@@ -222,6 +233,7 @@ pub struct ExclusionMatcher {
     extensions: Vec<String>,
     min_size: Option<u64>,
     max_size: Option<u64>,
+    nodes: Arc<BTreeSet<NodeId>>,
 }
 
 impl ExclusionMatcher {
@@ -231,6 +243,12 @@ impl ExclusionMatcher {
             && self.extensions.is_empty()
             && self.min_size.is_none()
             && self.max_size.is_none()
+            && self.nodes.is_empty()
+    }
+
+    /// [`Self::excludes`] for an entry of the tree: also those left out one by one.
+    pub fn excludes_node(&self, id: NodeId, name: &str, is_dir: bool, size: u64) -> bool {
+        (!self.nodes.is_empty() && self.nodes.contains(&id)) || self.excludes(name, is_dir, size)
     }
 
     /// Whether to leave this entry out: folders by folder name, files by
@@ -404,7 +422,7 @@ pub fn find_by_name(
     while let Some((id, inside)) = stack.pop() {
         let node = tree.node(id);
         let name = tree.name(id);
-        if exclusions.excludes(name, node.is_dir(), node.size) {
+        if exclusions.excludes_node(id, name, node.is_dir(), node.size) {
             continue;
         }
         // Without terms only files are matches (all PDFs, everything in "src").
@@ -434,7 +452,7 @@ pub fn files_below(tree: &FsTree, under: NodeId, exclusions: &Exclusions) -> Vec
         for child in tree.live_children(id) {
             let node = tree.node(child);
             let name = tree.name(child);
-            if exclusions.excludes(name, node.is_dir(), node.size) {
+            if exclusions.excludes_node(child, name, node.is_dir(), node.size) {
                 continue;
             }
             let child_path = path.join(name);
@@ -809,5 +827,37 @@ mod tests {
         assert_eq!(matched[&at("Privat")], m(2, 55));
         assert_eq!(matched[&top], m(5, 1165));
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod node_exclusion_tests {
+    use super::{Exclusions, Query, SearchOptions, find_by_name};
+    use crate::scan::scan;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    /// Entries left out one by one (the files on a list) are hidden in the
+    /// tree, count for nothing in the sizes, and are no matches.
+    #[test]
+    fn entries_left_out_one_by_one() {
+        let root = std::env::temp_dir().join(format!("platzwart-node-excl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("weg.jpg"), vec![0u8; 1000]).unwrap();
+        std::fs::write(root.join("bleibt.jpg"), vec![0u8; 10]).unwrap();
+        let mut tree = scan(&root).unwrap();
+        std::fs::remove_dir_all(&root).ok();
+        let top = tree.node(tree.root()).first_child;
+        let gone = tree.find_path(&root.join("weg.jpg")).unwrap();
+        assert_eq!(tree.node(top).size, 1010);
+        let exclusions = Exclusions { nodes: Arc::new(BTreeSet::from([gone])), ..Default::default() };
+        assert!(!exclusions.is_empty() && exclusions.excludes_node(gone, "weg.jpg", false, 1000));
+        tree.set_exclusions(Some(&exclusions));
+        assert_eq!(tree.node(top).size, 10, "it counts for nothing");
+        assert!(tree.node(gone).hidden);
+        let query = Query::new(&SearchOptions { extensions: vec!["jpg".into()], ..Default::default() }).unwrap().unwrap();
+        let hits = find_by_name(&tree, top, &query, &exclusions, usize::MAX);
+        assert_eq!(hits.iter().map(|&h| tree.name(h)).collect::<Vec<_>>(), ["bleibt.jpg"]);
     }
 }

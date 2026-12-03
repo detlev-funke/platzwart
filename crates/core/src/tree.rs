@@ -285,7 +285,7 @@ impl FsTree {
                         let n = &nodes[i];
                         let start = n.name_offset as usize;
                         let name = &names[start..start + n.name_len as usize];
-                        f.excludes(name, n.is_dir(), n.size)
+                        f.excludes_node(i as NodeId, name, n.is_dir(), n.size)
                     }));
             let node = &mut nodes[i];
             node.hidden = hidden;

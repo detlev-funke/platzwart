@@ -271,5 +271,7 @@
   "Photo details (I)": "Szczegóły zdjęcia (I)",
   "Leave full screen (F or Esc)": "Zamknij pełny ekran (F lub Esc)",
   "Full screen (F)": "Pełny ekran (F)",
-  "No details in this photo": "Brak szczegółów w tym zdjęciu"
+  "No details in this photo": "Brak szczegółów w tym zdjęciu",
+  "Could not write the list: {error}": "Nie udało się zapisać listy: {error}",
+  "Files on the list “{name}” – {name}.filelist in their folder": "Pliki z listy „{name}” – {name}.filelist w ich folderze"
 }

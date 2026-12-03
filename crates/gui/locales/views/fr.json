@@ -247,5 +247,7 @@
   "Photo details (I)": "Détails de la photo (I)",
   "Leave full screen (F or Esc)": "Quitter le plein écran (F ou Échap)",
   "Full screen (F)": "Plein écran (F)",
-  "No details in this photo": "Aucun détail dans cette photo"
+  "No details in this photo": "Aucun détail dans cette photo",
+  "Could not write the list: {error}": "Impossible d’écrire la liste : {error}",
+  "Files on the list “{name}” – {name}.filelist in their folder": "Fichiers de la liste « {name} » – {name}.filelist dans leur dossier"
 }

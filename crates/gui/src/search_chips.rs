@@ -6,6 +6,8 @@
 //! - `*.pdf` or `.pdf` – an extension (`*` and `?` allowed: `*.c*`),
 //! - `Projekte/` (or `Projekte\`) – everything somewhere inside folders of
 //!   that name,
+//! - `&1` – the files on a list (marked with [1]; any `name.filelist`
+//!   in their folder for `&name`, see `marks`),
 //! - `@code` – a group of types by its short code (`@doc`, `@img`, …), or
 //!   a group of one's own by its name (spaces left out), saved from chips
 //!   ("Save as group …"). The info button lists them all.
@@ -29,6 +31,8 @@ pub enum ChipKind {
     Group(&'static str),
     /// A group of one's own, by name (see [`own_groups`]).
     Own(String),
+    /// The files on a list, by its name (`&1`: `1.filelist` in their folder).
+    List(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +45,9 @@ impl ChipKind {
     /// The chip a finished word stands for, or `None` for search text.
     pub fn parse(word: &str) -> Option<Self> {
         let word = word.trim();
+        if let Some(list) = word.strip_prefix('&') {
+            return (!list.is_empty() && !list.contains(['/', '\\', '&'])).then(|| ChipKind::List(list.to_string()));
+        }
         if let Some(group) = word.strip_prefix('@') {
             // Its own groups first: a name the user gave wins.
             let code = own_code(group).to_lowercase();
@@ -65,6 +72,7 @@ impl ChipKind {
             ChipKind::Folder(name) => format!("{name}/"),
             ChipKind::Group(key) => format!("@{key}"),
             ChipKind::Own(name) => format!("@{}", own_code(name)),
+            ChipKind::List(name) => format!("&{name}"),
         }
     }
 
@@ -92,6 +100,7 @@ impl ChipKind {
             ChipKind::Extension(ext) => tr!("Files ending in .{ext}", ext = ext),
             ChipKind::Folder(name) => tr!("Everything inside folders named “{name}”", name = name),
             ChipKind::Group(_) | ChipKind::Own(_) => format!("{}: {}", self.name(), self.holds()),
+            ChipKind::List(name) => tr!("Files on the list “{name}” – {name}.filelist in their folder", name = name),
         }
     }
 
@@ -168,9 +177,22 @@ pub fn filters(chips: &[Chip]) -> (Vec<String>, Vec<String>) {
             ChipKind::Folder(name) => folders.push(name),
             ChipKind::Group(key) => extensions.extend(type_group(key).unwrap_or_default().iter().map(|e| e.to_string())),
             ChipKind::Own(_) => {} // expanded above
+            ChipKind::List(_) => {} // see `lists`
         }
     }
     (extensions, folders)
+}
+
+/// The lists the switched-on chips ask for (also within groups).
+pub fn lists(chips: &[Chip]) -> Vec<String> {
+    let on: Vec<ChipKind> = chips.iter().filter(|c| c.on).map(|c| c.kind.clone()).collect();
+    expand(&on)
+        .into_iter()
+        .filter_map(|kind| match kind {
+            ChipKind::List(name) => Some(name),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The chips with groups of one's own replaced by what they hold (built-in
@@ -320,6 +342,25 @@ mod tests {
         for text in ["rechnung", "foto.jpg", "IMG_2023", "@nothing", "a/b/", ".", "*."] {
             assert_eq!(ChipKind::parse(text), None, "{text}");
         }
+    }
+
+    /// `&name`: the files on a list; in groups too.
+    #[test]
+    fn lists_as_chips() {
+        assert_eq!(ChipKind::parse("&1"), Some(ChipKind::List("1".into())));
+        assert_eq!(ChipKind::parse("&favoriten"), Some(ChipKind::List("favoriten".into())));
+        for text in ["&", "&a/b"] {
+            assert_eq!(ChipKind::parse(text), None, "{text}");
+        }
+        assert_eq!(ChipKind::List("^".into()).label(), "&^");
+        assert!(ChipKind::List("2".into()).explain().contains("2.filelist"));
+        let chips = [
+            Chip { kind: ChipKind::List("1".into()), on: true },
+            Chip { kind: ChipKind::List("2".into()), on: false },
+            Chip { kind: ChipKind::Extension("jpg".into()), on: true },
+        ];
+        assert_eq!(super::lists(&chips), ["1"]);
+        assert_eq!(filters(&chips).0, ["jpg"], "lists are no extensions");
     }
 
     #[test]

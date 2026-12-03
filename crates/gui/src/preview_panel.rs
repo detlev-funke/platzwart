@@ -45,6 +45,9 @@ pub enum PreviewEvent {
     Step(isize),
     /// Full screen ended: the keys go back to the list.
     Left,
+    /// The file shown was marked on a list (or taken off) – or, with a
+    /// message, not.
+    Marked(Option<String>),
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPanel {}
@@ -312,6 +315,16 @@ impl PreviewPanel {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return;
+        }
+        // [^], [1] … [9]: the file shown on that list, or off it.
+        if let Some(list) = crate::marks::list_of_key(&k.key) {
+            if let Some(path) = self.shown.clone() {
+                let error = crate::marks::toggle(&[path], list).err().map(|err| tr!("Could not write the list: {error}", error = err));
+                cx.emit(PreviewEvent::Marked(error));
+                cx.notify();
+            }
+            cx.stop_propagation();
             return;
         }
         let text = matches!(self.content, Content::Text { .. } | Content::Archive(_));
@@ -1073,6 +1086,8 @@ impl Render for PreviewPanel {
         };
         let picture = picture.map(|path| self.render_picture(&path, &images, window, cx));
         let controls = self.render_controls(cx);
+        // The lists the file shown is marked for, at the top left.
+        let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_of(path), cx));
         let exif = self.render_exif(cx);
         let body: AnyElement = match &mut self.content {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
@@ -1209,6 +1224,7 @@ impl Render for PreviewPanel {
             .bg(theme.background)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .child(body)
+            .children(marks.map(|marks| div().id("preview-marks").debug_selector(|| "preview-marks".into()).absolute().top_1().left_1().child(marks)))
             .child(controls)
             .children(exif);
         if !self.fullscreen {
@@ -1593,6 +1609,7 @@ mod fullscreen_tests {
                 log.borrow_mut().push(match event {
                     PreviewEvent::Step(d) => format!("step {d}"),
                     PreviewEvent::Left => "left".into(),
+                PreviewEvent::Marked(_) => "marked".into(),
                 })
             })
             .detach();
@@ -1634,6 +1651,43 @@ mod fullscreen_tests {
         cx.simulate_keystrokes("escape");
         assert!(!panel.read_with(cx, |p, _| p.is_fullscreen()));
         assert_eq!(events.borrow().last().map(String::as_str), Some("left"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::{PreviewEvent, PreviewPanel};
+    use gpui_kit::{Focusable as _, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// [2] in the preview puts the file shown on list 2 and shows it at
+    /// the top left (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn keys_mark_the_file_shown(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-mark-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("bild.png");
+        std::fs::write(&picture, "x").unwrap();
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        let marked = Rc::new(Cell::new(false));
+        let flag = marked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &PreviewEvent, _| flag.set(flag.get() || matches!(event, PreviewEvent::Marked(None))))
+                .detach();
+        });
+        panel.update(cx, |p, cx| p.show(Some(picture.clone()), false, cx));
+        cx.update(|window, cx| panel.read(cx).focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-marks").is_none());
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        assert!(marked.get());
+        assert_eq!(crate::marks::lists_of(&picture), ["2"]);
+        assert!(cx.debug_bounds("preview-marks").is_some(), "shown at the top left");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
