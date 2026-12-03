@@ -115,5 +115,16 @@
   "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Types de fichiers, vos groupes de recherche et listes de fichiers – ou tapez *.pdf, dossier/, @groupe ou &liste",
   "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Tapez un code (@code, &1) dans le champ de recherche ou les exclusions – ou cliquez-en un pour l’ajouter à la recherche.",
   "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "dossier/ · *.ext · nom* · @groupe · &liste – ↓ affiche des suggestions",
-  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Entrée l’ajoute, un seul suffit · *.ext · dossier/ · @groupe · &liste – ↓ affiche des suggestions"
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Entrée l’ajoute, un seul suffit · *.ext · dossier/ · @groupe · &liste – ↓ affiche des suggestions",
+  "Move the folder “{name}” and everything in it to the Recycle Bin?": "Déplacer le dossier « {name} » et tout son contenu vers la Corbeille ?",
+  "Move “{name}” to the Recycle Bin?": "Déplacer « {name} » vers la Corbeille ?",
+  "Together {size}": "Au total {size}",
+  "Ctrl+Z brings it back.": "Ctrl+Z le récupère.",
+  "Move to Recycle Bin": "Déplacer vers la Corbeille",
+  "{n} files · {size}": "{n} fichiers · {size}",
+  "{n} files · {size}|one": "{n} fichier · {size}",
+  "… and {n} more": "… et {n} de plus",
+  "… and {n} more|one": "… et {n} de plus",
+  "Move {n} items to the Recycle Bin?": "Déplacer {n} éléments vers la Corbeille ?",
+  "Move {n} items to the Recycle Bin?|one": "Déplacer {n} élément vers la Corbeille ?"
 }

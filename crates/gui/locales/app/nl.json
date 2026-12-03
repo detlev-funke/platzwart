@@ -115,5 +115,16 @@
   "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Bestandstypen, eigen zoekgroepen en bestandslijsten – of typ *.pdf, map/, @groep of &lijst",
   "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Typ een code (@code, &1) in het zoekveld of bij de uitsluitingen – of klik er een aan om die aan de zoekopdracht toe te voegen.",
   "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "map/ · *.ext · naam* · @groep · &lijst – ↓ toont suggesties",
-  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Enter voegt hem toe, één is genoeg · *.ext · map/ · @groep · &lijst – ↓ toont suggesties"
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Enter voegt hem toe, één is genoeg · *.ext · map/ · @groep · &lijst – ↓ toont suggesties",
+  "Move the folder “{name}” and everything in it to the Recycle Bin?": "De map ‘{name}’ met alles erin naar de Prullenbak verplaatsen?",
+  "Move “{name}” to the Recycle Bin?": "‘{name}’ naar de Prullenbak verplaatsen?",
+  "Together {size}": "Samen {size}",
+  "Ctrl+Z brings it back.": "Ctrl+Z haalt het terug.",
+  "Move to Recycle Bin": "Naar de Prullenbak",
+  "{n} files · {size}": "{n} bestanden · {size}",
+  "{n} files · {size}|one": "{n} bestand · {size}",
+  "… and {n} more": "… en nog {n}",
+  "… and {n} more|one": "… en nog {n}",
+  "Move {n} items to the Recycle Bin?": "{n} items naar de Prullenbak verplaatsen?",
+  "Move {n} items to the Recycle Bin?|one": "{n} item naar de Prullenbak verplaatsen?"
 }

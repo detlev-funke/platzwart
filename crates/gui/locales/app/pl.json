@@ -155,5 +155,22 @@
   "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Typy plików, własne grupy wyszukiwania i listy plików – albo wpisz *.pdf, folder/, @grupa lub &lista",
   "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Wpisz kod (@code, &1) w polu wyszukiwania lub w wykluczeniach – albo kliknij jeden, aby dodać go do wyszukiwania.",
   "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "folder/ · *.ext · nazwa* · @grupa · &lista – ↓ pokazuje podpowiedzi",
-  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Enter ją dodaje, wystarczy jedna · *.ext · folder/ · @grupa · &lista – ↓ pokazuje podpowiedzi"
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Enter ją dodaje, wystarczy jedna · *.ext · folder/ · @grupa · &lista – ↓ pokazuje podpowiedzi",
+  "Move the folder “{name}” and everything in it to the Recycle Bin?": "Przenieść folder „{name}” z całą zawartością do Kosza?",
+  "Move “{name}” to the Recycle Bin?": "Przenieść „{name}” do Kosza?",
+  "Together {size}": "Razem {size}",
+  "Ctrl+Z brings it back.": "Ctrl+Z go przywraca.",
+  "Move to Recycle Bin": "Przenieś do Kosza",
+  "{n} files · {size}": "{n} plików · {size}",
+  "{n} files · {size}|one": "{n} plik · {size}",
+  "… and {n} more": "… i {n} więcej",
+  "… and {n} more|one": "… i {n} więcej",
+  "Move {n} items to the Recycle Bin?": "Przenieść {n} elementów do Kosza?",
+  "Move {n} items to the Recycle Bin?|one": "Przenieść {n} element do Kosza?",
+  "{n} files · {size}|few": "{n} pliki · {size}",
+  "{n} files · {size}|many": "{n} plików · {size}",
+  "… and {n} more|few": "… i {n} więcej",
+  "… and {n} more|many": "… i {n} więcej",
+  "Move {n} items to the Recycle Bin?|few": "Przenieść {n} elementy do Kosza?",
+  "Move {n} items to the Recycle Bin?|many": "Przenieść {n} elementów do Kosza?"
 }

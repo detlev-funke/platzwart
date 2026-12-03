@@ -44,6 +44,7 @@ mod search_chips;
 mod search_terms;
 mod shell;
 mod tiles;
+mod trash_dialog;
 mod treemap_view;
 mod visits;
 

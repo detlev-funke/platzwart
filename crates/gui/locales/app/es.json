@@ -115,5 +115,16 @@
   "File types, your own search groups and file lists – or type *.pdf, folder/, @group or &list": "Tipos de archivo, tus grupos de búsqueda y listas de archivos – o escribe *.pdf, carpeta/, @grupo o &lista",
   "Type a code (@code, &1) into the search field or the exclusions – or click one to add it to the search.": "Escribe un código (@code, &1) en el campo de búsqueda o en las exclusiones, o haz clic en uno para añadirlo a la búsqueda.",
   "folder/ · *.ext · name* · @group · &list – ↓ lists suggestions": "carpeta/ · *.ext · nombre* · @grupo · &lista – ↓ muestra sugerencias",
-  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Intro lo añade, basta con uno · *.ext · carpeta/ · @grupo · &lista – ↓ muestra sugerencias"
+  "Enter adds one, any is enough · *.ext · folder/ · @group · &list – ↓ lists suggestions": "Intro lo añade, basta con uno · *.ext · carpeta/ · @grupo · &lista – ↓ muestra sugerencias",
+  "Move the folder “{name}” and everything in it to the Recycle Bin?": "¿Mover la carpeta «{name}» y todo su contenido a la Papelera de reciclaje?",
+  "Move “{name}” to the Recycle Bin?": "¿Mover «{name}» a la Papelera de reciclaje?",
+  "Together {size}": "En total {size}",
+  "Ctrl+Z brings it back.": "Ctrl+Z lo recupera.",
+  "Move to Recycle Bin": "Mover a la Papelera de reciclaje",
+  "{n} files · {size}": "{n} archivos · {size}",
+  "{n} files · {size}|one": "{n} archivo · {size}",
+  "… and {n} more": "… y {n} más",
+  "… and {n} more|one": "… y {n} más",
+  "Move {n} items to the Recycle Bin?": "¿Mover {n} elementos a la Papelera de reciclaje?",
+  "Move {n} items to the Recycle Bin?|one": "¿Mover {n} elemento a la Papelera de reciclaje?"
 }

@@ -1447,7 +1447,7 @@ impl Platzwart {
             }
             Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
             Command::Rescan => self.rescan(&[node], cx),
-            Command::Trash => self.trash(&targets, window, cx),
+            Command::Trash => self.ask_trash(&targets, window, cx),
             Command::Copy | Command::Cut => {
                 let cut = command == Command::Cut;
                 self.message = Some(match platzwart_shell::copy_files_to_clipboard(&paths, cut) {
@@ -1542,6 +1542,29 @@ impl Platzwart {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks before `targets` go to the Recycle Bin (drives never do); on yes
+    /// they go – found again by their paths, the tree may be a new one then.
+    fn ask_trash(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let (question, paths) = {
+            let tree = tree.borrow();
+            let targets: Vec<NodeId> = targets.iter().copied().filter(|&node| tree.node(node).parent != tree.root()).collect();
+            if targets.is_empty() {
+                return;
+            }
+            (crate::trash_dialog::question(&tree, &targets), crate::trash_dialog::paths(&tree, &targets))
+        };
+        let weak = cx.entity().downgrade();
+        crate::trash_dialog::ask(question, window, cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                let Some(tree) = this.tree.clone() else { return };
+                let targets: Vec<NodeId> = paths.iter().filter_map(|path| tree.borrow().find_path(path)).collect();
+                this.trash(&targets, window, cx);
+            })
+            .ok();
+        });
     }
 
     fn trash(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
