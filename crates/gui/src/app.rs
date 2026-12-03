@@ -5,6 +5,7 @@
 //! All local drives are scanned as soon as the window opens; every panel
 //! shows the partial result and grows with it.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -155,6 +156,30 @@ struct Arriving {
     scope: Option<Option<PathBuf>>,
 }
 
+/// Whether the buttons that open panels (Treemap, Details, Preview,
+/// Console) fit into the command bar. Measured while drawing – the room
+/// left over in the bar, their own width – and decided for the next frame:
+/// without room they go (the View menu still has the panels), with room
+/// for them again they come back.
+#[derive(Default)]
+struct PanelButtons {
+    hidden: Cell<bool>,
+    /// Their width when last shown.
+    width: Cell<Pixels>,
+}
+
+impl PanelButtons {
+    /// Less room left over than this: too tight.
+    const SLACK: Pixels = px(8.);
+
+    /// The bar has `room` left over: hide or show the buttons? Changes
+    /// anything only in a frame with something to change.
+    fn fit(&self, room: Pixels) -> bool {
+        let hide = if self.hidden.get() { room < self.width.get() + Self::SLACK } else { room < Self::SLACK };
+        self.hidden.replace(hide) != hide
+    }
+}
+
 /// What [Esc] put aside: the search and the filters (see
 /// `Platzwart::toggle_filters`).
 struct Parked {
@@ -270,6 +295,8 @@ pub struct Platzwart {
     refresh_due: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// File operations that can be undone (Ctrl+Z).
     history: undo::History,
+    /// The panel buttons in the command bar, shown while there is room.
+    panel_buttons: Rc<PanelButtons>,
     /// Copied or cut while something was hidden: what of it was shown,
     /// which is what a paste takes along.
     clip: Option<crate::clip_plan::Clip>,
@@ -606,6 +633,7 @@ impl Platzwart {
             watcher: Watcher::new(),
             refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
+            panel_buttons: Rc::default(),
             clip: None,
             clipboard,
             rename: rename.clone(),
@@ -4257,14 +4285,36 @@ impl Platzwart {
             .child(self.render_view_switch(window, cx))
             .child(separator())
             .child(more)
-            .child(div().flex_1())
+            // The room left over: too little, and the panel buttons go.
+            .child(div().flex_1().debug_selector(|| "command-bar-room".into()).child({
+                let fit = self.panel_buttons.clone();
+                canvas(
+                    move |bounds, window, _| {
+                        if fit.fit(bounds.size.width) {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full()
+            }))
             .child(flat)
             .child(rename_many)
             .child(groups)
-            .child(treemap)
-            .child(details)
-            .child(preview)
-            .child(console)
+            .when(!self.panel_buttons.hidden.get(), |bar| {
+                let fit = self.panel_buttons.clone();
+                bar.child(
+                    h_flex()
+                        .relative()
+                        .gap_0p5()
+                        .debug_selector(|| "panel-buttons".into())
+                        .child(treemap)
+                        .child(details)
+                        .child(preview)
+                        .child(console)
+                        .child(canvas(move |bounds, _, _| fit.width.set(bounds.size.width), |_, _, _, _| {}).absolute().size_full()),
+                )
+            })
             .child(self.render_settings(window, cx))
             .into_any_element()
     }
@@ -4692,5 +4742,43 @@ mod own_console_tests {
             assert!(app.dock.read(cx).panel(own_id).is_none(), "gone from the dock");
         });
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod command_bar_tests {
+    use super::app_in_window;
+    use gpui_kit::{TestAppContext, VisualTestContext, px, size};
+
+    /// Draws a few frames (here frames come on demand only) and tells
+    /// whether the panel buttons are in the command bar.
+    fn panel_buttons_shown(cx: &mut VisualTestContext, width: f32) -> bool {
+        cx.simulate_resize(size(px(width), px(800.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        cx.debug_bounds("panel-buttons").is_some()
+    }
+
+    /// Without room in the command bar the buttons that open panels go;
+    /// with room again they come back (the whole app in a window never
+    /// shown, on a folder of its own instead of the drives).
+    #[gpui_kit::test]
+    fn panel_buttons_go_when_the_bar_is_full(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-bar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (_app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+
+        assert!(panel_buttons_shown(cx, 2000.), "room enough");
+        assert!(!panel_buttons_shown(cx, 900.), "too narrow");
+        assert!(!panel_buttons_shown(cx, 905.), "still too narrow – no flickering");
+        assert!(panel_buttons_shown(cx, 2000.), "back with room");
     }
 }
