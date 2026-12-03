@@ -6,6 +6,8 @@
 //! thread of its own: prepared as soon as the selection changes, so that it
 //! is usually ready when the context menu opens. The menu handlers live on
 //! that thread, and the entries run there too.
+//!
+//! What the user hid (see `menu_custom`) is left out.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,12 +15,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Global, ParentElement as _, SharedString, Styled as _, Window, img, rems};
+use gpui_kit::{App, Global, Window};
 use platzwart_shell::{MenuEntry, ShellMenu};
 
 use crate::icons;
+use crate::menu_custom::{self, Entry};
 
 /// Whether the platform has such a menu.
 pub const SUPPORTED: bool = cfg!(windows);
@@ -95,41 +97,41 @@ pub fn items(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Vec<Popu
     };
     let owner = window_handle(window);
     let paths = Rc::new(paths);
-    to_items(&entries, &paths, owner, window, cx)
+    to_items(&entries, &paths, owner, None, window, cx)
 }
 
-fn to_items(entries: &[MenuEntry], paths: &Rc<Vec<PathBuf>>, owner: isize, window: &mut Window, cx: &mut App) -> Vec<PopupMenuItem> {
+/// The entries as menu items, without those the user hid; `within`: the
+/// submenu they are in.
+fn to_items(
+    entries: &[MenuEntry],
+    paths: &Rc<Vec<PathBuf>>,
+    owner: isize,
+    within: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<PopupMenuItem> {
     entries
         .iter()
-        .map(|entry| match entry {
-            MenuEntry::Separator => PopupMenuItem::separator(),
+        .filter_map(|entry| match entry {
+            MenuEntry::Separator => Some(PopupMenuItem::separator()),
+            MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } if menu_custom::explorer_hidden(label) => None,
             MenuEntry::Item { id, label, icon, enabled } => {
                 let (paths, id) = (paths.clone(), *id);
-                let item = match icon {
-                    // Windows' own picture, put into the column of the symbols.
-                    Some(icon) => {
-                        let (image, label) = (icons::to_image(icon.clone()), SharedString::from(label.clone()));
-                        PopupMenuItem::element(move |_, _| {
-                            h_flex()
-                                .gap_x_1()
-                                .child(img(image.clone()).size(rems(0.75)).ml(rems(-1.0)).flex_shrink_0())
-                                .child(label.clone())
-                        })
-                    }
-                    None => PopupMenuItem::new(label.clone()),
-                };
-                item.disabled(!enabled).on_click(move |_, _, cx| {
+                // Windows' own picture, put into the column of the symbols.
+                let picture = icon.clone().map(icons::to_image);
+                let item = menu_custom::item(Entry::explorer(label, within), label.clone(), None, picture);
+                Some(item.disabled(!enabled).on_click(move |_, _, cx| {
                     let _ = menus(cx).requests.send(Request::Run { paths: paths.to_vec(), id, window: owner });
-                })
+                }))
             }
             MenuEntry::Submenu { label, entries, .. } => {
-                let (entries, paths) = (entries.clone(), paths.clone());
+                let (entries, paths, name) = (entries.clone(), paths.clone(), label.clone());
                 let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                    to_items(&entries, &paths, owner, window, cx).into_iter().fold(menu, |menu, item| {
+                    to_items(&entries, &paths, owner, Some(&name), window, cx).into_iter().fold(menu, |menu, item| {
                         if matches!(item, PopupMenuItem::Separator) { menu.separator() } else { menu.item(item) }
                     })
                 });
-                PopupMenuItem::submenu(label.clone(), menu)
+                Some(PopupMenuItem::submenu(label.clone(), menu))
             }
         })
         .collect()

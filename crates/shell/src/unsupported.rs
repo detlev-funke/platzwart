@@ -62,6 +62,10 @@ pub(crate) fn folder_icon(_size: IconSize, _open: bool) -> Option<Icon> {
     None
 }
 
+pub(crate) fn program_name(_path: &Path) -> Option<String> {
+    None
+}
+
 pub(crate) fn thumbnail(_path: &Path, _size: u32, _only_thumbnail: bool) -> Option<Icon> {
     None
 }

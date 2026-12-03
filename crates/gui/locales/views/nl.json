@@ -250,5 +250,14 @@
   "No details in this photo": "Geen details in deze foto",
   "Could not write the list: {error}": "Kon de lijst niet schrijven: {error}",
   "Files on the list “{name}” – {name}.filelist in their folder": "Bestanden op de lijst ‘{name}’ – {name}.filelist in hun map",
-  "Sort folders by: {by}": "Mappen sorteren op: {by}"
+  "Sort folders by: {by}": "Mappen sorteren op: {by}",
+  "Add": "Toevoegen",
+  "Add a program …": "Programma toevoegen …",
+  "Hide “{name}”": "“{name}” verbergen",
+  "Hide “{name}” with everything in it": "“{name}” met alles erin verbergen",
+  "Open with {name}": "Openen met {name}",
+  "Remove “{name}”": "“{name}” verwijderen",
+  "Show hidden entries": "Verborgen items weergeven",
+  "“{name}” could not be started: {error}": "“{name}” kon niet worden gestart: {error}",
+  "“{name}” is not a program.": "“{name}” is geen programma."
 }

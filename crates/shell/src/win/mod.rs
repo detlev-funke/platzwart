@@ -7,10 +7,12 @@ mod fileop;
 pub(crate) mod icon;
 mod path;
 mod preview;
+mod program;
 mod thumbnail;
 
 pub(crate) use context_menu::ShellMenu;
 pub(crate) use preview::PreviewPane;
+pub(crate) use program::program_name;
 pub(crate) use clipboard::{clear_file_clipboard, copy_files_to_clipboard, files_from_clipboard};
 pub(crate) use fileop::file_operation;
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};

@@ -130,6 +130,14 @@ pub fn icon_for_path(path: &Path, size: IconSize) -> Option<Icon> {
     sys::icon_for_path(path, size)
 }
 
+/// What a program calls itself (Windows: the description in its version
+/// resource, like "Notepad" for `notepad.exe`); `None` if it says nothing.
+///
+/// Reads the file, so it can take a moment on slow drives.
+pub fn program_name(path: &Path) -> Option<String> {
+    sys::program_name(path)
+}
+
 /// The generic folder icon; `open` selects the "open folder" variant (on
 /// current Windows versions it usually looks the same).
 ///
@@ -460,6 +468,17 @@ mod tests {
         assert!(!needs_own_icon(Path::new(r"C:\x\archive.tar.gz")));
         assert!(!needs_own_icon(Path::new(r"C:\x\no_extension")));
         assert!(!needs_own_icon(Path::new(r"C:\x\exe")));
+    }
+
+    /// Programs name themselves; other files say nothing.
+    #[test]
+    #[cfg(windows)]
+    fn programs_name_themselves() {
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:Windows"));
+        let name = program_name(&windows.join("notepad.exe")).or_else(|| program_name(&windows.join("explorer.exe")));
+        assert!(name.is_some_and(|n| !n.is_empty() && !n.contains('\0')), "a system program has a description");
+        assert_eq!(program_name(&windows.join("win.ini")), None);
+        assert_eq!(program_name(Path::new(r"C:gibt es nicht.exe")), None);
     }
 
     #[test]

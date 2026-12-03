@@ -250,5 +250,14 @@
   "No details in this photo": "Nessun dettaglio in questa foto",
   "Could not write the list: {error}": "Impossibile scrivere l’elenco: {error}",
   "Files on the list “{name}” – {name}.filelist in their folder": "File nell’elenco «{name}» – {name}.filelist nella loro cartella",
-  "Sort folders by: {by}": "Ordina le cartelle per: {by}"
+  "Sort folders by: {by}": "Ordina le cartelle per: {by}",
+  "Add": "Aggiungi",
+  "Add a program …": "Aggiungi un programma …",
+  "Hide “{name}”": "Nascondi “{name}”",
+  "Hide “{name}” with everything in it": "Nascondi “{name}” con tutto il contenuto",
+  "Open with {name}": "Apri con {name}",
+  "Remove “{name}”": "Rimuovi “{name}”",
+  "Show hidden entries": "Mostra le voci nascoste",
+  "“{name}” could not be started: {error}": "Impossibile avviare “{name}”: {error}",
+  "“{name}” is not a program.": "“{name}” non è un programma."
 }

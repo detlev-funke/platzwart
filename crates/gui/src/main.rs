@@ -22,6 +22,7 @@ mod icons;
 mod layout;
 mod lines;
 mod entry_menu;
+mod menu_custom;
 mod preview_panel;
 mod remote_panel;
 mod explorer_menu;

@@ -274,5 +274,14 @@
   "No details in this photo": "Brak szczegółów w tym zdjęciu",
   "Could not write the list: {error}": "Nie udało się zapisać listy: {error}",
   "Files on the list “{name}” – {name}.filelist in their folder": "Pliki z listy „{name}” – {name}.filelist w ich folderze",
-  "Sort folders by: {by}": "Sortuj foldery według: {by}"
+  "Sort folders by: {by}": "Sortuj foldery według: {by}",
+  "Add": "Dodaj",
+  "Add a program …": "Dodaj program …",
+  "Hide “{name}”": "Ukryj „{name}”",
+  "Hide “{name}” with everything in it": "Ukryj „{name}” wraz z zawartością",
+  "Open with {name}": "Otwórz za pomocą {name}",
+  "Remove “{name}”": "Usuń „{name}”",
+  "Show hidden entries": "Pokaż ukryte pozycje",
+  "“{name}” could not be started: {error}": "Nie udało się uruchomić „{name}”: {error}",
+  "“{name}” is not a program.": "„{name}” nie jest programem."
 }

@@ -65,6 +65,29 @@ fn erase(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Starts `program` with `paths` as its arguments, in the folder of the
+/// first; it runs on by itself.
+pub fn start_program(program: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    program_command(program, paths).spawn().map(drop)
+}
+
+fn program_command(program: &Path, paths: &[PathBuf]) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    // An app on macOS is a folder: `open` starts it with the files.
+    let mut command = if cfg!(target_os = "macos") && program.extension().is_some_and(|e| e == "app") {
+        let mut open = Command::new("open");
+        open.arg("-a").arg(program);
+        open
+    } else {
+        Command::new(program)
+    };
+    command.args(paths).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(dir) = paths.first().and_then(|p| p.parent()).filter(|d| d.is_dir()) {
+        command.current_dir(dir);
+    }
+    command
+}
+
 /// Rename within the same folder; returns the new path.
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     let new_name = new_name.trim();
@@ -223,8 +246,22 @@ pub fn properties(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_locked, quoted_argument};
-    use std::path::Path;
+    use super::{is_locked, program_command, quoted_argument};
+    use std::path::{Path, PathBuf};
+
+    /// A program added to the menu gets the selection as its arguments and
+    /// starts in the folder of the first (nothing is started here).
+    #[test]
+    fn starting_programs() {
+        let dir = std::env::temp_dir();
+        let (a, b) = (dir.join("a b.txt"), dir.join("c.txt"));
+        let command = program_command(Path::new("werkzeug.exe"), &[a.clone(), b.clone()]);
+        assert_eq!(command.get_program(), "werkzeug.exe");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [a.as_os_str(), b.as_os_str()]);
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        let nowhere = program_command(Path::new("werkzeug.exe"), &[PathBuf::from("gibt es nicht/x.txt")]);
+        assert_eq!(nowhere.get_current_dir(), None);
+    }
 
     #[test]
     fn command_line_arguments() {

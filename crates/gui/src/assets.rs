@@ -26,6 +26,7 @@ gpui_kit::assets::icon_assets!(
         Copy,
         Ellipsis,
         Eye,
+        EyeOff,
         Cloud,
         ExternalLink,
         Clock,

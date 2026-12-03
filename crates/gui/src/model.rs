@@ -80,6 +80,9 @@ pub enum Command {
     OpenTerminal,
     /// Decrypt an OpenPGP file (`.gpg`, `.pgp`) next to it.
     Decrypt,
+    /// Open the selection with a program the user added to the menu (its
+    /// place among them).
+    RunProgram(usize),
 }
 
 /// Runs a [`Command`]; set by the app on the views that offer menus.
@@ -415,7 +418,9 @@ pub fn new_submenu(handler: CommandHandler, folder: NodeId, window: &mut Window,
     let menu = PopupMenu::build(window, cx, move |menu, _, _| {
         NewKind::ALL.iter().fold(menu, |menu, &kind| {
             let handler = handler.clone();
-            menu.item(PopupMenuItem::new(kind.menu_label()).on_click(move |_, window, cx| {
+            let label = kind.menu_label();
+            let item = crate::menu_custom::item(crate::menu_custom::Entry::in_new(label), label, None, None);
+            menu.item(item.on_click(move |_, window, cx| {
                 handler(Command::New(kind), folder, window, cx)
             }))
         })

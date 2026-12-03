@@ -252,7 +252,9 @@ pub struct Platzwart {
 
 impl Platzwart {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
+        // The pictures of the programs added to the context menu.
+        crate::menu_custom::load_pictures(cx);
+        let address =cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
         let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
         let search_help = cx.new(|cx| ChipHelp::new(&search_line, chip_help::Field::Search, 440., window, cx));
         let search_terms = cx.new(|cx| SearchTerms::new(window, cx));
@@ -1439,6 +1441,13 @@ impl Platzwart {
                 self.message = Some(trn!(paths.len(), "{n} path copied", "{n} paths copied").into());
             }
             Command::Properties => shell::properties(&path),
+            Command::RunProgram(ix) => {
+                if let Some(program) = crate::menu_custom::program(ix)
+                    && let Err(err) = shell::start_program(&program.path, &paths)
+                {
+                    self.message = Some(tr!("“{name}” could not be started: {error}", name = program.label, error = err).into());
+                }
+            }
             Command::Rename if targets.len() > 1 => self.open_rename_panel(&targets, window, cx),
             Command::Rename => {
                 if !self.start_inline_rename(node, window, cx) {
@@ -4015,6 +4024,8 @@ impl Render for Platzwart {
             .children(search_card)
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
+            // The menu about a context menu entry, above everything.
+            .children(crate::menu_custom::overlay())
             .into_any_element()
     }
 }

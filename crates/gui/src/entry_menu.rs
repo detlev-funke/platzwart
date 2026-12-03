@@ -1,17 +1,20 @@
 //! The context menu of files and folders (file list and folder tree), laid
 //! out like Windows 11's: the everyday commands as a row of symbols on top
-//! (cut, copy, paste, rename, delete), then opening, then Explorer's own
-//! entries (also those of installed programs), then paths and archives,
-//! "New" and the properties.
+//! (cut, copy, paste, rename, delete), then opening (with the programs the
+//! user added), then Explorer's own entries (also those of installed
+//! programs), then paths and archives, "New" and the properties.
+//!
+//! A right-click on an entry opens the menu about it (see `menu_custom`):
+//! what is hidden there is left out here.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::NodeId;
 
+use crate::menu_custom::{self, Entry, Own};
 use crate::model::{Command, CommandHandler};
 use crate::shell;
 
@@ -40,92 +43,118 @@ pub fn build(
     explorer: Vec<PopupMenuItem>,
 ) -> PopupMenu {
     let node = target.node;
-    let item = |label: &'static str, icon: IconName, command: Command| {
+    // One of Platzwart's own entries, unless hidden.
+    let item = |own: Own, label: String, icon: IconName, command: Command| {
         let handler = handler.clone();
-        PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, window, cx| handler(command, node, window, cx))
+        (!menu_custom::own_hidden(own)).then(|| {
+            menu_custom::item(Entry::own(own, label.clone()), label, Some(Icon::new(icon)), None)
+                .on_click(move |_, window, cx| handler(command, node, window, cx))
+        })
     };
+    let simple = |own: Own, icon: IconName, command: Command| item(own, own.label(), icon, command);
     let open_icon = if target.is_dir { IconName::FolderOpen } else { IconName::ExternalLink };
+    let mut items: Vec<Option<PopupMenuItem>> = Vec::new();
     if target.is_drive {
-        let menu = menu
-            .item(item(tr!("Open"), open_icon, Command::Open))
-            .item(item(tr!("Copy as path"), IconName::ClipboardCopy, Command::CopyPath));
-        return if shell::HAS_PROPERTIES {
-            menu.separator().item(item(tr!("Properties"), IconName::Wrench, Command::Properties))
-        } else {
-            menu
-        };
+        items.push(simple(Own::Open, open_icon, Command::Open));
+        items.push(simple(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath));
+        if shell::HAS_PROPERTIES {
+            items.push(Some(PopupMenuItem::separator()));
+            items.push(simple(Own::Properties, IconName::Wrench, Command::Properties));
+        }
+        return fill(menu, items);
     }
 
-    let mut menu = menu.item(symbol_row(node, target.is_dir, handler.clone())).separator();
+    items.push(symbol_row(node, target.is_dir, handler.clone()));
+    items.push(Some(PopupMenuItem::separator()));
     // Opening.
-    menu = menu.item(item(tr!("Open"), open_icon, Command::Open));
+    items.push(simple(Own::Open, open_icon, Command::Open));
     if !target.is_dir && shell::HAS_OPEN_WITH {
-        menu = menu.item(item(tr!("Open with…"), IconName::AppWindow, Command::OpenWith));
+        items.push(simple(Own::OpenWith, IconName::AppWindow, Command::OpenWith));
     }
-    menu = menu.item(item(shell::reveal_label(), IconName::FolderSearch, Command::Reveal));
+    // The programs the user added.
+    for (ix, program) in menu_custom::programs().into_iter().enumerate() {
+        let handler = handler.clone();
+        let label = tr!("Open with {name}", name = program.label);
+        let picture = menu_custom::picture(&program.path);
+        let icon = picture.is_none().then(|| Icon::new(IconName::AppWindow));
+        items.push(Some(
+            menu_custom::item(Entry::program(ix, label.clone()), label, icon, picture)
+                .on_click(move |_, window, cx| handler(Command::RunProgram(ix), node, window, cx)),
+        ));
+    }
+    items.push(simple(Own::Reveal, IconName::FolderSearch, Command::Reveal));
     if target.is_dir && target.can_pin {
-        menu = menu.item(item(tr!("Pin to Quick access"), IconName::Pin, Command::Pin));
+        items.push(simple(Own::Pin, IconName::Pin, Command::Pin));
     }
-    menu = menu
-        .item(item(tr!("Open in console"), IconName::SquareTerminal, Command::OpenConsole))
-        .item(item(tr!("Open in terminal window"), IconName::AppWindow, Command::OpenTerminal));
+    items.push(simple(Own::Console, IconName::SquareTerminal, Command::OpenConsole));
+    items.push(simple(Own::Terminal, IconName::AppWindow, Command::OpenTerminal));
     // Explorer's entries right below: what installed programs offer.
     if !explorer.is_empty() {
-        menu = menu.separator();
-        for entry in explorer {
-            menu = if matches!(entry, PopupMenuItem::Separator) { menu.separator() } else { menu.item(entry) };
-        }
+        items.push(Some(PopupMenuItem::separator()));
+        items.extend(explorer.into_iter().map(Some));
     }
     // Paths and archives.
-    menu = menu
-        .separator()
-        .item(item(tr!("Copy as path"), IconName::ClipboardCopy, Command::CopyPath))
-        .item(item(tr!("Compress to archive…"), IconName::Archive, Command::Archive));
+    items.push(Some(PopupMenuItem::separator()));
+    items.push(simple(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath));
+    items.push(simple(Own::Archive, IconName::Archive, Command::Archive));
     if let Some(folder) = target.extract_to {
-        let to_folder = {
-            let handler = handler.clone();
-            PopupMenuItem::new(tr!("Extract to “{name}”", name = folder))
-                .icon(Icon::new(IconName::FolderInput))
-                .on_click(move |_, window, cx| handler(Command::Extract { into_folder: true }, node, window, cx))
-        };
-        menu = menu.item(item(tr!("Extract here"), IconName::PackageOpen, Command::Extract { into_folder: false })).item(to_folder);
+        items.push(simple(Own::ExtractHere, IconName::PackageOpen, Command::Extract { into_folder: false }));
+        let label = tr!("Extract to “{name}”", name = folder);
+        items.push(item(Own::ExtractTo, label, IconName::FolderInput, Command::Extract { into_folder: true }));
     }
     if target.decrypt {
-        menu = menu.item(item(tr!("Decrypt …"), IconName::LockOpen, Command::Decrypt));
+        items.push(simple(Own::Decrypt, IconName::LockOpen, Command::Decrypt));
     }
     if target.is_dir {
-        menu = menu.item(item(tr!("Rescan"), IconName::RefreshCw, Command::Rescan));
+        items.push(simple(Own::Rescan, IconName::RefreshCw, Command::Rescan));
     }
-    if let Some(new_item) = new_item {
-        menu = menu.separator().item(new_item.icon(Icon::new(IconName::Plus)));
+    if let Some(new_item) = new_item.filter(|_| !menu_custom::own_hidden(Own::New)) {
+        items.push(Some(PopupMenuItem::separator()));
+        items.push(Some(new_item.icon(Icon::new(IconName::Plus))));
     }
     if shell::HAS_PROPERTIES {
-        menu = menu.separator().item(item(tr!("Properties"), IconName::Wrench, Command::Properties));
+        items.push(Some(PopupMenuItem::separator()));
+        items.push(simple(Own::Properties, IconName::Wrench, Command::Properties));
     }
-    menu
+    fill(menu, items)
+}
+
+/// `items` into `menu`, without what is hidden and without separators
+/// that would then stand together.
+fn fill(menu: PopupMenu, items: Vec<Option<PopupMenuItem>>) -> PopupMenu {
+    items.into_iter().flatten().fold(menu, |menu, item| {
+        if matches!(item, PopupMenuItem::Separator) { menu.separator() } else { menu.item(item) }
+    })
 }
 
 /// Cut, copy, (paste into a folder,) rename, delete: a row of symbols with
 /// tooltips. "Rename" renames in place, or opens "Rename many" for several.
-fn symbol_row(node: NodeId, is_dir: bool, handler: CommandHandler) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, _| {
-        let button = |id: &'static str, icon: IconName, tooltip: &'static str, command: Command| {
+/// Each can be hidden; with all of them hidden there is no row.
+fn symbol_row(node: NodeId, is_dir: bool, handler: CommandHandler) -> Option<PopupMenuItem> {
+    let symbols: Vec<(Own, &'static str, IconName, Command)> = [
+        (Own::Cut, "menu-cut", IconName::Scissors, Command::Cut),
+        (Own::Copy, "menu-copy", IconName::Copy, Command::Copy),
+        (Own::Paste, "menu-paste", IconName::ClipboardPaste, Command::Paste),
+        (Own::Rename, "menu-rename", IconName::Pencil, Command::Rename),
+        (Own::Delete, "menu-delete", IconName::Trash, Command::Trash),
+    ]
+    .into_iter()
+    .filter(|(own, ..)| (is_dir || *own != Own::Paste) && !menu_custom::own_hidden(*own))
+    .collect();
+    if symbols.is_empty() {
+        return None;
+    }
+    Some(PopupMenuItem::element(move |_, _| {
+        // Into the column of the item symbols, like Windows 11's row.
+        h_flex().ml(rems(-1.0)).gap_1().children(symbols.iter().map(|&(own, id, icon, command)| {
             let handler = handler.clone();
-            Button::new(id)
+            let button = Button::new(id)
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
-                .tooltip(tooltip)
-                .on_click(move |_, window, cx| handler(command, node, window, cx))
-        };
-        // Into the column of the item symbols, like Windows 11's row.
-        h_flex()
-            .ml(rems(-1.0))
-            .gap_1()
-            .child(button("menu-cut", IconName::Scissors, tr!("Cut"), Command::Cut))
-            .child(button("menu-copy", IconName::Copy, tr!("Copy"), Command::Copy))
-            .when(is_dir, |row| row.child(button("menu-paste", IconName::ClipboardPaste, tr!("Paste"), Command::Paste)))
-            .child(button("menu-rename", IconName::Pencil, tr!("Rename"), Command::Rename))
-            .child(button("menu-delete", IconName::Trash, tr!("Delete"), Command::Trash))
-    })
+                .tooltip(own.label())
+                .on_click(move |_, window, cx| handler(command, node, window, cx));
+            menu_custom::symbol(own, button)
+        }))
+    }))
 }
