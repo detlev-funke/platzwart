@@ -9,9 +9,11 @@
 //! OpenDocument files without one (no Office installed) show their text,
 //! formatted: Word and Writer documents, slides, sheets.
 //! Everything else gets its name and an "Open" button.
+//! The images next to the one shown in the list are read ahead, so
+//! arrowing through pictures shows each at once.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -184,6 +186,9 @@ enum Content {
 
 /// Archives list at most this many entries.
 const MAX_ENTRIES: usize = 20_000;
+/// Images kept decoded: the one shown and those read ahead (photos are
+/// large once decoded).
+const IMAGES_KEPT: usize = 8;
 
 pub struct PreviewPanel {
     focus: FocusHandle,
@@ -208,6 +213,12 @@ pub struct PreviewPanel {
     /// When the native pane was given its file.
     native_since: Option<Instant>,
     archive_scroll: UniformListScrollHandle,
+    /// The decoded images: the one shown and its neighbours in the list.
+    images: Entity<RetainAllImageCache>,
+    /// The images in `images`, the one used last at the back.
+    images_kept: VecDeque<PathBuf>,
+    /// The images next to the one shown, to read ahead.
+    ahead: Vec<PathBuf>,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
 }
@@ -227,8 +238,45 @@ impl PreviewPanel {
             as_source: HashSet::new(),
             native_since: None,
             archive_scroll: UniformListScrollHandle::new(),
+            images: RetainAllImageCache::new(cx),
+            images_kept: VecDeque::new(),
+            ahead: Vec::new(),
             _task: None,
             _watch: None,
+        }
+    }
+
+    /// The files next to the one shown in the list (the next ones first):
+    /// the images among them are read ahead.
+    pub fn set_ahead(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let images: Vec<PathBuf> = paths.into_iter().filter(|p| IMAGES.contains(&ending(p).as_str())).collect();
+        if images != self.ahead {
+            self.ahead = images;
+            cx.notify();
+        }
+    }
+
+    /// Reads the image shown and those ahead (each starts decoding in the
+    /// background); the others are forgotten, beyond [`IMAGES_KEPT`].
+    fn keep_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = match &self.content {
+            Content::Image(path) => Some(path.clone()),
+            _ => None,
+        };
+        let wanted: Vec<PathBuf> = shown.into_iter().chain(self.ahead.iter().cloned()).collect();
+        for path in wanted.iter().rev() {
+            self.images_kept.retain(|p| p != path);
+            self.images_kept.push_back(path.clone());
+        }
+        let images = self.images.clone();
+        images.update(cx, |images, cx| {
+            for path in &wanted {
+                images.load(&Resource::Path(path.as_path().into()), window, cx);
+            }
+        });
+        while self.images_kept.len() > IMAGES_KEPT {
+            let Some(old) = self.images_kept.pop_front() else { break };
+            images.update(cx, |images, cx| images.remove(&Resource::Path(old.as_path().into()), window, cx));
         }
     }
 
@@ -782,13 +830,15 @@ impl Render for PreviewPanel {
         let centered = |child: AnyElement| {
             v_flex().size_full().items_center().justify_center().gap_2().p_4().text_sm().text_color(muted).child(child)
         };
+        self.keep_images(window, cx);
+        let images = self.images.clone();
         let body: AnyElement = match &mut self.content {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
             Content::Loading => centered(div().child(tr!("Loading …")).into_any_element()).into_any_element(),
             Content::Image(path) => div()
                 .size_full()
                 .p_2()
-                .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                .child(img(path.clone()).image_cache(&images).size_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
             Content::Text { text, language, truncated, formatted, form, editor, view } => {
                 let shown: AnyElement = if *formatted == Some(true) && *form == Some(Form::Svg) {
@@ -1183,6 +1233,41 @@ mod tests {
             assert_eq!(kind_at.origin.x, head_type.origin.x, "{kind}");
             assert_eq!(size_at.right(), head_size.right(), "{size}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod ahead_tests {
+    use super::{IMAGES_KEPT, PreviewPanel};
+    use gpui_kit::TestAppContext;
+
+    /// Shown an image, its neighbours in the list are read ahead (their
+    /// decoding starts); no more than a few images stay decoded (drawn in
+    /// a window never shown).
+    #[gpui_kit::test]
+    fn neighbours_are_read_ahead(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = |n: usize| dir.join(format!("bild{n:02}.png"));
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        let decoded = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.images.read(cx).len());
+        panel.update(cx, |p, cx| {
+            p.show(Some(picture(0)), false, cx);
+            // Not images: not read ahead.
+            p.set_ahead(vec![picture(1), picture(2), dir.join("notiz.txt")], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(decoded(cx), 3, "the image shown and the two images next to it");
+
+        panel.update(cx, |p, cx| {
+            p.show(Some(picture(10)), false, cx);
+            p.set_ahead((11..30).map(picture).collect(), cx);
+        });
+        cx.run_until_parked();
+        assert!(decoded(cx) <= IMAGES_KEPT, "at most {IMAGES_KEPT} kept, not {}", decoded(cx));
+        assert!(panel.read_with(cx, |p, _| p.images_kept.contains(&picture(10))), "the one shown stays");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

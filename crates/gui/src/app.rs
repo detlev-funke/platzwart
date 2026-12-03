@@ -660,18 +660,31 @@ impl Platzwart {
         let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
         let current = self.current;
         // The preview shows the file under the cursor (or the first selected).
-        let (path, is_dir) = match (&self.tree, self.table()) {
+        let (path, is_dir, ahead) = match (&self.tree, self.table()) {
             (Some(tree), Some(table)) => {
                 let list = table.read(cx).delegate();
                 let node = list.cursor().filter(|n| selection.contains(n)).or_else(|| selection.first().copied());
                 let tree = tree.borrow();
-                (node.map(|n| tree.path(n)), node.is_some_and(|n| tree.node(n).is_dir()))
+                // Arrowing on, the next files come into view (or the ones before).
+                let ahead: Vec<PathBuf> = node
+                    .and_then(|n| list.entries().iter().position(|&e| e == n))
+                    .map(|at| {
+                        let entries = list.entries();
+                        let next = entries.iter().skip(at + 1).take(3);
+                        let before = entries[..at].iter().rev().take(2);
+                        next.chain(before).map(|&e| tree.path(e)).collect()
+                    })
+                    .unwrap_or_default();
+                (node.map(|n| tree.path(n)), node.is_some_and(|n| tree.node(n).is_dir()), ahead)
             }
-            _ => (None, false),
+            _ => (None, false, Vec::new()),
         };
         self.details.update(cx, |d, cx| d.show(selection, current, cx));
         if self.panel_open(PanelKind::Preview, cx) {
-            self.preview.update(cx, |p, cx| p.show(path, is_dir, cx));
+            self.preview.update(cx, |p, cx| {
+                p.show(path, is_dir, cx);
+                p.set_ahead(ahead, cx);
+            });
         }
     }
 
