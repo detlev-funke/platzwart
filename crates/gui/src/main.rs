@@ -33,6 +33,7 @@ mod explorer_menu;
 mod console_panel;
 mod crypto;
 mod content_memory;
+mod crash_log;
 mod file_list;
 mod files_panel;
 mod folder_tree;
@@ -57,6 +58,7 @@ mod visits;
 use gpui_kit::*;
 
 fn main() {
+    crash_log::install();
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
         i18n::init();
