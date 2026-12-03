@@ -857,7 +857,8 @@ impl gpui_kit::component::dock::Panel for FilesPanel {
             (crate::file_list::ListMode::Flat(_), _) => tr!("Search results").to_string(),
             _ => tr!("Files").to_string(),
         };
-        Some(if self.pinned { format!("📌 {name}") } else { name }.into())
+        // Whether it is pinned, the pin button beside it shows.
+        Some(name.into())
     }
 
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1024,6 +1025,15 @@ mod tests {
         assert_eq!(selected(cx), [names[0], names[2]], "again: it leaves");
         cx.simulate_keystrokes("down");
         assert_eq!(selected(cx), [names[2]], "a plain arrow selects again");
+
+        // Pinned, the tab keeps the plain folder name: the pin button tells it.
+        let name = |cx: &mut gpui_kit::VisualTestContext| {
+            panel.read_with(cx, |p, cx| gpui_kit::component::dock::Panel::tab_name(p, cx))
+        };
+        let before = name(cx);
+        panel.update(cx, |p, _| p.pinned = true);
+        assert_eq!(name(cx), before);
+        assert!(!before.unwrap().contains('📌'));
     }
 }
 
