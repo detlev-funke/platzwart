@@ -20,7 +20,7 @@ use gpui_kit::*;
 use platzwart_core::browse::{DriveInfo, DriveKind};
 use platzwart_core::{NodeId, format};
 
-use crate::file_list::FileList;
+use crate::file_list::{FileList, Move};
 use crate::tiles::{self, SharedThumbs, ThumbCache};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -120,7 +120,7 @@ impl FilesPanel {
         if self.table.read(cx).delegate().is_editing() {
             return;
         }
-        self.move_selection(delta, false, cx);
+        self.move_selection(delta, Move::Select, cx);
         cx.stop_propagation();
     }
 
@@ -160,7 +160,25 @@ impl FilesPanel {
             _ => None,
         };
         if let Some(delta) = movement {
-            self.move_selection(delta, shift, cx);
+            // Shift extends the selection, Ctrl moves only the cursor.
+            let how = if shift {
+                Move::Extend
+            } else if ctrl {
+                Move::Cursor
+            } else {
+                Move::Select
+            };
+            self.move_selection(delta, how, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Ctrl+Space: the entry at the cursor joins the selection or leaves it.
+        if keystroke.key == "space" && ctrl {
+            self.table.update(cx, |t, cx| {
+                if t.delegate_mut().toggle_cursor() {
+                    cx.notify();
+                }
+            });
             cx.stop_propagation();
             return;
         }
@@ -196,14 +214,14 @@ impl FilesPanel {
         }
     }
 
-    /// ↑ ↓ (and page, Home, End): the selection moves by `delta` entries,
-    /// with `extend` (Shift) it grows; the list scrolls along.
-    fn move_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+    /// ↑ ↓ (and page, Home, End): the cursor moves by `delta` entries, and
+    /// with it the selection as `how` says; the list scrolls along.
+    fn move_selection(&mut self, delta: isize, how: Move, cx: &mut Context<Self>) {
         let tiled = self.shows_tiles(cx);
         let columns = self.tile_columns.max(1);
         let tile_scroll = self.tile_scroll.clone();
         self.table.update(cx, |table, cx| {
-            if let Some(row) = table.delegate_mut().move_cursor(delta, extend) {
+            if let Some(row) = table.delegate_mut().move_cursor(delta, how) {
                 if tiled {
                     let list = table.delegate();
                     let at = list.cursor().and_then(|c| list.entries().iter().position(|&e| e == c)).unwrap_or(0);
@@ -620,6 +638,8 @@ impl FilesPanel {
         };
         let (table, menu_node) = (self.table.clone(), self.menu_node.clone());
         let accent = theme.accent;
+        // The cursor moved with Ctrl, on a tile not selected: a frame.
+        let framed = self.table.read(cx).delegate().framed() == Some(node);
         v_flex()
             .id(("tile", node as usize))
             .debug_selector(|| format!("tile-{ix}"))
@@ -629,6 +649,8 @@ impl FilesPanel {
             .gap_1()
             .items_center()
             .rounded_md()
+            .border_1()
+            .border_color(if framed { theme.primary } else { transparent_black() })
             .when(selected, |this| this.bg(theme.list_active))
             .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
             .child(div().size(size).flex().items_center().justify_center().child(picture))
@@ -876,5 +898,20 @@ mod tests {
         assert_eq!(selected(cx), [names[2]]);
         cx.simulate_keystrokes("shift-down");
         assert_eq!(selected(cx), [names[2], names[3]], "Shift+↓ adds the next one");
+
+        // Ctrl+arrows move only the cursor (framed); Ctrl+Space picks.
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx), [names[0]]);
+        cx.simulate_keystrokes("ctrl-down ctrl-down");
+        assert_eq!(selected(cx), [names[0]], "the selection stays");
+        assert_eq!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().framed()), Some(names[2]));
+        cx.simulate_keystrokes("ctrl-space");
+        assert_eq!(selected(cx), [names[0], names[2]], "Ctrl+Space adds the framed one");
+        cx.simulate_keystrokes("ctrl-up ctrl-space");
+        assert_eq!(selected(cx), [names[0], names[1], names[2]]);
+        cx.simulate_keystrokes("ctrl-space");
+        assert_eq!(selected(cx), [names[0], names[2]], "again: it leaves");
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), [names[2]], "a plain arrow selects again");
     }
 }

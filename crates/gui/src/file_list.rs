@@ -479,8 +479,10 @@ impl FileList {
     }
 
     /// Arrow keys: move the cursor by `delta` visible entries (group
-    /// headings are skipped), extending with Shift. Returns the new row.
-    pub fn move_cursor(&mut self, delta: isize, extend: bool) -> Option<usize> {
+    /// headings are skipped) – selecting the entry, extending the selection
+    /// to it (Shift) or leaving the selection as it is (Ctrl). Returns the
+    /// new row.
+    pub fn move_cursor(&mut self, delta: isize, how: Move) -> Option<usize> {
         let visible: Vec<usize> =
             (0..self.rows.len()).filter(|&r| matches!(self.rows[r], Row::Entry(_))).collect();
         if visible.is_empty() {
@@ -494,12 +496,28 @@ impl FileList {
         };
         let row = visible[index];
         let node = self.entry_at(row)?;
-        if extend {
-            self.select_range_to(node, false);
-        } else {
-            self.select_only(node);
+        match how {
+            Move::Select => self.select_only(node),
+            Move::Extend => self.select_range_to(node, false),
+            Move::Cursor => self.cursor = Some(node),
         }
         Some(row)
+    }
+
+    /// Ctrl+Space: the entry at the cursor joins the selection or leaves it
+    /// (without a cursor, the first entry). Whether there was one.
+    pub fn toggle_cursor(&mut self) -> bool {
+        let Some(node) = self.cursor.filter(|c| self.entries.contains(c)).or_else(|| self.entries.first().copied()) else {
+            return false;
+        };
+        self.toggle(node);
+        true
+    }
+
+    /// The entry the cursor is on while it is not selected (moved with
+    /// Ctrl): drawn with a frame.
+    pub fn framed(&self) -> Option<NodeId> {
+        self.cursor.filter(|c| !self.selection.contains(c))
     }
 
     // --- display ----------------------------------------------------------------
@@ -892,6 +910,17 @@ fn value_items(
     })
 }
 
+/// How an arrow key treats the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    /// Select only the entry moved to.
+    Select,
+    /// Shift: everything from the anchor to the entry moved to.
+    Extend,
+    /// Ctrl: only the cursor moves (framed); Ctrl+Space then toggles.
+    Cursor,
+}
+
 fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, matched: Option<&HashMap<NodeId, Matched>>) {
     let files = |id: NodeId| files_counted(tree, id, matched);
     let size = |id: NodeId| size_counted(tree, id, matched);
@@ -1023,11 +1052,15 @@ impl TableDelegate for FileList {
         let theme = cx.theme();
         let (selected_bg, accent) = (theme.list_active, theme.accent);
         let selected = self.selection.contains(&node);
+        let framed = self.framed() == Some(node);
+        let primary = theme.primary;
         let is_dir = tree.node(node).is_dir();
 
         // The name (see render_td) selects and drags; anywhere else in the
         // row clears the selection and dragging marks a range, like Explorer.
         row.when(selected, |this| this.bg(selected_bg))
+            // The cursor moved with Ctrl, on an entry not selected.
+            .when(framed, |this| this.border_1().border_color(primary))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |table, event: &MouseDownEvent, window, cx| {
