@@ -9,6 +9,8 @@
 //! click copies a marking or pastes, like the Windows console. The wheel
 //! and Shift+PgUp/PgDn scroll back. Tab and Shift+Tab go to the shell
 //! (completion), not to the next control.
+//! The tab shown can become a panel of its own (see `ConsolePanel::detach`),
+//! its shell running on.
 
 use std::borrow::Cow;
 use std::cell::Cell as StdCell;
@@ -35,7 +37,41 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-dock_panel!(ConsolePanel, "console", tr!("Console"));
+impl EventEmitter<gpui_kit::component::dock::PanelEvent> for ConsolePanel {}
+
+impl gpui_kit::component::dock::BasePanel for ConsolePanel {
+    fn panel_name(&self) -> &'static str {
+        if self.own { "console-own" } else { "console" }
+    }
+}
+
+impl gpui_kit::component::dock::Panel for ConsolePanel {
+    /// A console of its own is named after its shell (or what it calls itself).
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        let title = self.sessions.get(self.active).filter(|_| self.own).map(|s| s.title.clone());
+        Some(title.unwrap_or_else(|| tr!("Console").to_string()).into())
+    }
+
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tab_name(cx).unwrap_or_default()
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+pub enum ConsoleEvent {
+    /// A tab became a panel of its own (to be put into the dock).
+    Detached(Entity<ConsolePanel>),
+    /// A console of its own lost its last tab: its panel may go.
+    Emptied,
+}
+
+impl EventEmitter<ConsoleEvent> for ConsolePanel {}
+
+/// Sessions are numbered across all consoles (a tab moves between them).
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Space around the screen.
 const PAD: f32 = 6.0;
@@ -203,6 +239,28 @@ fn spawn_shell(shell: &Shell, dir: &Path, size: Size, window_size: WindowSize, i
     Ok((term, sender, rx))
 }
 
+/// Passes what the terminal of session `id` tells on to the console
+/// showing it.
+fn listen(id: u64, rx: async_channel::Receiver<TermEvent>, cx: &mut Context<ConsolePanel>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        while let Ok(event) = rx.recv().await {
+            let mut events = vec![event];
+            while let Ok(more) = rx.try_recv() {
+                events.push(more);
+            }
+            let handled = this.update(cx, |this, cx| {
+                for event in events {
+                    this.on_event(id, event, cx);
+                }
+                cx.notify();
+            });
+            if handled.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 struct Session {
     id: u64,
     shell: Shell,
@@ -212,7 +270,10 @@ struct Session {
     size: Size,
     /// The shell has ended; the screen stays until the tab is closed.
     ended: bool,
-    _events: Task<()>,
+    /// What the terminal tells (title, end …), for the console showing it.
+    events: async_channel::Receiver<TermEvent>,
+    /// Passes `events` on to that console.
+    _listening: Task<()>,
 }
 
 impl Session {
@@ -264,7 +325,8 @@ pub struct ConsolePanel {
     focus: FocusHandle,
     sessions: Vec<Session>,
     active: usize,
-    next_id: u64,
+    /// A panel of its own, made from a tab of another (see `detach`).
+    own: bool,
     /// Tells the folder the app shows: where consoles started here begin.
     folder_of: Option<FolderSource>,
     /// Where the screen was drawn last (window coordinates).
@@ -303,7 +365,7 @@ impl ConsolePanel {
             focus: cx.focus_handle(),
             sessions: Vec::new(),
             active: 0,
-            next_id: 1,
+            own: false,
             folder_of: None,
             area: Rc::new(StdCell::new(None)),
             scrolled: 0.,
@@ -339,10 +401,9 @@ impl ConsolePanel {
         cx.notify();
     }
 
-    fn start(&mut self, shell: Shell, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start(&mut self, shell: Shell, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let dir = if dir.is_dir() { dir } else { home() };
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let m = metrics(window, cx);
         let size = self.fitting_size(&m).unwrap_or(Size { columns: 100, lines: 24 });
         let (term, sender, rx) = match spawn_shell(&shell, &dir, size, window_size(size, &m), id) {
@@ -352,23 +413,7 @@ impl ConsolePanel {
                 return;
             }
         };
-        let events = cx.spawn(async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                let mut events = vec![event];
-                while let Ok(more) = rx.try_recv() {
-                    events.push(more);
-                }
-                let handled = this.update(cx, |this, cx| {
-                    for event in events {
-                        this.on_event(id, event, cx);
-                    }
-                    cx.notify();
-                });
-                if handled.is_err() {
-                    break;
-                }
-            }
-        });
+        let listening = listen(id, rx.clone(), cx);
         self.message = None;
         self.sessions.push(Session {
             id,
@@ -378,7 +423,8 @@ impl ConsolePanel {
             sender,
             size,
             ended: false,
-            _events: events,
+            events: rx,
+            _listening: listening,
         });
         self.active = self.sessions.len() - 1;
         self.focus.focus(window, cx);
@@ -411,12 +457,51 @@ impl ConsolePanel {
         }
     }
 
-    fn close(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.sessions.len() {
             self.sessions.remove(ix);
             self.active = self.active.min(self.sessions.len().saturating_sub(1));
+            if self.own && self.sessions.is_empty() {
+                cx.emit(ConsoleEvent::Emptied);
+            }
             cx.notify();
         }
+    }
+
+    /// Tab `ix` becomes a panel of its own, the shell running on (the app
+    /// puts it into the dock).
+    pub(crate) fn detach(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.sessions.len() {
+            return;
+        }
+        let session = self.sessions.remove(ix);
+        self.active = self.active.min(self.sessions.len().saturating_sub(1));
+        let folder_of = self.folder_of.clone();
+        let panel = cx.new(|cx| {
+            let mut panel = ConsolePanel::new(cx);
+            panel.own = true;
+            panel.folder_of = folder_of;
+            panel.adopt(session, cx);
+            panel
+        });
+        cx.emit(ConsoleEvent::Detached(panel));
+        if self.own && self.sessions.is_empty() {
+            cx.emit(ConsoleEvent::Emptied);
+        }
+        cx.notify();
+    }
+
+    /// A tab from another console: what its terminal tells comes here now.
+    fn adopt(&mut self, mut session: Session, cx: &mut Context<Self>) {
+        session._listening = listen(session.id, session.events.clone(), cx);
+        self.sessions.push(session);
+        self.active = self.sessions.len() - 1;
+        cx.notify();
+    }
+
+    /// The keyboard to this console.
+    pub fn give_focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     /// How many columns and lines fit the area drawn last.
@@ -677,6 +762,18 @@ impl ConsolePanel {
                     .when(session.ended, |this| this.text_color(muted))
                     .child(Icon::new(IconName::SquareTerminal).xsmall())
                     .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))
+                    // The tab shown may become a panel of its own (not the
+                    // only one of a panel of its own: it is one already).
+                    .when(ix == self.active && (!self.own || self.sessions.len() > 1), |this| {
+                        this.child(
+                            Button::new(("console-detach", ix))
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(IconName::AppWindow))
+                                .tooltip(tr!("Into a panel of its own"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.detach(ix, cx))),
+                        )
+                    })
                     .child(
                         Button::new(("console-close", ix))
                             .xsmall()
@@ -1237,3 +1334,76 @@ mod session_tests {
     }
 }
 
+
+/// The Command Prompt, for tests: on every Windows, quick to start.
+#[cfg(all(test, windows))]
+pub(crate) fn command_prompt() -> Shell {
+    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    Shell { name: "cmd".into(), program: system.join(r"System32\cmd.exe"), args: Vec::new() }
+}
+
+#[cfg(all(test, windows))]
+mod detach_tests {
+    use super::{ConsoleEvent, ConsolePanel, command_prompt};
+    use gpui_kit::component::dock::Panel as _;
+    use gpui_kit::{Entity, TestAppContext};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    /// A tab made a panel of its own takes its shell along: gone from the
+    /// console, running in the new one, which now hears what the shell
+    /// tells (a title of its own, also the panel's name); its last tab
+    /// closed, it asks to go (a Command Prompt in a pseudo console, drawn
+    /// in a window never shown).
+    #[gpui_kit::test]
+    fn a_tab_becomes_a_panel_of_its_own(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The shell answers from threads of its own.
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("platzwart-console-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (console, cx) = cx.add_window_view(|_, cx| ConsolePanel::new(cx));
+        let detached: Rc<RefCell<Vec<Entity<ConsolePanel>>>> = Rc::default();
+        let record = detached.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&console, move |_, event: &ConsoleEvent, _| {
+                if let ConsoleEvent::Detached(panel) = event {
+                    record.borrow_mut().push(panel.clone());
+                }
+            })
+            .detach();
+        });
+        console.update_in(cx, |c, window, cx| c.start(command_prompt(), dir.clone(), window, cx));
+        assert!(console.read_with(cx, |c, _| c.has_sessions()), "a Command Prompt started");
+        console.update(cx, |c, cx| c.detach(0, cx));
+        cx.run_until_parked();
+        let own = detached.borrow().first().cloned().expect("a panel of its own");
+        assert!(!console.read_with(cx, |c, _| c.has_sessions()), "gone from the console");
+        assert!(own.read_with(cx, |c, _| c.own && c.sessions.len() == 1));
+
+        own.update(cx, |c, _| c.sessions[0].write(b"title platzwart-eigen\r".to_vec()));
+        let titled = (0..200).any(|_| {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            own.read_with(cx, |c, _| c.sessions[0].title.contains("platzwart-eigen"))
+        });
+        assert!(titled, "the title reached the panel of its own: {:?}", own.read_with(cx, |c, _| c.sessions[0].title.clone()));
+        let name = own.read_with(cx, |c, cx| c.tab_name(cx)).unwrap_or_default();
+        assert!(name.contains("platzwart-eigen"), "{name}");
+
+        let emptied = Rc::new(Cell::new(false));
+        let flag = emptied.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&own, move |_, event: &ConsoleEvent, _| {
+                if matches!(event, ConsoleEvent::Emptied) {
+                    flag.set(true);
+                }
+            })
+            .detach();
+        });
+        own.update(cx, |c, cx| c.close(0, cx));
+        cx.run_until_parked();
+        assert!(emptied.get(), "its last tab closed: it asks to go");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

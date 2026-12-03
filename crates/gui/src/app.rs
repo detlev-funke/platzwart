@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PaneRef, PanelId, panel_handle};
+use gpui_kit::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, InsertTarget, PaneRef, PanelId, panel_handle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::table::{TableEvent, TableState};
@@ -32,7 +32,7 @@ use platzwart_shell::{FileOp, OpUi};
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::search_terms::{SearchTerms, SearchTermsEvent};
-use crate::console_panel::{self, ConsolePanel};
+use crate::console_panel::{self, ConsoleEvent, ConsolePanel};
 use crate::i18n;
 use crate::tiles;
 use crate::preview_panel::{PreviewEvent, PreviewPanel};
@@ -217,6 +217,8 @@ pub struct Platzwart {
     parked: Option<Parked>,
     /// The remote host panels open.
     remote_panels: Vec<Entity<RemotePanel>>,
+    /// Console tabs made panels of their own (see `add_own_console`).
+    own_consoles: Vec<(Entity<ConsolePanel>, Subscription)>,
     /// LocalSend (started on request).
     nearby: Entity<crate::nearby::Nearby>,
     /// Locked folders already asked about (this run).
@@ -403,6 +405,7 @@ impl Platzwart {
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
             // Full screen: the arrows go through the list; leaving it, the keys go back to it.
+            cx.subscribe_in(&console, window, |this, from, event: &ConsoleEvent, window, cx| this.on_console_event(from, event, window, cx)),
             cx.subscribe_in(&preview, window, |this, _, event: &PreviewEvent, window, cx| match event {
                 PreviewEvent::Step(delta) => {
                     if let Some(view) = this.views.get(this.active) {
@@ -589,6 +592,7 @@ impl Platzwart {
             arriving: None,
             parked: None,
             remote_panels: Vec::new(),
+            own_consoles: Vec::new(),
             nearby,
             access_asked: std::collections::HashSet::new(),
             open_soon: None,
@@ -1114,6 +1118,59 @@ impl Platzwart {
         );
         self.remote_panels.push(panel.clone());
         self.dock.update(cx, |area, cx| area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx));
+        cx.notify();
+    }
+
+    /// Whether a console (the one or one of their own) has the keyboard.
+    fn console_focused(&self, window: &Window, cx: &App) -> bool {
+        self.console.read(cx).is_focused(window, cx) || self.own_consoles.iter().any(|(c, _)| c.read(cx).is_focused(window, cx))
+    }
+
+    fn on_console_event(&mut self, from: &Entity<ConsolePanel>, event: &ConsoleEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ConsoleEvent::Detached(panel) => self.add_own_console(from, panel.clone(), window, cx),
+            ConsoleEvent::Emptied => self.close_own_console(from.entity_id(), window, cx),
+        }
+    }
+
+    /// A console tab made a panel of its own: into the dock, as a tab
+    /// beside the console it came from (from there it may go anywhere).
+    fn add_own_console(&mut self, from: &Entity<ConsolePanel>, panel: Entity<ConsolePanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = panel.entity_id();
+        let app = cx.entity().downgrade();
+        panels::register(
+            id,
+            PanelFrame {
+                title: tr!("Console"),
+                roams: true,
+                on_close: Rc::new(move |window, cx| {
+                    app.update(cx, |this, cx| this.close_own_console(id, window, cx)).ok();
+                }),
+            },
+        );
+        let subscription =
+            cx.subscribe_in(&panel, window, |this, from, event: &ConsoleEvent, window, cx| this.on_console_event(from, event, window, cx));
+        self.own_consoles.push((panel.clone(), subscription));
+        let source = PanelId::from(from.entity_id());
+        self.dock.update(cx, |area, cx| {
+            let places = [DockPlacement::Bottom, DockPlacement::Center, DockPlacement::Left, DockPlacement::Right];
+            let home = places.into_iter().find_map(|p| area.layout(p).and_then(|tree| tree.find_panel_node(source)).map(|node| (p, node)));
+            area.add_panel_view(panel_handle(panel.clone()), home.map_or(DockPlacement::Bottom, |(p, _)| p), None, window, cx);
+            if let Some((_, node)) = home {
+                area.move_panel(PanelId::from(id), InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
+            }
+        });
+        panel.update(cx, |p, cx| p.give_focus(window, cx));
+        cx.notify();
+    }
+
+    /// A console of its own closed (or its last tab gone).
+    fn close_own_console(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.own_consoles.iter().position(|(p, _)| p.entity_id() == id) else { return };
+        let (panel, _subscription) = self.own_consoles.remove(ix);
+        self.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+        panels::unregister(id);
+        self.tidy_docks(window, cx);
         cx.notify();
     }
 
@@ -4384,7 +4441,7 @@ impl Render for Platzwart {
             .size_full()
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // The console gets every key (F5, Ctrl+Z, Alt+arrows mean something there).
-                if this.console.read(cx).is_focused(window, cx) {
+                if this.console_focused(window, cx) {
                     return;
                 }
                 let k = &event.keystroke;
@@ -4504,11 +4561,29 @@ mod tests {
     }
 }
 
+/// The whole app in a window never shown, on `tree` instead of the drives.
+#[cfg(test)]
+fn app_in_window(cx: &mut gpui_kit::TestAppContext, tree: FsTree) -> (Entity<Platzwart>, gpui_kit::VisualTestContext) {
+    let mut app = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut platzwart = Platzwart::new(window, cx);
+            platzwart.use_tree(tree, window, cx);
+            platzwart
+        });
+        app = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let cx = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    (app.expect("the app"), cx)
+}
+
 #[cfg(test)]
 mod esc_tests {
-    use super::{Origin, Platzwart};
+    use super::{Origin, app_in_window};
     use crate::search_chips::{Chip, ChipKind};
-    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
+    use gpui_kit::{Focusable as _, TestAppContext, VisualTestContext};
 
     /// [Esc] puts the search, its chips and the exclusions aside – the
     /// list shows the folder again – and [Esc] again brings them back, the
@@ -4528,19 +4603,8 @@ mod esc_tests {
         let _ = std::fs::remove_dir_all(&root);
         let fotos = tree.find_path(&root.join("fotos")).unwrap();
         let strand = tree.find_path(&root.join("fotos/strand.jpg")).unwrap();
-        let mut app = None;
-        let window = cx.add_window(|window, cx| {
-            let view = cx.new(|cx| {
-                let mut platzwart = Platzwart::new(window, cx);
-                platzwart.use_tree(tree, window, cx);
-                platzwart
-            });
-            app = Some(view.clone());
-            gpui_kit::base::Root::new(view, window, cx)
-        });
-        let app = app.expect("the app");
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
 
         // In "fotos": "strand", pictures only, the exclusions on.
         app.update_in(cx, |app, window, cx| {
@@ -4576,5 +4640,57 @@ mod esc_tests {
         app.update(cx, |app, _| app.parked = None);
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx), (None, String::new(), 0, false, false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod own_console_tests {
+    use super::{PanelKind, app_in_window};
+    use crate::console_panel::command_prompt;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::dock::{DockPlacement, PanelId};
+
+    /// A console tab made a panel of its own joins the dock as a tab beside
+    /// the console; its last tab closed, the panel goes (the whole app in a
+    /// window never shown, a Command Prompt in a pseudo console).
+    #[gpui_kit::test]
+    fn a_console_tab_joins_the_dock_beside_the_console(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The shell answers from threads of its own.
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("platzwart-own-console-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+        app.update_in(cx, |app, window, cx| {
+            let folder = dir.clone();
+            app.console.update(cx, |c, cx| c.start(command_prompt(), folder, window, cx));
+            app.set_panel_open(PanelKind::Console, true, window, cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.console.update(cx, |c, cx| c.detach(0, cx)));
+        cx.run_until_parked();
+
+        let places = [DockPlacement::Bottom, DockPlacement::Center, DockPlacement::Left, DockPlacement::Right];
+        let (main, own) = app.read_with(cx, |app, cx| {
+            let area = app.dock.read(cx);
+            let group = |id: PanelId| places.into_iter().find_map(|p| area.layout(p).and_then(|tree| tree.find_panel_node(id)));
+            assert_eq!(app.own_consoles.len(), 1, "one panel of its own");
+            let own = PanelId::from(app.own_consoles[0].0.entity_id());
+            (group(PanelId::from(app.console.entity_id())), group(own))
+        });
+        assert!(main.is_some(), "the console is in the dock");
+        assert_eq!(own, main, "a tab beside the console");
+
+        let own = app.read_with(cx, |app, _| app.own_consoles[0].0.clone());
+        let own_id = PanelId::from(own.entity_id());
+        own.update(cx, |c, cx| c.close(0, cx));
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            assert!(app.own_consoles.is_empty());
+            assert!(app.dock.read(cx).panel(own_id).is_none(), "gone from the dock");
+        });
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
