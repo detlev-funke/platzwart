@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Scrollbar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -360,6 +361,25 @@ impl FolderTree {
         match &self.matched {
             Some(matched) => matched.get(&id).map_or(0, |m| m.bytes),
             None => tree.node(id).size,
+        }
+    }
+
+    /// What the column beside a folder's name shows: what the folders are
+    /// sorted by – by name, the size. While searching, sizes and file
+    /// counts are those of the matches.
+    fn value_shown(&self, tree: &FsTree, id: NodeId) -> String {
+        let node = tree.node(id);
+        match self.sections.order.by {
+            SortBy::Name | SortBy::Size => format::bytes(self.size_shown(tree, id)),
+            SortBy::Files => {
+                let files = match &self.matched {
+                    Some(matched) => matched.get(&id).map_or(0, |m| m.files),
+                    None => node.files,
+                };
+                trn!(files, "{n} file", "{n} files")
+            }
+            SortBy::Modified => model::format_day(node.newest.max(node.modified)),
+            SortBy::Created => model::format_day(node.created),
         }
     }
 
@@ -726,7 +746,8 @@ impl FolderTree {
             .h(crate::zoom::scaled(ROW_HEIGHT, cx))
             .w_full()
             .when(lines, |this| this.border_b_1().border_color(theme.table_row_border))
-            .pr_2()
+            // Room for the scrollbar, which lies over the rows' right end.
+            .pr(Scrollbar::width() + px(4.))
             .gap_1p5()
             .when(selected, |this| this.bg(theme.list_active))
             .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
@@ -989,8 +1010,11 @@ impl FolderTree {
         };
         let theme = cx.theme();
         let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
-        // While searching the sizes are those of the matches: in the search's color.
-        let (size, size_color) = (self.size_shown(tree, node_id), if self.matched.is_some() { theme.primary } else { muted });
+        // While searching sizes and file counts are those of the matches: in
+        // the search's color.
+        let value = self.value_shown(tree, node_id);
+        let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::Files);
+        let value_color = if of_matches { theme.primary } else { muted };
         let icon_color = if node_id == tree.root() || node.parent == tree.root() { muted } else { theme.primary };
         let is_folder = node_id != tree.root() && node.parent != tree.root();
         let drag = DragEntries::from_nodes(tree, vec![node_id]);
@@ -1064,11 +1088,12 @@ impl FolderTree {
             .when(node.repository, |this| this.child(model::repository_mark()))
             .child(
                 div()
+                    .debug_selector(move || format!("tree-value-{ix}"))
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(size_color)
+                    .text_color(value_color)
                     .when(!node.is_complete(), |this| this.italic())
-                    .child(format::bytes(size)),
+                    .child(value),
             )
             .into_any_element()
     }
@@ -1644,5 +1669,64 @@ mod place_tests {
             t.set_filter(None, None, cx);
             assert_eq!(t.size_shown(&shared.borrow(), app), whole);
         });
+    }
+
+    /// Beside each folder: what the folders are sorted by – by name, the
+    /// size; by files, how many (while searching: of the matches); by a
+    /// date, the day. Drawn, the value keeps clear of the scrollbar.
+    #[gpui_kit::test]
+    fn the_column_shows_what_is_sorted_by(cx: &mut TestAppContext) {
+        use super::{Order, SortBy};
+        use crate::model::format_day;
+        use gpui_kit::base::Scrollbar;
+        use platzwart_core::format;
+        use platzwart_core::search::{self, Exclusions, Query, SearchOptions, type_group};
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-column-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, size) in [("alpha/a.bin", 9000), ("alpha/b.rs", 10), ("alpha/c.rs", 10), ("beta/1.txt", 10)] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'x'; size]).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let alpha = scanned.find_path(&root.join("alpha")).unwrap();
+        let node = scanned.node(alpha).clone();
+        let top = scanned.node(scanned.root()).first_child;
+        let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
+        let hits = search::find_by_name(&scanned, top, &Query::new(&options).unwrap().unwrap(), &Exclusions::default(), usize::MAX);
+        let matched = Rc::new(search::matched_below(&scanned, &hits));
+        let shared = Rc::new(std::cell::RefCell::new(scanned));
+
+        let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
+        let by = |by: SortBy| Order { by, descending: by.descending_at_first() };
+        let values = tree.update(cx, |t, cx| {
+            t.set_tree(shared.clone(), cx);
+            let mut values = Vec::new();
+            for order in [SortBy::Name, SortBy::Size, SortBy::Files, SortBy::Modified, SortBy::Created] {
+                t.set_order(by(order), cx);
+                values.push(t.value_shown(&shared.borrow(), alpha));
+            }
+            t.set_filter(None, Some(matched), cx);
+            t.set_order(by(SortBy::Files), cx);
+            values.push(t.value_shown(&shared.borrow(), alpha));
+            t.set_filter(None, None, cx);
+            t.set_order(by(SortBy::Name), cx);
+            values
+        });
+        let size = format::bytes(node.size);
+        let (modified, created) = (format_day(node.newest.max(node.modified)), format_day(node.created));
+        assert_eq!(values, [size.clone(), size, trn!(3, "{n} file", "{n} files"), modified.clone(), created, trn!(2, "{n} file", "{n} files")]);
+        assert!(!modified.is_empty() && !modified.contains(':'), "the day, no time: {modified}");
+
+        cx.run_until_parked();
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let rows = tree.read_with(cx, |t, _| t.rows.len());
+        let drawn: Vec<_> = (0..rows).filter_map(|ix| cx.debug_bounds(format!("tree-value-{ix}").leak())).collect();
+        assert!(!drawn.is_empty(), "values drawn");
+        for bounds in drawn {
+            assert!(bounds.right() <= width - Scrollbar::width(), "{bounds:?} reaches under the scrollbar ({width:?})");
+        }
     }
 }

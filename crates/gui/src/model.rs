@@ -254,6 +254,15 @@ pub fn format_date(unix_seconds: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The day alone, as in [`format_date`]; empty if unknown.
+pub fn format_day(unix_seconds: i64) -> String {
+    let day = crate::i18n::date_format().trim_end_matches(" %H:%M");
+    match chrono::DateTime::from_timestamp(unix_seconds, 0).filter(|_| unix_seconds > 0) {
+        Some(t) => t.with_timezone(&chrono::Local).format(day).to_string(),
+        None => String::new(),
+    }
+}
+
 /// Explorer's date groups ("Today", "Yesterday", …), newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DateGroup {
