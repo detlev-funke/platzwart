@@ -834,7 +834,7 @@ impl FilesPanel {
                     .text_xs()
                     .text_center()
                     .line_clamp(2)
-                    .when(repository, |this| this.text_color(crate::model::repository_color()))
+                    .when(repository, |this| this.text_color(crate::model::repository_color(cx)))
                     .child(name),
             )
             .on_mouse_down(MouseButton::Left, {

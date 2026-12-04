@@ -196,17 +196,19 @@ pub fn extension(name: &str) -> Option<String> {
     name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty()).map(|(_, e)| e.to_lowercase())
 }
 
-/// Folders of Git repositories are named in Git's orange, with a branch mark.
-pub fn repository_color() -> Hsla {
-    rgb(0xF0_50_33).into()
+/// Folders of Git repositories are named in a calm teal, with a branch
+/// mark – not in Git's orange, which looked like a warning. Lighter on
+/// dark backgrounds, darker on light ones, readable on both.
+pub fn repository_color(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() { rgb(0x4E_C9_B0) } else { rgb(0x0E_86_6E) }.into()
 }
 
 /// The branch mark after a repository's name.
-pub fn repository_mark() -> impl IntoElement {
+pub fn repository_mark(cx: &App) -> impl IntoElement {
     gpui_kit::component::Icon::new(IconName::GitBranch)
         .size(rems(0.75))
         .flex_shrink_0()
-        .text_color(repository_color())
+        .text_color(repository_color(cx))
 }
 
 /// A symbol for the entry until (or where) the system icon is not available.
@@ -369,6 +371,48 @@ mod tests {
         assert_eq!(extension("a.TXT").as_deref(), Some("txt"));
         assert_eq!(extension(".bashrc"), None);
         assert_eq!(extension("noext"), None);
+    }
+
+    /// Repositories are named in teal, not in a warning red or orange, and
+    /// readable on the background in light and dark alike (contrast at
+    /// least 4.5 : 1).
+    #[gpui_kit::test]
+    fn repositories_are_teal_and_readable(cx: &mut gpui_kit::TestAppContext) {
+        use super::repository_color;
+        use crate::appearance::{Design, set};
+        use gpui_kit::component::ActiveTheme as _;
+        use gpui_kit::{AppContext as _, Bounds, Context, Hsla, IntoElement, Render, Rgba, Window, WindowBounds, WindowOptions, div, point, px, size};
+
+        struct Blank;
+        impl Render for Blank {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        fn luminance(color: Hsla) -> f32 {
+            let c = Rgba::from(color);
+            let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+
+        cx.update(gpui_kit::init);
+        let window = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(200.), px(100.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Blank)).expect("test window").0
+        });
+        cx.update_window(window, |_, window, cx| {
+            for design in [Design::Light, Design::Dark] {
+                set(design, window, cx);
+                let (color, background) = (repository_color(cx), cx.theme().background);
+                let hue = color.h * 360.;
+                assert!((150. ..=190.).contains(&hue), "{design:?}: teal, not {hue}°");
+                let (a, b) = (luminance(color), luminance(background));
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(contrast >= 4.5, "{design:?}: contrast {contrast}");
+            }
+        })
+        .unwrap();
     }
 }
 

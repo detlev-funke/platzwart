@@ -1363,10 +1363,10 @@ impl TableDelegate for FileList {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .when(node.kind == NodeKind::Link, |this| this.text_color(muted))
-                            .when(node.repository, |this| this.text_color(model::repository_color()))
+                            .when(node.repository, |this| this.text_color(model::repository_color(cx)))
                             .child(format!("{text}{suffix}")),
                     )
-                    .when(node.repository, |this| this.child(model::repository_mark()));
+                    .when(node.repository, |this| this.child(model::repository_mark(cx)));
                 // The lists it is marked for ([^], [1] …).
                 let marks = if node.is_dir() { None } else { crate::marks::badges(&crate::marks::lists_of(&tree.path(node_id)), cx) };
                 h_flex()
