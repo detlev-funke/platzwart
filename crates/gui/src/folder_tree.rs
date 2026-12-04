@@ -1692,7 +1692,7 @@ mod place_tests {
         let scanned = platzwart_core::scan(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         let alpha = scanned.find_path(&root.join("alpha")).unwrap();
-        let node = scanned.node(alpha).clone();
+        let node = scanned.node(alpha);
         let top = scanned.node(scanned.root()).first_child;
         let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let hits = search::find_by_name(&scanned, top, &Query::new(&options).unwrap().unwrap(), &Exclusions::default(), usize::MAX);

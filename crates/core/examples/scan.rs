@@ -33,6 +33,11 @@ fn main() {
         format::seconds(scanner.elapsed()),
         format::count(tree.len() as u64),
     );
+    println!(
+        "Index: {} on the heap, {:.1} bytes per entry",
+        format::bytes(tree.heap_bytes() as u64),
+        tree.heap_bytes() as f64 / tree.len().max(1) as f64
+    );
     for top in tree.live_children(tree.root()) {
         println!("{}  {}", tree.display_name(top), format::bytes(tree.node(top).size));
         for id in largest(&tree, top, 8) {

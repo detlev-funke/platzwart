@@ -1,9 +1,16 @@
 //! A compact file-system index that grows while a scan runs.
 //!
-//! All nodes live in one `Vec`, all names in one `String`. A directory's
-//! children are stored next to each other, so they are simply the range
-//! `first_child..first_child + child_count`. That keeps millions of entries at
-//! roughly 60 bytes each.
+//! Every entry – file, folder or link – has one row of 32 bytes in `rows`;
+//! a folder has a second one of 28 bytes in `folders` with what only
+//! folders need: where its children are, how many files and folders lie
+//! below it, its newest change, how far its scan got. Most entries are
+//! files, so an entry takes about 35 bytes plus its name. All names live in
+//! one `String`. A directory's children are stored next to each other, so
+//! they are simply the range `first_child..first_child + child_count`.
+//!
+//! The tables grow by a quarter at a time (not double, as `Vec` would, which
+//! leaves up to half of it unused) and give back what is left over once the
+//! scan is complete.
 //!
 //! The scanner never touches the tree. It sends one [`Listing`] per directory,
 //! and the owner of the tree [`apply`](FsTree::apply)s them, which adds the
@@ -46,13 +53,12 @@ pub enum DirState {
     Complete,
 }
 
-#[derive(Clone, Debug)]
+/// An entry as the views see it – a copy, put together from its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
     pub parent: NodeId,
     pub first_child: NodeId,
     pub child_count: u32,
-    name_offset: u32,
-    name_len: u32,
     pub kind: NodeKind,
     pub state: DirState,
     /// The directory, or something below it, could not be read completely.
@@ -78,8 +84,6 @@ pub struct Node {
     pub created: i64,
     /// Newest modification of the entry or anything below it; 0 if unknown.
     pub newest: i64,
-    /// Subdirectories not yet complete.
-    pending_subdirs: u32,
 }
 
 impl Node {
@@ -96,9 +100,104 @@ impl Node {
     }
 }
 
+/// `Row::flags`: deleted after the scan.
+const REMOVED: u8 = 1;
+/// `Row::flags`: left out by the exclusions.
+const HIDDEN: u8 = 2;
+/// `Folder::flags`: something below could not be read.
+const HAS_ERRORS: u8 = 1;
+/// `Folder::flags`: holds a `.git` entry.
+const REPOSITORY: u8 = 2;
+/// `Row::folder` of files and links.
+const NO_FOLDER: u32 = u32::MAX;
+
+/// One per entry: 32 bytes.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    parent: NodeId,
+    name_offset: u32,
+    /// Its row in `folders`; [`NO_FOLDER`] for files and links.
+    folder: u32,
+    name_len: u16,
+    kind: NodeKind,
+    /// [`REMOVED`], [`HIDDEN`].
+    flags: u8,
+    /// A file's size; a folder's total of what lies below it (and is not
+    /// hidden).
+    size: u64,
+    /// Seconds since 1970 (UTC) – until 2106; 0 if unknown or earlier.
+    modified: u32,
+    created: u32,
+}
+
+impl Row {
+    fn removed(&self) -> bool {
+        self.flags & REMOVED != 0
+    }
+
+    fn hidden(&self) -> bool {
+        self.flags & HIDDEN != 0
+    }
+
+    fn set(&mut self, flag: u8, on: bool) {
+        if on {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+    }
+}
+
+/// What only a folder needs: 28 bytes.
+#[derive(Clone, Copy, Debug)]
+struct Folder {
+    first_child: NodeId,
+    child_count: u32,
+    /// Subdirectories not yet complete.
+    pending_subdirs: u32,
+    /// Files and folders below it (that are not hidden). Fewer than there
+    /// can be entries, so 32 bits are enough.
+    files: u32,
+    dirs: u32,
+    /// Newest modification of anything below it, like `Row::modified`.
+    newest: u32,
+    state: DirState,
+    /// [`HAS_ERRORS`], [`REPOSITORY`].
+    flags: u8,
+}
+
+impl Folder {
+    fn new(modified: u32) -> Self {
+        Self { first_child: 0, child_count: 0, pending_subdirs: 0, files: 0, dirs: 0, newest: modified, state: DirState::Pending, flags: 0 }
+    }
+
+    fn children(&self) -> Range<NodeId> {
+        self.first_child..self.first_child + self.child_count
+    }
+}
+
+/// A time as stored: seconds since 1970 in 32 bits (until 2106); earlier
+/// ones count as unknown.
+fn stamp(seconds: i64) -> u32 {
+    seconds.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// A count as stored (see `Folder::files`).
+fn narrow(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Room for `more` in `table`: a quarter more at a time, not twice as much.
+fn grow<T>(table: &mut Vec<T>, more: usize) {
+    if table.capacity() - table.len() < more {
+        table.reserve_exact((table.len() / 4).max(more).max(1024));
+    }
+}
+
 #[derive(Debug)]
 pub struct FsTree {
-    nodes: Vec<Node>,
+    rows: Vec<Row>,
+    folders: Vec<Folder>,
     names: String,
     /// Display names of the top-level entries (drive labels).
     labels: Vec<String>,
@@ -123,7 +222,8 @@ impl FsTree {
     /// Root `i` gets directory token `i`.
     pub fn new<'a>(roots: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Self {
         let mut tree = Self {
-            nodes: Vec::new(),
+            rows: Vec::new(),
+            folders: Vec::new(),
             names: String::new(),
             labels: Vec::new(),
             tokens: Vec::new(),
@@ -135,15 +235,15 @@ impl FsTree {
             structure: 0,
         };
         tree.push(NO_NODE, "", NodeKind::Dir, 0, 0, 0);
-        let first = tree.nodes.len() as NodeId;
+        let first = tree.rows.len() as NodeId;
         for (path, label) in roots {
             let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0, 0);
             tree.tokens.push(id);
             tree.labels.push(label.to_string());
         }
-        let count = tree.nodes.len() as u32 - first;
+        let count = tree.rows.len() as u32 - first;
         tree.next_token.store(count, Ordering::Relaxed);
-        let root = &mut tree.nodes[0];
+        let root = &mut tree.folders[0];
         root.first_child = first;
         root.child_count = count;
         root.pending_subdirs = count;
@@ -152,56 +252,78 @@ impl FsTree {
     }
 
     fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64, created: i64) -> NodeId {
-        let id = NodeId::try_from(self.nodes.len()).expect("more than 4 billion entries");
+        let id = NodeId::try_from(self.rows.len()).expect("more than 4 billion entries");
+        // A single name never comes near 64 KiB; a longer one is cut (at a
+        // character's border).
+        let mut len = name.len().min(usize::from(u16::MAX));
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
         let name_offset = u32::try_from(self.names.len()).expect("name pool exceeds 4 GiB");
-        self.names.push_str(name);
-        self.nodes.push(Node {
-            parent,
-            first_child: 0,
-            child_count: 0,
-            name_offset,
-            name_len: name.len() as u32,
-            kind,
-            state: if kind == NodeKind::Dir { DirState::Pending } else { DirState::Complete },
-            has_errors: false,
-            removed: false,
-            hidden: false,
-            repository: false,
-            size,
-            files: 0,
-            dirs: 0,
-            modified,
-            created,
-            newest: modified,
-            pending_subdirs: 0,
-        });
+        if self.names.capacity() - self.names.len() < len {
+            self.names.reserve_exact((self.names.len() / 4).max(len).max(64 * 1024));
+        }
+        self.names.push_str(&name[..len]);
+        let modified = stamp(modified);
+        let folder = if kind == NodeKind::Dir {
+            grow(&mut self.folders, 1);
+            self.folders.push(Folder::new(modified));
+            (self.folders.len() - 1) as u32
+        } else {
+            NO_FOLDER
+        };
+        grow(&mut self.rows, 1);
+        self.rows.push(Row { parent, name_offset, folder, name_len: len as u16, kind, flags: 0, size, modified, created: stamp(created) });
         id
+    }
+
+    fn row(&self, id: NodeId) -> &Row {
+        &self.rows[id as usize]
+    }
+
+    /// The folder row of `id`, if it is a folder.
+    fn folder(&self, id: NodeId) -> Option<&Folder> {
+        self.folders.get(self.rows[id as usize].folder as usize)
+    }
+
+    /// The folder row of `id`, which must be a folder.
+    fn folder_mut(&mut self, id: NodeId) -> &mut Folder {
+        let ix = self.rows[id as usize].folder as usize;
+        &mut self.folders[ix]
+    }
+
+    /// The newest change of `id` or anything below it.
+    fn newest_of(&self, id: NodeId) -> u32 {
+        self.folder(id).map_or(self.row(id).modified, |f| f.newest)
     }
 
     /// Add one directory's entries. Listings for unknown or already listed
     /// directories are ignored.
     pub fn apply(&mut self, listing: Listing) {
         let Some(&id) = self.tokens.get(listing.token as usize) else { return };
-        if id == NO_NODE || self.nodes[id as usize].state != DirState::Pending {
+        if id == NO_NODE || self.folder(id).is_none_or(|f| f.state != DirState::Pending) {
             return;
         }
-        if self.ancestors_and_self(id).any(|a| self.nodes[a as usize].removed) {
+        if self.ancestors_and_self(id).any(|a| self.row(a).removed()) {
             return;
         }
 
-        let first = self.nodes.len() as NodeId;
+        let first = self.rows.len() as NodeId;
         let count = listing.entries.len() as u32;
-        let parent_hidden = self.nodes[id as usize].hidden;
+        grow(&mut self.rows, listing.entries.len());
+        let parent_hidden = self.row(id).hidden();
         // Sizes and counts only include entries the exclusions leave visible.
         let (mut bytes, mut files, mut visible_dirs, mut subdirs) = (0u64, 0u64, 0u64, 0u32);
         let mut repository = false;
+        let mut newest = 0u32;
         for entry in listing.entries {
             repository |= entry.name == ".git";
             let is_dir = entry.kind == NodeKind::Dir;
             let hidden = parent_hidden
                 || self.filter.as_ref().is_some_and(|f| f.excludes(&entry.name, is_dir, entry.size));
             let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
-            self.nodes[child as usize].hidden = hidden;
+            self.rows[child as usize].set(HIDDEN, hidden);
+            newest = newest.max(stamp(entry.modified));
             match entry.subdir {
                 Some(token) => {
                     let ix = token as usize;
@@ -220,21 +342,21 @@ impl FsTree {
             }
         }
 
-        let node = &mut self.nodes[id as usize];
-        node.first_child = first;
-        node.child_count = count;
-        node.state = DirState::Listed;
-        node.pending_subdirs = subdirs;
-        node.repository = repository;
-        let dirs = visible_dirs;
+        let folder = self.folder_mut(id);
+        folder.first_child = first;
+        folder.child_count = count;
+        folder.state = DirState::Listed;
+        folder.pending_subdirs = subdirs;
+        if repository {
+            folder.flags |= REPOSITORY;
+        }
 
         // The newest change below spreads up while it is newer than what the
         // ancestors already know (an ancestor is never older than its child).
-        let newest = self.nodes[first as usize..].iter().map(|n| n.newest).max().unwrap_or(0);
         let mut ancestor = id;
-        while ancestor != NO_NODE && self.nodes[ancestor as usize].newest < newest {
-            self.nodes[ancestor as usize].newest = newest;
-            ancestor = self.nodes[ancestor as usize].parent;
+        while ancestor != NO_NODE && self.newest_of(ancestor) < newest {
+            self.folder_mut(ancestor).newest = newest;
+            ancestor = self.row(ancestor).parent;
         }
 
         let failed = listing.errors > 0;
@@ -242,12 +364,16 @@ impl FsTree {
         // A hidden folder counts for nothing above it.
         let mut ancestor = if parent_hidden { NO_NODE } else { id };
         while ancestor != NO_NODE {
-            let n = &mut self.nodes[ancestor as usize];
-            n.size += bytes;
-            n.files += files;
-            n.dirs += dirs;
-            n.has_errors |= failed;
-            ancestor = n.parent;
+            let row = &mut self.rows[ancestor as usize];
+            row.size += bytes;
+            let (folder, parent) = (row.folder as usize, row.parent);
+            let f = &mut self.folders[folder];
+            f.files = narrow(u64::from(f.files) + files);
+            f.dirs = narrow(u64::from(f.dirs) + visible_dirs);
+            if failed {
+                f.flags |= HAS_ERRORS;
+            }
+            ancestor = parent;
         }
 
         if subdirs == 0 {
@@ -275,54 +401,59 @@ impl FsTree {
     /// Parents always come before their children in the arena, so one pass
     /// forward (hiding) and one backward (summing) are enough.
     fn recount(&mut self) {
-        let Self { nodes, names, filter, .. } = self;
-        for i in 0..nodes.len() {
-            let parent = nodes[i].parent;
+        let Self { rows, folders, names, filter, .. } = self;
+        for i in 0..rows.len() {
+            let parent = rows[i].parent;
             let top_level = parent == NO_NODE || parent == 0;
             let hidden = !top_level
-                && (nodes[parent as usize].hidden
+                && (rows[parent as usize].hidden()
                     || filter.as_ref().is_some_and(|f| {
-                        let n = &nodes[i];
-                        let start = n.name_offset as usize;
-                        let name = &names[start..start + n.name_len as usize];
-                        f.excludes_node(i as NodeId, name, n.is_dir(), n.size)
+                        let row = &rows[i];
+                        let start = row.name_offset as usize;
+                        let name = &names[start..start + usize::from(row.name_len)];
+                        f.excludes_node(i as NodeId, name, row.kind == NodeKind::Dir, row.size)
                     }));
-            let node = &mut nodes[i];
-            node.hidden = hidden;
-            if node.is_dir() {
-                node.size = 0;
-                node.files = 0;
-                node.dirs = 0;
+            let row = &mut rows[i];
+            row.set(HIDDEN, hidden);
+            if let Some(folder) = folders.get_mut(row.folder as usize) {
+                row.size = 0;
+                folder.files = 0;
+                folder.dirs = 0;
             }
         }
-        for i in (1..nodes.len()).rev() {
-            let node = &nodes[i];
-            if node.removed || node.hidden {
+        for i in (1..rows.len()).rev() {
+            let row = rows[i];
+            if row.removed() || row.hidden() {
                 continue;
             }
-            let (size, files, dirs) = match node.kind {
+            let (size, files, dirs) = match row.kind {
                 // Drives are not counted as folders of the virtual root.
-                NodeKind::Dir => (node.size, node.files, node.dirs + u64::from(node.parent != 0)),
-                NodeKind::File => (node.size, 1, 0),
+                NodeKind::Dir => {
+                    let f = &folders[row.folder as usize];
+                    (row.size, u64::from(f.files), u64::from(f.dirs) + u64::from(row.parent != 0))
+                }
+                NodeKind::File => (row.size, 1, 0),
                 NodeKind::Link => (0, 0, 0),
             };
-            let parent = node.parent as usize;
-            let parent = &mut nodes[parent];
+            let parent = &mut rows[row.parent as usize];
             parent.size += size;
-            parent.files += files;
-            parent.dirs += dirs;
+            let f = &mut folders[parent.folder as usize];
+            f.files = narrow(u64::from(f.files) + files);
+            f.dirs = narrow(u64::from(f.dirs) + dirs);
         }
     }
 
-    /// Mark `id` complete and every ancestor whose last open subdirectory it was.
+    /// Mark `id` complete and every ancestor whose last open subdirectory it
+    /// was. Once all is complete, the tables give back their spare room.
     fn complete(&mut self, mut id: NodeId) {
         loop {
-            self.nodes[id as usize].state = DirState::Complete;
-            let parent = self.nodes[id as usize].parent;
+            self.folder_mut(id).state = DirState::Complete;
+            let parent = self.row(id).parent;
             if parent == NO_NODE {
+                self.shrink();
                 return;
             }
-            let p = &mut self.nodes[parent as usize];
+            let p = self.folder_mut(parent);
             p.pending_subdirs -= 1;
             if p.pending_subdirs > 0 || p.state != DirState::Listed {
                 return;
@@ -331,29 +462,52 @@ impl FsTree {
         }
     }
 
+    /// Give back the room the tables took for growing.
+    fn shrink(&mut self) {
+        self.rows.shrink_to_fit();
+        self.folders.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.tokens.shrink_to_fit();
+    }
+
+    /// The totals `id` adds to its parent: size, files, folders.
+    fn weight(&self, id: NodeId) -> (u64, u64, u64) {
+        let row = self.row(id);
+        match (row.kind, self.folder(id)) {
+            (NodeKind::Dir, Some(f)) => (row.size, u64::from(f.files), u64::from(f.dirs) + 1),
+            (NodeKind::File, _) => (row.size, 1, 0),
+            _ => (row.size, 0, 0),
+        }
+    }
+
+    /// Takes `size`, `files` and `dirs` off `from` and every folder above it.
+    fn subtract(&mut self, from: NodeId, (size, files, dirs): (u64, u64, u64)) {
+        let mut ancestor = from;
+        while ancestor != NO_NODE {
+            let row = &mut self.rows[ancestor as usize];
+            row.size = row.size.saturating_sub(size);
+            let (folder, parent) = (row.folder as usize, row.parent);
+            let f = &mut self.folders[folder];
+            f.files = f.files.saturating_sub(narrow(files));
+            f.dirs = f.dirs.saturating_sub(narrow(dirs));
+            ancestor = parent;
+        }
+    }
+
     /// After a delete on disk: hide `id` and take its size out of every ancestor.
     pub fn remove(&mut self, id: NodeId) {
-        if id == 0 || self.nodes[id as usize].removed {
+        if id == 0 || self.row(id).removed() {
             return;
         }
-        let node = &mut self.nodes[id as usize];
-        node.removed = true;
-        let is_dir = node.is_dir();
-        let size = node.size;
-        let files = node.files + u64::from(node.kind == NodeKind::File);
-        let dirs = node.dirs + u64::from(is_dir);
+        self.rows[id as usize].set(REMOVED, true);
+        let row = *self.row(id);
         // A hidden entry was never counted.
-        let mut ancestor = if node.hidden { NO_NODE } else { node.parent };
-        while ancestor != NO_NODE {
-            let n = &mut self.nodes[ancestor as usize];
-            n.size = n.size.saturating_sub(size);
-            n.files = n.files.saturating_sub(files);
-            n.dirs = n.dirs.saturating_sub(dirs);
-            ancestor = n.parent;
+        if !row.hidden() {
+            self.subtract(row.parent, self.weight(id));
         }
         // A directory still being scanned will never finish now; let its
         // parent stop waiting for it.
-        if is_dir && !self.nodes[id as usize].is_complete() {
+        if self.folder(id).is_some_and(|f| f.state != DirState::Complete) {
             self.complete(id);
         }
         self.version += 1;
@@ -363,26 +517,26 @@ impl FsTree {
     /// A file changed outside the app: its new size and time. The totals
     /// above it follow.
     pub fn update_file(&mut self, id: NodeId, size: u64, modified: i64) {
-        let node = &mut self.nodes[id as usize];
-        if node.kind != NodeKind::File || node.removed || (node.size == size && node.modified == modified) {
+        let modified = stamp(modified);
+        let row = &mut self.rows[id as usize];
+        if row.kind != NodeKind::File || row.removed() || (row.size == size && row.modified == modified) {
             return;
         }
-        let old = node.size;
-        node.size = size;
-        node.modified = modified;
-        node.newest = modified;
-        let (hidden, parent) = (node.hidden, node.parent);
+        let old = row.size;
+        row.size = size;
+        row.modified = modified;
+        let (hidden, parent) = (row.hidden(), row.parent);
         // A hidden entry was never counted.
         let mut ancestor = if hidden { NO_NODE } else { parent };
         while ancestor != NO_NODE {
-            let n = &mut self.nodes[ancestor as usize];
-            n.size = n.size.saturating_sub(old) + size;
-            ancestor = n.parent;
+            let row = &mut self.rows[ancestor as usize];
+            row.size = row.size.saturating_sub(old) + size;
+            ancestor = row.parent;
         }
         let mut ancestor = parent;
-        while ancestor != NO_NODE && self.nodes[ancestor as usize].newest < modified {
-            self.nodes[ancestor as usize].newest = modified;
-            ancestor = self.nodes[ancestor as usize].parent;
+        while ancestor != NO_NODE && self.newest_of(ancestor) < modified {
+            self.folder_mut(ancestor).newest = modified;
+            ancestor = self.row(ancestor).parent;
         }
         self.version += 1;
     }
@@ -403,35 +557,30 @@ impl FsTree {
     /// scanned again, and return the token its new listing must carry.
     /// Returns `None` for files and for directories still being scanned.
     pub fn reset_dir(&mut self, id: NodeId) -> Option<DirToken> {
-        let node = &self.nodes[id as usize];
-        if !node.is_dir() || !node.is_complete() || node.removed || id == 0 {
+        let folder = *self.folder(id)?;
+        if folder.state != DirState::Complete || self.row(id).removed() || id == 0 {
             return None;
         }
-        let (size, files, dirs) = (node.size, node.files, node.dirs);
-        for child in node.children() {
-            self.nodes[child as usize].removed = true;
+        // What lies below it goes – from it and from every folder above.
+        let below = (self.row(id).size, u64::from(folder.files), u64::from(folder.dirs));
+        for child in folder.children() {
+            self.rows[child as usize].set(REMOVED, true);
         }
-        for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
-            let n = &mut self.nodes[ancestor as usize];
-            n.size = n.size.saturating_sub(size);
-            n.files = n.files.saturating_sub(files);
-            n.dirs = n.dirs.saturating_sub(dirs);
-        }
-        let node = &mut self.nodes[id as usize];
-        node.first_child = 0;
-        node.child_count = 0;
-        node.has_errors = false;
-        node.repository = false;
-        node.state = DirState::Pending;
+        self.subtract(id, below);
+        let f = self.folder_mut(id);
+        f.first_child = 0;
+        f.child_count = 0;
+        f.flags = 0;
+        f.state = DirState::Pending;
 
         // Every ancestor that was complete waits for this directory again.
         let mut child = id;
         loop {
-            let parent = self.nodes[child as usize].parent;
+            let parent = self.row(child).parent;
             if parent == NO_NODE {
                 break;
             }
-            let p = &mut self.nodes[parent as usize];
+            let p = self.folder_mut(parent);
             p.pending_subdirs += 1;
             if p.state != DirState::Complete {
                 break;
@@ -454,10 +603,12 @@ impl FsTree {
     /// After a rename on disk: give `id` its new name.
     pub fn rename(&mut self, id: NodeId, new_name: &str) {
         let name_offset = u32::try_from(self.names.len()).expect("name pool exceeds 4 GiB");
-        self.names.push_str(new_name);
-        let node = &mut self.nodes[id as usize];
-        node.name_offset = name_offset;
-        node.name_len = new_name.len() as u32;
+        let len = new_name.len().min(usize::from(u16::MAX));
+        let len = (0..=len).rev().find(|&l| new_name.is_char_boundary(l)).unwrap_or(0);
+        self.names.push_str(&new_name[..len]);
+        let row = &mut self.rows[id as usize];
+        row.name_offset = name_offset;
+        row.name_len = len as u16;
         self.version += 1;
         self.structure += 1;
     }
@@ -465,17 +616,15 @@ impl FsTree {
     /// `id`, its parent, and so on up to the virtual root.
     pub fn ancestors_and_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors((id != NO_NODE).then_some(id), |&a| {
-            let parent = self.nodes[a as usize].parent;
+            let parent = self.rows[a as usize].parent;
             (parent != NO_NODE).then_some(parent)
         })
     }
 
     /// Children that have not been removed or hidden by the exclusions.
     pub fn live_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        self.node(id).children().filter(|&c| {
-            let n = &self.nodes[c as usize];
-            !n.removed && !n.hidden
-        })
+        let children = self.folder(id).map_or(0..0, Folder::children);
+        children.filter(|&c| self.rows[c as usize].flags & (REMOVED | HIDDEN) == 0)
     }
 
     /// The virtual root above all scanned drives or folders.
@@ -495,26 +644,65 @@ impl FsTree {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.nodes[0].is_complete()
+        self.folders[0].state == DirState::Complete
     }
 
     pub fn len(&self) -> usize {
-        self.nodes.len()
+        self.rows.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.len() <= 1
+        self.rows.len() <= 1
     }
 
-    pub fn node(&self, id: NodeId) -> &Node {
-        &self.nodes[id as usize]
+    /// The entry `id`, put together from its rows.
+    pub fn node(&self, id: NodeId) -> Node {
+        let row = self.row(id);
+        let modified = i64::from(row.modified);
+        let mut node = Node {
+            parent: row.parent,
+            first_child: 0,
+            child_count: 0,
+            kind: row.kind,
+            state: DirState::Complete,
+            has_errors: false,
+            removed: row.removed(),
+            hidden: row.hidden(),
+            repository: false,
+            size: row.size,
+            files: 0,
+            dirs: 0,
+            modified,
+            created: i64::from(row.created),
+            newest: modified,
+        };
+        if let Some(f) = self.folder(id) {
+            node.first_child = f.first_child;
+            node.child_count = f.child_count;
+            node.state = f.state;
+            node.has_errors = f.flags & HAS_ERRORS != 0;
+            node.repository = f.flags & REPOSITORY != 0;
+            node.files = u64::from(f.files);
+            node.dirs = u64::from(f.dirs);
+            node.newest = i64::from(f.newest);
+        }
+        node
+    }
+
+    /// What the index holds on the heap: the room its tables have taken.
+    pub fn heap_bytes(&self) -> usize {
+        self.rows.capacity() * std::mem::size_of::<Row>()
+            + self.folders.capacity() * std::mem::size_of::<Folder>()
+            + self.names.capacity()
+            + self.tokens.capacity() * std::mem::size_of::<NodeId>()
+            + self.labels.iter().map(String::capacity).sum::<usize>()
     }
 
     /// The name as on disk. For a top-level entry this is its full path.
     pub fn name(&self, id: NodeId) -> &str {
-        let node = &self.nodes[id as usize];
-        let start = node.name_offset as usize;
-        &self.names[start..start + node.name_len as usize]
+        let row = self.row(id);
+        let start = row.name_offset as usize;
+        &self.names[start..start + usize::from(row.name_len)]
     }
 
     /// The name to show: drive labels for top-level entries.
@@ -522,7 +710,7 @@ impl FsTree {
         if id == 0 {
             return if cfg!(windows) { "This PC" } else { "Computer" };
         }
-        let top = self.nodes[0].first_child;
+        let top = self.folders[0].first_child;
         match id.checked_sub(top) {
             Some(i) if (i as usize) < self.labels.len() => &self.labels[i as usize],
             _ => self.name(id),
@@ -535,30 +723,25 @@ impl FsTree {
         let mut current = id;
         while current != NO_NODE && current != 0 {
             parts.push(self.name(current));
-            current = self.node(current).parent;
+            current = self.row(current).parent;
         }
         parts.iter().rev().collect()
     }
 
     /// Share of the parent's size, between 0.0 and 1.0. The root is 1.0.
     pub fn share_of_parent(&self, id: NodeId) -> f64 {
-        let node = self.node(id);
-        if node.parent == NO_NODE {
+        let row = self.row(id);
+        if row.parent == NO_NODE {
             return 1.0;
         }
-        let parent_size = self.node(node.parent).size;
-        if parent_size == 0 {
-            0.0
-        } else {
-            node.size as f64 / parent_size as f64
-        }
+        let parent_size = self.row(row.parent).size;
+        if parent_size == 0 { 0.0 } else { row.size as f64 / parent_size as f64 }
     }
 
     /// The node for a path, if that part of the tree has been listed already.
     /// Compares case-insensitively on Windows and macOS.
     pub fn find_path(&self, path: &Path) -> Option<NodeId> {
-        let (mut id, rest) = self
-            .node(0)
+        let (mut id, rest) = self.folders[0]
             .children()
             .filter_map(|top| strip_prefix(path, Path::new(self.name(top))).map(|r| (top, r)))
             .min_by_key(|(_, rest)| rest.len())?;
@@ -776,5 +959,46 @@ mod tests {
         // Its listing arriving later changes nothing.
         tree.apply(Listing { token: 1, entries: vec![file("late", 99)], errors: 0 });
         assert_eq!(tree.node(0).size, 10);
+    }
+
+    /// A file takes one row of 32 bytes, a folder another 28 bytes on top;
+    /// once the scan is complete the tables hold no spare room.
+    #[test]
+    fn rows_stay_small() {
+        assert_eq!(std::mem::size_of::<Row>(), 32);
+        assert!(std::mem::size_of::<Folder>() <= 28, "{}", std::mem::size_of::<Folder>());
+
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        let mut entries = vec![dir("a", 1)];
+        entries.extend((0..5000).map(|i| file(&format!("datei-{i}.txt"), i)));
+        tree.apply(Listing { token: 0, entries, errors: 0 });
+        tree.apply(Listing { token: 1, entries: vec![file("x", 1)], errors: 0 });
+        assert!(tree.is_complete());
+        assert_eq!(tree.rows.capacity(), tree.rows.len(), "given back");
+        assert_eq!(tree.names.capacity(), tree.names.len());
+        let per_entry = tree.heap_bytes() as f64 / tree.len() as f64;
+        assert!(per_entry < 48.0, "{per_entry} bytes per entry");
+    }
+
+    /// Times are kept in 32 bits: from 1970 to 2106; earlier ones count as
+    /// unknown. A file is its own newest change.
+    #[test]
+    fn times_in_32_bits() {
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        let at = |mut e: Entry, modified: i64, created: i64| {
+            e.modified = modified;
+            e.created = created;
+            e
+        };
+        tree.apply(Listing { token: 0, entries: vec![at(file("alt", 1), -5, -1), at(file("fern", 1), i64::MAX, 1_700_000_000)], errors: 0 });
+        let (alt, fern) = (2, 3);
+        assert_eq!((tree.node(alt).modified, tree.node(alt).created), (0, 0));
+        assert_eq!((tree.node(fern).modified, tree.node(fern).created), (i64::from(u32::MAX), 1_700_000_000));
+        assert_eq!(tree.node(fern).newest, tree.node(fern).modified);
+        tree.update_file(alt, 7, 1_800_000_000);
+        assert_eq!((tree.node(alt).size, tree.node(alt).newest), (7, 1_800_000_000));
+        assert_eq!(tree.node(0).size, 8);
     }
 }
