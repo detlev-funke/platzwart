@@ -23,6 +23,8 @@ use gpui_kit::component::{Icon, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::dialog_choices::{Choice, Choices, WithChoices as _};
+
 /// Platzwart's own entries in the menu, each of which can be hidden.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Own {
@@ -666,7 +668,10 @@ fn choose_program(window: &mut Window, cx: &mut App) {
             let _ = cx.update(|window, cx| match add_program(&path) {
                 Ok(()) => load_pictures(cx),
                 Err(error) => {
-                    window.open_alert_dialog(cx, move |alert, _, _| alert.title(tr!("Add a program …")).description(error.clone()));
+                    let ok = Choices::new(vec![Choice::cancel(tr!("OK"))], 0, cx);
+                    window.open_alert_dialog(cx, move |alert, window, cx| {
+                        alert.title(tr!("Add a program …")).description(error.clone()).choices(&ok, window, cx)
+                    });
                 }
             });
         })

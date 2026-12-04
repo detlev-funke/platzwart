@@ -23,6 +23,7 @@ use gpui_kit::*;
 use platzwart_core::{browse, format};
 
 use crate::chip_help::Look;
+use crate::dialog_choices::{Choice, Choices, WithChoices as _};
 use crate::search_chips::ChipKind;
 
 /// A tile's width, and the room between tiles.
@@ -241,19 +242,17 @@ fn features() -> [Feature; FEATURES] {
 /// The dialog. `Esc`, the button or a click beside it closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
     let overview = cx.new(Overview::new);
-    window.open_dialog(cx, move |dialog, window, _| {
+    let choices = Choices::new(vec![Choice::cancel(tr!("Let’s go"))], 0, cx);
+    let button = choices.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
         let columns = columns(window.viewport_size().width);
         dialog
             .title(tr!("What Platzwart can do"))
             .w(px(columns as f32 * TILE + (columns - 1) as f32 * GAP + 48.))
             .child(overview.clone())
-            .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .child(Button::new("overview-close").primary().label(tr!("Let’s go")).on_click(|_, window, cx| window.close_dialog(cx))),
-            )
+            .choices(&button, window, cx)
     });
+    choices.focus_main(window, cx);
 }
 
 /// At the start: the overview, if it is due – at the first start only.

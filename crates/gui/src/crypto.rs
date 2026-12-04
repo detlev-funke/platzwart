@@ -7,11 +7,13 @@ use std::sync::LazyLock;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use platzwart_archive::gpg::{Gpg, Key};
 
 /// The installed GnuPG, looked for once.
@@ -306,40 +308,30 @@ impl Render for KeyManager {
 /// Opens "GnuPG keys"; `on_changed` runs after every change.
 pub fn open_key_manager(window: &mut Window, cx: &mut App, on_changed: OnChanged) {
     let manager = cx.new(|cx| KeyManager::new(on_changed, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(tr!("GnuPG keys"))
-            .w(px(620.))
-            .child(manager.clone())
-            .footer(h_flex().w_full().justify_end().child(Button::new("keys-close").label(tr!("Close")).on_click(|_, window, cx| window.close_dialog(cx))))
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Close"))], 0, cx);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog.title(tr!("GnuPG keys")).w(px(620.)).child(manager.clone()).choices(&choices, window, cx)
     });
 }
 
 /// Asks for a password; `on_ok` gets it (Enter or "OK").
 pub fn ask_password(title: String, note: String, window: &mut Window, cx: &mut App, on_ok: OnPassword) {
     let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr!("Password")));
+    // Without a password the dialog stays.
     let confirm = {
         let input = input.clone();
-        Rc::new(move |window: &mut Window, cx: &mut App| {
+        move |window: &mut Window, cx: &mut App| {
             let password = input.read(cx).value().to_string();
             if password.is_empty() {
                 return;
             }
             window.close_dialog(cx);
             on_ok(password, window, cx);
-        })
+        }
     };
-    let enter = confirm.clone();
-    window
-        .subscribe(&input, cx, move |_, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                enter(window, cx);
-            }
-        })
-        .detach();
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("OK"), Kind::Plain, confirm)], 1, cx);
     let dialog_input = input.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let ok = confirm.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
         dialog
             .title(title.clone())
             .w(px(420.))
@@ -349,14 +341,7 @@ pub fn ask_password(title: String, note: String, window: &mut Window, cx: &mut A
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
                     .child(Input::new(&dialog_input)),
             )
-            .footer(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .justify_end()
-                    .child(Button::new("password-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("password-ok").primary().label(tr!("OK")).on_click(move |_, window, cx| ok(window, cx))),
-            )
+            .choices(&choices, window, cx)
     });
     window.focus(&input.focus_handle(cx), cx);
 }

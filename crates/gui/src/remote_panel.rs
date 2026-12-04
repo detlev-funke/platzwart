@@ -23,6 +23,7 @@ use gpui_kit::*;
 use platzwart_core::format;
 use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_hosts_file, parent};
 
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::model::DragEntries;
 
 /// The local folder downloads go to (the one the app shows).
@@ -160,8 +161,13 @@ impl RemotePanel {
         self.state = State::Failed(tr!("The host's key was not confirmed.").into());
         let weak = cx.entity().downgrade();
         let address = self.profile.address();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (weak, credentials) = (weak.clone(), credentials.clone());
+        let trust = move |_: &mut Window, cx: &mut App| {
+            let credentials = Credentials { trust_new_host: true, ..credentials.clone() };
+            weak.update(cx, |this, cx| this.connect_later(credentials, cx)).ok();
+        };
+        let choices = Choices::new(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Trust and connect"), Kind::Plain, trust)], 1, cx);
+        let buttons = choices.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
             dialog
                 .title(tr!("Unknown host"))
                 .w(px(520.))
@@ -175,19 +181,9 @@ impl RemotePanel {
                             "If it matches the host's (ask its administrator), it is remembered in ~/.ssh/known_hosts – also for ssh."
                         ))),
                 )
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("trust-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("trust-ok").primary().label(tr!("Trust and connect")).on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let credentials = Credentials { trust_new_host: true, ..credentials.clone() };
-                            weak.update(cx, |this, cx| this.connect_later(credentials, cx)).ok();
-                        })),
-                )
+                .choices(&buttons, window, cx)
         });
+        choices.focus_main(window, cx);
     }
 
     /// Password (`key: None`) or the passphrase of `key`.
@@ -459,34 +455,25 @@ impl RemotePanel {
             [one] => tr!("Delete “{name}” on the host? This cannot be undone.", name = one.name),
             many => trn!(many.len(), "Delete {n} item on the host? This cannot be undone.", "Delete {n} items on the host? This cannot be undone."),
         };
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (weak, entries) = (weak.clone(), entries.clone());
-            dialog
-                .title(tr!("Delete"))
-                .w(px(420.))
-                .child(div().text_sm().child(what.clone()))
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("remote-delete-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("remote-delete-ok").danger().label(tr!("Delete")).on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let entries = entries.clone();
-                            weak.update(cx, |this, cx| {
-                                let Some(session) = this.session.clone() else { return };
-                                this.run(
-                                    tr!("Deleting …"),
-                                    cx,
-                                    move || entries.iter().try_for_each(|e| session.remove(&e.path, e.is_dir)),
-                                    |this, (), cx| this.refresh(cx),
-                                );
-                            })
-                            .ok();
-                        })),
-                )
+        let remove = move |_: &mut Window, cx: &mut App| {
+            let entries = entries.clone();
+            weak.update(cx, |this, cx| {
+                let Some(session) = this.session.clone() else { return };
+                this.run(
+                    tr!("Deleting …"),
+                    cx,
+                    move || entries.iter().try_for_each(|e| session.remove(&e.path, e.is_dir)),
+                    |this, (), cx| this.refresh(cx),
+                );
+            })
+            .ok();
+        };
+        let choices = Choices::new(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Delete"), Kind::Danger, remove)], 1, cx);
+        let buttons = choices.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(tr!("Delete")).w(px(420.)).child(div().text_sm().child(what.clone())).choices(&buttons, window, cx)
         });
+        choices.focus_main(window, cx);
     }
 
     fn size_of(&mut self, entry: Entry, cx: &mut Context<Self>) {
@@ -700,36 +687,22 @@ type OnName = Rc<dyn Fn(String, &mut App)>;
 /// Asks for a name; `on_ok` gets it.
 fn ask_name(title: String, current: String, window: &mut Window, cx: &mut App, on_ok: OnName) {
     let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+    // Without a usable name the dialog stays.
     let confirm = {
         let input = input.clone();
-        Rc::new(move |window: &mut Window, cx: &mut App| {
+        move |window: &mut Window, cx: &mut App| {
             let name = input.read(cx).value().trim().to_string();
             if name.is_empty() || name.contains('/') {
                 return;
             }
             window.close_dialog(cx);
             on_ok(name, cx);
-        })
+        }
     };
-    let enter = confirm.clone();
-    window
-        .subscribe(&input, cx, move |_, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                enter(window, cx);
-            }
-        })
-        .detach();
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("OK"), Kind::Plain, confirm)], 1, cx);
     let dialog_input = input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let ok = confirm.clone();
-        dialog.title(title.clone()).w(px(400.)).child(Input::new(&dialog_input)).footer(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_end()
-                .child(Button::new("name-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(Button::new("name-ok").primary().label(tr!("OK")).on_click(move |_, window, cx| ok(window, cx))),
-        )
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog.title(title.clone()).w(px(400.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
     });
     window.focus(&input.focus_handle(cx), cx);
 }

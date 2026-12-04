@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{FsTree, NodeId, format};
 
-use crate::dialog_choices::{Choice, Choices, Kind};
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 
 /// Names listed at most; the rest is counted.
 const NAMES_SHOWN: usize = 5;
@@ -226,21 +226,25 @@ pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(bo
     };
     let buttons = choices.clone();
     window.open_alert_dialog(cx, move |alert, window, cx| {
-        buttons.built(window, cx);
         let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        // "Delete for good" marked: "Ctrl+Z brings it back" no longer holds.
+        let struck = !question.erase && buttons.active(window) == 0;
+        let note = |note: String| {
+            div()
+                .debug_selector(move || if struck { "undo-note-struck" } else { "undo-note" }.into())
+                .pt_2()
+                .text_xs()
+                .text_color(muted)
+                .when(struck, |this| this.line_through())
+                .child(note)
+        };
         let body = v_flex()
             .gap_0p5()
             .text_sm()
             .children(question.lines.iter().map(|line| div().child(line.clone())))
             .when_some(question.kept.clone(), |this, kept| this.child(div().pt_2().text_color(warning).child(kept)))
-            .when_some(question.note.clone(), |this, note| this.child(div().pt_2().text_xs().text_color(muted).child(note)));
-        let enter = buttons.clone();
-        alert.title(question.title.clone()).description(body).footer(buttons.footer(window)).on_ok(move |_, window, cx| {
-            // Enter while no button has the focus: the active one all the same.
-            let ix = enter.active(window);
-            enter.run(ix, window, cx);
-            false
-        })
+            .when_some(question.note.clone(), |this, text| this.child(note(text)));
+        alert.title(question.title.clone()).description(body).choices(&buttons, window, cx)
     });
     choices.focus_main(window, cx);
     choices
@@ -502,5 +506,27 @@ mod tests {
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "no second question");
+    }
+
+    /// "Ctrl+Z brings it back" is struck through while "Delete for good"
+    /// is marked – and only then.
+    #[gpui_kit::test]
+    fn the_undo_note_is_struck_for_good(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let question = Question { note: Some("Ctrl+Z brings it back.".into()), ..sample() };
+        let _ = cx.update(|window, cx| ask(question, window, cx, |_, _, _| {}));
+        cx.run_until_parked();
+        let mut struck = Vec::new();
+        for key in ["left", "left", "right"] {
+            struck.push((cx.debug_bounds("undo-note").is_some(), cx.debug_bounds("undo-note-struck").is_some()));
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        struck.push((cx.debug_bounds("undo-note").is_some(), cx.debug_bounds("undo-note-struck").is_some()));
+        // Recycle Bin, Cancel, for good, Cancel again.
+        assert_eq!(struck, [(true, false), (true, false), (false, true), (true, false)]);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
     }
 }

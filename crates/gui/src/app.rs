@@ -32,6 +32,7 @@ use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::search_terms::{SearchTerms, SearchTermsEvent};
 use crate::console_panel::{self, ConsoleEvent, ConsolePanel};
 use crate::i18n;
@@ -1240,9 +1241,14 @@ impl Platzwart {
             size = format::bytes(total)
         );
         let target = tr!("They go to {folder}.", folder = crate::nearby::downloads().display());
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (accept, decline) = (nearby.clone(), nearby.clone());
-            let id = offer.id;
+        let id = offer.id;
+        let answer = |yes: bool| {
+            let nearby = nearby.clone();
+            move |_: &mut Window, cx: &mut App| nearby.read(cx).answer(id, yes)
+        };
+        let choices =
+            Choices::new(vec![Choice::new(tr!("Decline"), Kind::Plain, answer(false)), Choice::new(tr!("Accept"), Kind::Plain, answer(true))], 1, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
             dialog
                 .title("LocalSend")
                 .w(px(480.))
@@ -1254,20 +1260,7 @@ impl Platzwart {
                         .child(div().text_xs().child(list.clone()))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(target.clone())),
                 )
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("offer-decline").label(tr!("Decline")).on_click(move |_, window, cx| {
-                            decline.read(cx).answer(id, false);
-                            window.close_dialog(cx);
-                        }))
-                        .child(Button::new("offer-accept").primary().label(tr!("Accept")).on_click(move |_, window, cx| {
-                            accept.read(cx).answer(id, true);
-                            window.close_dialog(cx);
-                        })),
-                )
+                .choices(&choices, window, cx)
         });
     }
 
@@ -1341,8 +1334,53 @@ impl Platzwart {
             return;
         }
         let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (path, weak) = (path.clone(), weak.clone());
+        let elevate = move |window: &mut Window, cx: &mut App| {
+            let Some(app) = weak.upgrade() else { return };
+            let say = |weak: &WeakEntity<Platzwart>, text: String, cx: &mut AsyncApp| {
+                weak.update(cx, |this, cx| {
+                    this.message = Some(text.into());
+                    cx.notify();
+                })
+                .ok();
+            };
+            // What this run holds goes over; once the new one has it, this
+            // one ends.
+            let file = match app.read(cx).handover(window, cx).write() {
+                Ok(file) => file,
+                Err(err) => {
+                    let text = tr!("Could not start as administrator: {error}", error = err);
+                    app.update(cx, |this, cx| {
+                        this.message = Some(text.into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let started = shell::open_elevated(path.clone(), file.clone(), crate::explorer_menu::window_handle(window));
+            let weak = weak.clone();
+            cx.spawn(async move |cx| {
+                let result = started.await;
+                if let Ok(true) = result {
+                    return cx.update(|cx| cx.quit());
+                }
+                crate::handover::remove(&file);
+                match result {
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => say(&weak, tr!("Could not start as administrator: {error}", error = err), cx),
+                    Ok(_) => say(&weak, tr!("Platzwart did not start with administrator rights.").to_string(), cx),
+                }
+            })
+            .detach();
+        };
+        let choices = Choices::new(
+            vec![
+                Choice::cancel(tr!("Cancel")),
+                Choice::new(tr!("Open as administrator"), Kind::Plain, elevate).icon(IconName::ShieldCheck),
+            ],
+            1,
+            cx,
+        );
+        window.open_dialog(cx, move |dialog, window, cx| {
             dialog
                 .title(tr!("No access"))
                 .w(px(460.))
@@ -1355,59 +1393,7 @@ impl Platzwart {
                             "Windows can open it with administrator rights: Platzwart starts again with them and goes on where you are now; this window closes."
                         ))),
                 )
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("elevate-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(
-                            Button::new("elevate-ok")
-                                .primary()
-                                .icon(Icon::new(IconName::ShieldCheck))
-                                .label(tr!("Open as administrator"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let Some(app) = weak.upgrade() else { return };
-                                    let say = |weak: &WeakEntity<Platzwart>, text: String, cx: &mut AsyncApp| {
-                                        weak.update(cx, |this, cx| {
-                                            this.message = Some(text.into());
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    };
-                                    // What this run holds goes over; once the new one
-                                    // has it, this one ends.
-                                    let file = match app.read(cx).handover(window, cx).write() {
-                                        Ok(file) => file,
-                                        Err(err) => {
-                                            let text = tr!("Could not start as administrator: {error}", error = err);
-                                            app.update(cx, |this, cx| {
-                                                this.message = Some(text.into());
-                                                cx.notify();
-                                            });
-                                            return;
-                                        }
-                                    };
-                                    let started =
-                                        shell::open_elevated(path.clone(), file.clone(), crate::explorer_menu::window_handle(window));
-                                    let weak = weak.clone();
-                                    cx.spawn(async move |cx| {
-                                        let result = started.await;
-                                        if let Ok(true) = result {
-                                            return cx.update(|cx| cx.quit());
-                                        }
-                                        crate::handover::remove(&file);
-                                        match result {
-                                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                                            Err(err) => say(&weak, tr!("Could not start as administrator: {error}", error = err), cx),
-                                            Ok(_) => say(&weak, tr!("Platzwart did not start with administrator rights.").to_string(), cx),
-                                        }
-                                    })
-                                    .detach();
-                                }),
-                        ),
-                )
+                .choices(&choices, window, cx)
         });
     }
 
@@ -2085,37 +2071,18 @@ impl Platzwart {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let weak = cx.entity().downgrade();
 
-        let confirm = {
-            let (input, weak) = (input.clone(), weak.clone());
-            Rc::new(move |window: &mut Window, cx: &mut App| {
+        // Enter in the field: the dialog's main action (see `dialog_choices`).
+        let rename = {
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
                 let new_name = input.read(cx).value().to_string();
                 weak.update(cx, |this, cx| this.finish_rename(node, &new_name, window, cx)).ok();
-                window.close_dialog(cx);
-            })
-        };
-        let enter = confirm.clone();
-        let subscription = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                enter(window, cx);
             }
-        });
-        self._subscriptions.push(subscription);
-
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Rename"), Kind::Plain, rename)], 1, cx);
         let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let ok = confirm.clone();
-            dialog
-                .title(tr!("Rename"))
-                .w(px(420.))
-                .child(Input::new(&dialog_input))
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("rename-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("rename-ok").primary().label(tr!("Rename")).on_click(move |_, window, cx| ok(window, cx))),
-                )
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(tr!("Rename")).w(px(420.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
         });
         window.focus(&input.focus_handle(cx), cx);
     }
@@ -2627,28 +2594,23 @@ impl Platzwart {
     fn ask_group_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Name of the group")));
         let weak = cx.entity().downgrade();
-        let confirm = {
-            let (input, weak) = (input.clone(), weak.clone());
-            Rc::new(move |window: &mut Window, cx: &mut App| {
+        // Without a name the dialog stays.
+        let save = {
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
                 let name = input.read(cx).value().trim().to_string();
                 if name.is_empty() {
                     return;
                 }
                 weak.update(cx, |this, cx| this.save_group(&name, cx)).ok();
                 window.close_dialog(cx);
-            })
-        };
-        let enter = confirm.clone();
-        self._subscriptions.push(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                enter(window, cx);
             }
-        }));
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Save"), Kind::Plain, save)], 1, cx);
         let saved: Vec<String> = self.search_chips.iter().filter(|c| c.on).map(|c| c.kind.label()).collect();
         let saved = saved.join(", ");
         let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let ok = confirm.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
             dialog
                 .title(tr!("Save as group"))
                 .w(px(440.))
@@ -2658,14 +2620,7 @@ impl Platzwart {
                         .child(Input::new(&dialog_input))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(saved.clone())),
                 )
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("group-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("group-ok").primary().label(tr!("Save")).on_click(move |_, window, cx| ok(window, cx))),
-                )
+                .choices(&choices, window, cx)
         });
         window.focus(&input.focus_handle(cx), cx);
     }
@@ -2785,28 +2740,20 @@ impl Platzwart {
         let nodes: Vec<NodeId> = targets.to_vec();
         let form = cx.new(|cx| ArchiveForm::new(entries, total, &exclusions, tree.clone(), nodes, window, cx));
         let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (form_ok, weak) = (form.clone(), weak.clone());
-            dialog
-                .title(tr!("Compress to archive"))
-                .w(px(620.))
-                .child(form.clone())
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("archive-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("archive-ok").primary().label(tr!("Compress")).on_click(move |_, window, cx| {
-                            match form_ok.read(cx).spec(cx) {
-                                Ok((spec, exclusions, encryption)) => {
-                                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, encryption, cx)).ok();
-                                    window.close_dialog(cx);
-                                }
-                                Err(err) => form_ok.update(cx, |f, cx| f.set_error(err, cx)),
-                            }
-                        })),
-                )
+        // With something missing or wrong the dialog stays and says what.
+        let compress = {
+            let form = form.clone();
+            move |window: &mut Window, cx: &mut App| match form.read(cx).spec(cx) {
+                Ok((spec, exclusions, encryption)) => {
+                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, encryption, cx)).ok();
+                    window.close_dialog(cx);
+                }
+                Err(err) => form.update(cx, |f, cx| f.set_error(err, cx)),
+            }
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Compress"), Kind::Plain, compress)], 1, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(tr!("Compress to archive")).w(px(620.)).child(form.clone()).choices(&choices, window, cx)
         });
     }
 
@@ -3045,36 +2992,17 @@ impl Platzwart {
         input.update(cx, |i, cx| i.set_selected_range(0..stem_len, cx));
 
         let weak = cx.entity().downgrade();
-        let confirm = {
-            let (input, weak, dir) = (input.clone(), weak.clone(), dir.clone());
-            Rc::new(move |window: &mut Window, cx: &mut App| {
+        let create = {
+            let input = input.clone();
+            move |_: &mut Window, cx: &mut App| {
                 let name = input.read(cx).value().trim().to_string();
-                let dir = dir.clone();
                 weak.update(cx, |this, cx| this.create_entry(kind, folder, &dir, &name, cx)).ok();
-                window.close_dialog(cx);
-            })
-        };
-        let enter = confirm.clone();
-        self._subscriptions.push(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                enter(window, cx);
             }
-        }));
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Create"), Kind::Plain, create)], 1, cx);
         let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let ok = confirm.clone();
-            dialog
-                .title(kind.title())
-                .w(px(440.))
-                .child(Input::new(&dialog_input))
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("new-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("new-ok").primary().label(tr!("Create")).on_click(move |_, window, cx| ok(window, cx))),
-                )
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(kind.title()).w(px(440.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
         });
         window.focus(&input.focus_handle(cx), cx);
     }

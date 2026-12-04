@@ -10,6 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
+
 use crate::chip_help::{self, ChipHelp};
 use crate::search_chips::{self, OwnGroup};
 
@@ -158,21 +160,16 @@ pub type OnSaved = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Opens the dialog; after "Save" the groups are replaced and `saved` runs.
 pub fn open(window: &mut Window, cx: &mut App, saved: OnSaved) {
     let editor = cx.new(|cx| GroupEditor::new(window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (editor_ok, saved) = (editor.clone(), saved.clone());
-        dialog.title(tr!("Search groups")).w(px(680.)).child(editor.clone()).footer(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_end()
-                .child(Button::new("groups-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(Button::new("groups-save").primary().label(tr!("Save")).on_click(move |_, window, cx| {
-                    let groups = editor_ok.read(cx).groups(cx);
-                    search_chips::replace_groups(groups);
-                    window.close_dialog(cx);
-                    saved(window, cx);
-                })),
-        )
+    let save = {
+        let editor = editor.clone();
+        move |window: &mut Window, cx: &mut App| {
+            search_chips::replace_groups(editor.read(cx).groups(cx));
+            saved(window, cx);
+        }
+    };
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Save"), Kind::Plain, save)], 1, cx);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog.title(tr!("Search groups")).w(px(680.)).child(editor.clone()).choices(&choices, window, cx)
     });
 }
 

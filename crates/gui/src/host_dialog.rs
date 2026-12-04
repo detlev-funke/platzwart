@@ -5,11 +5,13 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use platzwart_remote::{Profile, Protocol};
 
 use crate::hosts;
@@ -248,28 +250,24 @@ pub fn open(select: Option<&str>, new: bool, window: &mut Window, cx: &mut App, 
     if new {
         editor.update(cx, |e, cx| e.add(window, cx));
     }
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (editor_ok, saved) = (editor.clone(), saved.clone());
-        dialog.title(tr!("Remote hosts")).w(px(720.)).child(editor.clone()).footer(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_end()
-                .child(Button::new("hosts-cancel").label(tr!("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(Button::new("hosts-save").primary().label(tr!("Save")).on_click(move |_, window, cx| {
-                    match editor_ok.update(cx, |e, cx| e.finish(cx)) {
-                        Ok(profiles) => {
-                            hosts::set(profiles);
-                            window.close_dialog(cx);
-                            saved(window, cx);
-                        }
-                        Err(message) => editor_ok.update(cx, |e, cx| {
-                            e.message = Some(message);
-                            cx.notify();
-                        }),
-                    }
-                })),
-        )
+    // With something missing the dialog stays and says what.
+    let save = {
+        let editor = editor.clone();
+        move |window: &mut Window, cx: &mut App| match editor.update(cx, |e, cx| e.finish(cx)) {
+            Ok(profiles) => {
+                hosts::set(profiles);
+                window.close_dialog(cx);
+                saved(window, cx);
+            }
+            Err(message) => editor.update(cx, |e, cx| {
+                e.message = Some(message);
+                cx.notify();
+            }),
+        }
+    };
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Save"), Kind::Plain, save)], 1, cx);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog.title(tr!("Remote hosts")).w(px(720.)).child(editor.clone()).choices(&choices, window, cx)
     });
 }
 
