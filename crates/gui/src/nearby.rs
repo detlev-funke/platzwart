@@ -13,13 +13,19 @@ use platzwart_localsend::{Config, Device, Event, Identity, Node, Offer};
 pub enum NearbyEvent {
     /// A device offers files: the app asks the user ([`Nearby::answer`]).
     Offer(Offer),
-    /// Something to tell in the status bar.
-    Message(String),
+    /// Something to tell in the status bar – of the window that sent, or
+    /// (`None`) of the one in front.
+    Message { text: String, to: Option<AnyWindowHandle> },
     /// Files arrived in this folder.
     Received(PathBuf),
 }
 
 impl EventEmitter<NearbyEvent> for Nearby {}
+
+/// LocalSend of this process, shared by all its windows.
+struct Shared(Entity<Nearby>);
+
+impl Global for Shared {}
 
 pub struct Nearby {
     node: Option<Arc<Node>>,
@@ -31,7 +37,18 @@ pub struct Nearby {
 }
 
 impl Nearby {
-    pub fn new() -> Self {
+    /// LocalSend for all windows: one port, one list of devices, started
+    /// once (on request, in any window).
+    pub fn shared(cx: &mut App) -> Entity<Nearby> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let nearby = cx.new(|_| Nearby::new());
+        cx.set_global(Shared(nearby.clone()));
+        nearby
+    }
+
+    fn new() -> Self {
         Self { node: None, devices: Vec::new(), sending: None, failed: None, _events: None }
     }
 
@@ -102,7 +119,8 @@ impl Nearby {
                 }
             }
             Event::Finished { files } => {
-                cx.emit(NearbyEvent::Message(trn!(files, "{n} file received (LocalSend)", "{n} files received (LocalSend)")));
+                let text = trn!(files, "{n} file received (LocalSend)", "{n} files received (LocalSend)");
+                cx.emit(NearbyEvent::Message { text, to: None });
             }
         }
         cx.notify();
@@ -114,8 +132,9 @@ impl Nearby {
         }
     }
 
-    /// Sends `files` to the device with this fingerprint (it is asked first).
-    pub fn send(&mut self, fingerprint: &str, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Sends `files` to the device with this fingerprint (it is asked first);
+    /// how it goes is told in the window `from`.
+    pub fn send(&mut self, fingerprint: &str, files: Vec<PathBuf>, from: AnyWindowHandle, cx: &mut Context<Self>) {
         let (Some(node), Some(device)) = (self.node.clone(), self.devices.iter().find(|d| d.info.fingerprint == fingerprint).cloned()) else { return };
         if files.is_empty() {
             return;
@@ -123,7 +142,7 @@ impl Nearby {
         let sent = Arc::new(AtomicU64::new(0));
         self.sending = Some(sent.clone());
         let alias = device.info.alias.clone();
-        cx.emit(NearbyEvent::Message(tr!("Sending to {device} – waiting for its answer …", device = alias)));
+        cx.emit(NearbyEvent::Message { text: tr!("Sending to {device} – waiting for its answer …", device = alias), to: Some(from) });
         let job = cx.background_executor().spawn(async move { node.send(&device, &files, &|n| sent.store(n, Ordering::Relaxed)) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -134,7 +153,7 @@ impl Nearby {
                     Err(platzwart_localsend::Error::Declined) => tr!("{device} declined.", device = alias),
                     Err(err) => tr!("Not sent to {device}: {error}", device = alias, error = err),
                 };
-                cx.emit(NearbyEvent::Message(message));
+                cx.emit(NearbyEvent::Message { text: message, to: Some(from) });
                 cx.notify();
             })
             .ok();

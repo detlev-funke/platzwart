@@ -344,7 +344,7 @@ impl Platzwart {
             SliderState::new().min(0.).max((content_memory::STEPS_MB.len() - 1) as f32).step(1.).default_value(cache_step)
         });
         let folders = cx.new(FolderTree::new);
-        let nearby = cx.new(|_| crate::nearby::Nearby::new());
+        let nearby = crate::nearby::Nearby::shared(cx);
         folders.update(cx, |f, cx| f.set_nearby(nearby.clone(), cx));
         let treemap = cx.new(TreemapView::new);
         let details = cx.new(DetailsPanel::new);
@@ -466,7 +466,7 @@ impl Platzwart {
                     FolderEvent::ManageHosts(select) => this.manage_hosts(select.as_deref(), false, window, cx),
                     FolderEvent::NewHost => this.manage_hosts(None, true, window, cx),
                     FolderEvent::StartNearby => this.nearby.update(cx, |n, cx| n.start(cx)),
-                    FolderEvent::SendTo { device, paths } => this.send_nearby(device.clone(), paths.clone(), cx),
+                    FolderEvent::SendTo { device, paths } => this.send_nearby(device.clone(), paths.clone(), window.window_handle(), cx),
                 }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -514,17 +514,30 @@ impl Platzwart {
                     this.add_chip(kind, cx);
                 }
             }),
-            cx.subscribe_in(&nearby, window, |this, _, event: &crate::nearby::NearbyEvent, window, cx| match event {
-                crate::nearby::NearbyEvent::Offer(offer) => this.ask_offer(offer.clone(), window, cx),
-                crate::nearby::NearbyEvent::Message(text) => {
-                    this.message = Some(text.clone().into());
-                    cx.notify();
-                }
-                crate::nearby::NearbyEvent::Received(folder) => {
-                    let node = this.tree.as_ref().and_then(|t| t.whole().find_path(folder));
-                    if let Some(node) = node {
-                        this.rescan(&[node], cx);
+            // LocalSend is shared by all windows: what concerns none in
+            // particular is for the one in front only; what a send brings, for
+            // the window that sent.
+            cx.subscribe_in(&nearby, window, |this, _, event: &crate::nearby::NearbyEvent, window, cx| {
+                let here = window.window_handle();
+                let in_front = crate::app_window::front(cx) == Some(here);
+                match event {
+                    crate::nearby::NearbyEvent::Offer(offer) if in_front => this.ask_offer(offer.clone(), window, cx),
+                    crate::nearby::NearbyEvent::Message { text, to } if to.map_or(in_front, |to| to == here) => {
+                        this.message = Some(text.clone().into());
+                        cx.notify();
                     }
+                    crate::nearby::NearbyEvent::Received(folder) if in_front => {
+                        let node = this.tree.as_ref().and_then(|t| t.whole().find_path(folder));
+                        if let Some(node) = node {
+                            this.rescan(&[node], cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::app_window::activated(window.window_handle(), cx);
                 }
             }),
             cx.subscribe(&tile_slider, |this, _, event: &SliderEvent, cx| {
@@ -1200,7 +1213,7 @@ impl Platzwart {
     }
 
     /// Sends files to a LocalSend device: those dropped, or the selection.
-    fn send_nearby(&mut self, device: String, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn send_nearby(&mut self, device: String, paths: Vec<PathBuf>, from: AnyWindowHandle, cx: &mut Context<Self>) {
         let paths = if paths.is_empty() {
             let (Some(tree), Some(table)) = (self.tree.clone(), self.table()) else { return };
             let selection = table.read(cx).delegate().selection();
@@ -1213,7 +1226,7 @@ impl Platzwart {
             self.message = Some(tr!("Select files to send (folders are not sent).").into());
             return cx.notify();
         }
-        self.nearby.update(cx, |n, cx| n.send(&device, paths, cx));
+        self.nearby.update(cx, |n, cx| n.send(&device, paths, from, cx));
     }
 
     /// A LocalSend device offers files: accept or decline.
@@ -4764,6 +4777,7 @@ mod lens_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{Origin, Platzwart, app_in_window};
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
     use platzwart_core::search::Exclusions;
     use std::path::PathBuf;
@@ -4845,6 +4859,59 @@ mod window_tests {
             tree.node(tree.root()).size
         });
         assert_eq!(whole, 111, "the lens of the closed window is gone");
+    }
+
+    /// LocalSend is one for all windows: an offer is asked about and a note
+    /// shown in the window in front only, what a send brings in the window
+    /// that sent; the window in front gone, another takes over.
+    #[gpui_kit::test]
+    fn localsend_is_shared(cx: &mut TestAppContext) {
+        use crate::nearby::NearbyEvent;
+        cx.update(gpui_kit::init);
+        let (tree, _) = sample("localsend");
+        let (first, mut first_cx) = app_in_window(cx, tree);
+        let second = cx.update(|cx| crate::app_window::open(None, None, None, cx)).expect("a second window");
+        cx.run_until_parked();
+        let nearby = first.read_with(cx, |a, _| a.nearby.clone());
+        assert!(nearby == second.read_with(cx, |a, _| a.nearby.clone()), "one LocalSend");
+        let first_window = first_cx.update(|window, _| window.window_handle());
+        let second_window = cx.update(|cx| cx.windows()).into_iter().find(|w| *w != first_window).expect("its window");
+        let mut second_cx = VisualTestContext::from_window(second_window, cx);
+        let messages = |cx: &mut TestAppContext| {
+            let message = |app: &Entity<Platzwart>, cx: &mut TestAppContext| app.read_with(cx, |a, _| a.message.as_ref().map(|m| m.to_string()));
+            (message(&first, cx), message(&second, cx))
+        };
+        let dialogs = |first_cx: &mut VisualTestContext, second_cx: &mut VisualTestContext| {
+            let open = |cx: &mut VisualTestContext| {
+                cx.executor().advance_clock(std::time::Duration::from_secs(1));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.has_active_dialog(cx))
+            };
+            (open(first_cx), open(second_cx))
+        };
+
+        // The second came to the front last.
+        cx.update(|cx| crate::app_window::activated(second_window, cx));
+        nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Message { text: "received".into(), to: None }));
+        cx.run_until_parked();
+        assert_eq!(messages(cx), (None, Some("received".into())), "in front only");
+        let from: platzwart_localsend::DeviceInfo =
+            serde_json::from_value(serde_json::json!({ "alias": "Handy", "fingerprint": "f" })).expect("a device");
+        nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Offer(platzwart_localsend::Offer { id: 1, from, files: vec![("a.jpg".into(), 5)] })));
+        assert_eq!(dialogs(&mut first_cx, &mut second_cx), (false, true), "asked once, in front");
+
+        // What a send brings: in the window that sent.
+        nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Message { text: "sent".into(), to: Some(first_window) }));
+        cx.run_until_parked();
+        assert_eq!(messages(cx), (Some("sent".into()), Some("received".into())));
+
+        // The window in front closes: the other one takes over.
+        drop(second);
+        second_cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Message { text: "again".into(), to: None }));
+        cx.run_until_parked();
+        assert_eq!(first.read_with(cx, |a, _| a.message.as_ref().map(|m| m.to_string())), Some("again".into()));
     }
 
     /// Ctrl+N opens another window, like Explorer on the folder shown.

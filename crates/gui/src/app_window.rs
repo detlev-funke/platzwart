@@ -57,3 +57,21 @@ pub fn open(
         app
     })
 }
+
+/// The window last in front (see [`front`]).
+struct LastActive(AnyWindowHandle);
+
+impl Global for LastActive {}
+
+/// `window` came to the front.
+pub fn activated(window: AnyWindowHandle, cx: &mut App) {
+    cx.set_global(LastActive(window));
+}
+
+/// The window for what concerns none in particular – an offer from a
+/// device nearby, files received: the one last in front while it is open,
+/// else the first. Every window comes to the same answer.
+pub fn front(cx: &App) -> Option<AnyWindowHandle> {
+    let windows = cx.windows();
+    cx.try_global::<LastActive>().map(|last| last.0).filter(|last| windows.contains(last)).or_else(|| windows.first().copied())
+}
