@@ -2705,6 +2705,19 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// A list pasted into the search line (on lines of their own or between
+    /// tabs) opens the search terms, one term per part – the single line
+    /// would glue them together. Spaces alone stay: the line is one term.
+    fn paste_into_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !text.trim().contains(['\n', '\r', '\t']) || search_chips::pasted_parts(text, false).len() < 2 {
+            return false;
+        }
+        if !self.search_expanded {
+            self.toggle_expanded(window, cx);
+        }
+        self.search_terms.update(cx, |terms, cx| terms.paste(text, cx))
+    }
+
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_expanded = !self.search_expanded;
         if self.search_expanded {
@@ -3646,7 +3659,12 @@ impl Platzwart {
             .selected(self.search_expanded || self.exclusions.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
         // The built-in × empties the field (and so ends the search).
-        let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded);
+        let this = cx.entity().downgrade();
+        let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded).on_paste(
+            move |item, window, cx| {
+                item.text().is_some_and(|text| this.update(cx, |this, cx| this.paste_into_search(&text, window, cx)).unwrap_or(false))
+            },
+        );
 
         // Expanded, the chips are in the search terms below.
         let chips: Vec<AnyElement> = if self.search_expanded {
@@ -4645,6 +4663,49 @@ mod esc_tests {
         app.update(cx, |app, _| app.parked = None);
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx), (None, String::new(), 0, false, false));
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::app_in_window;
+    use gpui_kit::{ClipboardItem, Focusable as _, TestAppContext, VisualTestContext};
+
+    fn paste(cx: &mut VisualTestContext, text: &str) {
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
+        cx.dispatch_action(gpui_kit::component::input::Paste);
+        cx.run_until_parked();
+    }
+
+    /// A list pasted into the search line opens the search terms, a term
+    /// per line; words with spaces only stay one term in the line (the
+    /// whole app in a window never shown, the test platform's clipboard).
+    #[gpui_kit::test]
+    fn a_pasted_list_becomes_search_terms(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-paste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("rechnung.txt"), "x").unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+        app.update_in(cx, |app, window, cx| window.focus(&app.search_line.focus_handle(cx), cx));
+
+        paste(cx, "zwei worte");
+        app.read_with(cx, |app, cx| {
+            assert!(!app.search_expanded);
+            assert_eq!(app.search_line.read(cx).value(), "zwei worte");
+        });
+
+        app.update_in(cx, |app, window, cx| app.search_line.update(cx, |i, cx| i.set_value("", window, cx)));
+        paste(cx, "rechnung\r\nangebot mahnung\r\n");
+        app.read_with(cx, |app, cx| {
+            assert!(app.search_expanded, "the terms opened");
+            assert_eq!(app.search_terms.read(cx).values(cx), ["rechnung", "angebot", "mahnung"]);
+            assert_eq!(app.search_line.read(cx).value(), "");
+        });
     }
 }
 

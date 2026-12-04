@@ -140,6 +140,25 @@ impl SearchTerms {
         cx.notify();
     }
 
+    /// Pasted text of several parts (any whitespace between them): each
+    /// part becomes a term, or a chip of the search field; whether it was
+    /// taken (otherwise the field inserts it as usual).
+    pub fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let parts = search_chips::pasted_parts(text, false);
+        if parts.len() < 2 {
+            return false;
+        }
+        for part in parts {
+            match ChipKind::parse(&part) {
+                Some(kind) => cx.emit(SearchTermsEvent::Chip(kind)),
+                None => self.add_term(&part),
+            }
+        }
+        cx.emit(SearchTermsEvent::Changed { now: true });
+        cx.notify();
+        true
+    }
+
     /// A term, switched on if it is there already.
     fn add_term(&mut self, text: &str) {
         if text.is_empty() {
@@ -255,6 +274,11 @@ impl Render for SearchTerms {
         let chips: Vec<AnyElement> = self.chips.clone().iter().enumerate().map(|(ix, c)| self.render_chip(ix, c, cx)).collect();
         let terms: Vec<AnyElement> = self.terms.clone().iter().enumerate().map(|(ix, t)| self.render_term(ix, t, cx)).collect();
         let input_empty = self.input.read(cx).value().is_empty();
+        // A single line would glue a pasted list together.
+        let this = cx.entity().downgrade();
+        let input = Input::new(&self.input).small().appearance(false).on_paste(move |item, _, cx| {
+            item.text().is_some_and(|text| this.update(cx, |this, cx| this.paste(&text, cx)).unwrap_or(false))
+        });
         let field = h_flex()
             .id("terms-field")
             .relative()
@@ -276,7 +300,7 @@ impl Render for SearchTerms {
             }))
             .children(chips)
             .children(terms)
-            .child(div().flex_1().min_w(px(160.)).child(Input::new(&self.input).small().appearance(false)))
+            .child(div().flex_1().min_w(px(160.)).child(input))
             .child(self.help.clone());
         // Up, Down, Enter, Tab and Escape reach the list below first.
         let field = chip_help::keys(field, &self.help);
@@ -405,6 +429,29 @@ mod tests {
         assert_eq!(cx.update(|_, cx| terms.read(cx).state(cx)), state);
         assert_eq!(cx.update(|_, cx| terms.read(cx).values(cx)), ["mahn"]);
         assert_eq!(seen.borrow().len(), before, "no search asked for");
+    }
+
+    /// Pasted, a list comes apart at any whitespace: every part a term or
+    /// a chip; a single word is pasted into the field as usual (through
+    /// the test platform's own clipboard, not the system's).
+    #[gpui_kit::test]
+    fn pasting_a_list_makes_terms(cx: &mut TestAppContext) {
+        let (terms, seen, cx) = mount(cx);
+        let paste = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_string())));
+            cx.dispatch_action(gpui_kit::component::input::Paste);
+            cx.run_until_parked();
+        };
+        paste(cx, "rechnung angebot\r\nmahnung\t*.pdf\n\"Müller Hans\"\n");
+        let on = |text: &str| (text.to_string(), true);
+        assert_eq!(terms.read_with(cx, |t, _| t.terms()), [on("rechnung"), on("angebot"), on("mahnung"), on("Müller Hans")]);
+        assert_eq!(chips(&seen), [ChipKind::Extension("pdf".into())]);
+        assert!(seen.borrow().contains(&Seen::Changed(true)));
+        assert_eq!(cx.update(|_, cx| terms.read(cx).state(cx)).1, "", "nothing glued into the field");
+
+        paste(cx, "einzeln\n");
+        assert_eq!(terms.read_with(cx, |t, _| t.terms()).len(), 4);
+        assert_eq!(cx.update(|_, cx| terms.read(cx).state(cx)).1, "einzeln");
     }
 
     /// Backspace in the empty field takes the last term, then the last of

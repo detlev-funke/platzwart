@@ -144,6 +144,32 @@ pub fn group_label(key: &str) -> &'static str {
     }
 }
 
+/// Pasted text in its parts: split at any whitespace (spaces, tabs, line
+/// breaks) and, with `commas`, at `,` and `;` too. A "quoted" part keeps
+/// its spaces (`"Program Files"`).
+pub fn pasted_parts(text: &str, commas: bool) -> Vec<String> {
+    let push = |parts: &mut Vec<String>, part: String| {
+        let part = part.trim();
+        if !part.is_empty() {
+            parts.push(part.to_string());
+        }
+    };
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && (c.is_whitespace() || commas && matches!(c, ',' | ';')) {
+            push(&mut parts, std::mem::take(&mut part));
+        } else {
+            part.push(c);
+        }
+    }
+    push(&mut parts, part);
+    parts
+}
+
 /// Takes the chips out of `text`: returns them and the text without them.
 /// With `all` every word counts (Enter); otherwise only finished words – all
 /// but the last, unless the text ends with a space or a comma.
@@ -319,7 +345,18 @@ fn parse_groups(text: &str) -> Vec<OwnGroup> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, parse_members, save_group, take_chips, words};
+    use super::{Chip, ChipKind, OwnGroup, filters, groups_text, parse_groups, parse_members, pasted_parts, save_group, take_chips, words};
+
+    /// Pasted lists come apart at any whitespace (and in the exclusions at
+    /// `,` and `;`); quotes keep spaces.
+    #[test]
+    fn pasted_text_comes_apart() {
+        let text = "rechnung angebot\tmahnung\r\n\r\n  \"Program Files\"\u{a0}*.pdf\nnode_modules/,Thumbs.db; ";
+        assert_eq!(pasted_parts(text, false), ["rechnung", "angebot", "mahnung", "Program Files", "*.pdf", "node_modules/,Thumbs.db;"]);
+        assert_eq!(pasted_parts(text, true), ["rechnung", "angebot", "mahnung", "Program Files", "*.pdf", "node_modules/", "Thumbs.db"]);
+        assert_eq!(pasted_parts("einzeln\n", false), ["einzeln"]);
+        assert!(pasted_parts(" \t\n", true).is_empty());
+    }
 
     /// Typed into the group dialog: chips kept, other words reported.
     #[test]

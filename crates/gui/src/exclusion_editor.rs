@@ -357,6 +357,25 @@ impl ExclusionEditor {
         }
     }
 
+    /// Pasted text of several parts (any whitespace, `,` or `;` between
+    /// them): each part becomes a chip; whether it was taken (otherwise the
+    /// field inserts it as usual). What is being typed stays.
+    fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let parts = search_chips::pasted_parts(text, true);
+        if parts.len() < 2 {
+            return false;
+        }
+        let mut added = false;
+        for part in &parts {
+            added |= self.add_typed(part);
+        }
+        if added {
+            self.active = true;
+            self.changed(cx);
+        }
+        true
+    }
+
     /// One typed entry as a chip (switched on if it is there already);
     /// whether it was one.
     fn add_typed(&mut self, part: &str) -> bool {
@@ -508,6 +527,11 @@ impl Render for ExclusionEditor {
             (Some(min), Some(max)) => format!("{} – {}", format::bytes(min), format::bytes(max)),
         };
         let input_empty = self.input.read(cx).value().is_empty();
+        // A single line would glue a pasted list together.
+        let this = cx.entity().downgrade();
+        let input = Input::new(&self.input).small().appearance(false).on_paste(move |item, _, cx| {
+            item.text().is_some_and(|text| this.update(cx, |this, cx| this.paste(&text, cx)).unwrap_or(false))
+        });
         let field = h_flex()
             .id("exclusion-field")
             .relative()
@@ -529,7 +553,7 @@ impl Render for ExclusionEditor {
                 }
             }))
             .children(chips)
-            .child(div().flex_1().min_w(px(160.)).child(Input::new(&self.input).small().appearance(false)))
+            .child(div().flex_1().min_w(px(160.)).child(input))
             .child(self.help.clone());
         // Up, Down, Enter, Tab and Escape reach the list below first.
         let field = chip_help::keys(field, &self.help);
@@ -648,6 +672,33 @@ mod group_tests {
         });
         editor.update(cx, |e, cx| e.set_active(false, cx));
         assert!(editor.read_with(cx, |e, _| e.lists().is_empty()), "switched off: none");
+    }
+
+    /// Pasted, a list comes apart at any whitespace, `,` and `;`: every
+    /// part a chip, what is being typed stays (through the test platform's
+    /// own clipboard, not the system's).
+    #[gpui_kit::test]
+    fn pasting_a_list_makes_chips(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+        cx.update(gpui_kit::init);
+        let (editor, cx) = cx.add_window_view(|window, cx| ExclusionEditor::with(Saved::default(), window, cx));
+        let input = editor.read_with(cx, |e, _| e.input.clone());
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
+        cx.simulate_input("tm");
+        cx.update(|_, cx| {
+            let text = "node_modules/\r\n*.log Thumbs.db;\t\"Program Files/\"\n@code, @gibtsnicht\n";
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_string()));
+        });
+        cx.dispatch_action(gpui_kit::component::input::Paste);
+        cx.run_until_parked();
+        editor.read_with(cx, |e, cx| {
+            let ex = e.exclusions();
+            assert_eq!(ex.folders, ["node_modules", "Program Files"], "{ex:?}");
+            assert!(ex.extensions.iter().any(|x| x == "log") && ex.extensions.iter().any(|x| x == "rs"), "{ex:?}");
+            assert_eq!(ex.files, ["Thumbs.db"]);
+            assert_eq!(e.saved.chips.len(), 5, "no chip for an unknown group");
+            assert_eq!(e.input.read(cx).value(), "tm", "what is being typed stays");
+        });
     }
 
     /// A suggestion taken with Tab in the field becomes a chip; a group
