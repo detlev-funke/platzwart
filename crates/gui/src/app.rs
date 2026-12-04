@@ -3292,7 +3292,7 @@ impl Platzwart {
                         .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(tr!("Takes effect when Platzwart starts again.")))
                         .child(Button::new("restart").xsmall().primary().label(tr!("Restart now")).on_click(|_, _, cx| {
                             if let Ok(exe) = std::env::current_exe()
-                                && std::process::Command::new(exe).spawn().is_ok()
+                                && std::process::Command::new(exe).arg(crate::single_instance::RESTARTED).spawn().is_ok()
                             {
                                 cx.quit();
                             }

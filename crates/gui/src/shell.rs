@@ -274,6 +274,18 @@ pub fn can_elevate() -> bool {
     }
 }
 
+/// Whether Platzwart runs with administrator rights (Windows only).
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// With administrator rights: lets this process read every folder, past
 /// its permissions (the backup privilege; reading only). Without them
 /// nothing changes. Whether it is on now.

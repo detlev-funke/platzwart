@@ -49,5 +49,11 @@ pub fn open(
         })
     })
     .ok()
-    .map(|(_, app)| app)
+    .map(|(handle, app)| {
+        // Another window (Ctrl+N, a later start): to the front.
+        if !first {
+            handle.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+        app
+    })
 }
