@@ -30,7 +30,7 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn set(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
+    pub(crate) fn set(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
         let (key, data) = (wide(key), wide(data));
         let name = value.map(wide);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
@@ -41,7 +41,7 @@ mod imp {
         if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status as i32).to_string()) }
     }
 
-    fn get(key: &str, value: Option<&str>) -> Option<String> {
+    pub(crate) fn get(key: &str, value: Option<&str>) -> Option<String> {
         let key = wide(key);
         let name = value.map(wide);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
@@ -71,10 +71,13 @@ mod imp {
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
     }
 
-    fn delete_default(key: &str) {
+    /// A value of `key` (`None`: its default value).
+    pub(crate) fn delete_value(key: &str, value: Option<&str>) {
         let key = wide(key);
+        let name = value.map(wide);
+        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
         // SAFETY: valid NUL-terminated UTF-16; a null value name is the default value.
-        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), std::ptr::null()) };
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name_ptr) };
     }
 
     fn notify() {
@@ -112,7 +115,7 @@ mod imp {
                 let shell = format!(r"Software\Classes\{class}\shell");
                 delete_tree(&format!(r"{shell}\{VERB}"));
                 if get(&shell, None).as_deref() == Some(VERB) {
-                    delete_default(&shell);
+                    delete_value(&shell, None);
                 }
             }
         }
@@ -123,6 +126,9 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{is_enabled, set_enabled};
+// HKEY_CURRENT_USER, also for `crate::win_e`.
+#[cfg(windows)]
+pub(crate) use imp::{delete_value, get, set};
 
 #[cfg(not(windows))]
 pub fn is_enabled() -> bool {

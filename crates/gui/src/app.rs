@@ -3387,6 +3387,27 @@ impl Platzwart {
                                 })),
                         )
                     })
+                    // Newer Windows 11 starts Explorer on Win+E past the entry above.
+                    .when(crate::win_e::SUPPORTED, |this| {
+                        this.child(
+                            Checkbox::new("win-e-helper")
+                                .label(tr!("Win+E through a small helper (starts at sign-in)"))
+                                .checked(crate::win_e::is_enabled())
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.message = match crate::win_e::set_enabled(*checked) {
+                                        Ok(true) if *checked => {
+                                            Some(tr!("Win+E reaches Platzwart once Explorer restarts – sign out and in again.").into())
+                                        }
+                                        Ok(true) => {
+                                            Some(tr!("Win+E opens Explorer again once Explorer restarts – sign out and in again.").into())
+                                        }
+                                        Ok(false) => None,
+                                        Err(err) => Some(err.into()),
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(div().h(px(4.)))
                     .child(heading(tr!("Content search: keep file contents in memory (compressed)")))
                     .child(

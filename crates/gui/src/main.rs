@@ -60,10 +60,16 @@ mod trash_dialog;
 mod dialog_choices;
 mod treemap_view;
 mod version;
+mod win_e;
 mod visits;
 
 
 fn main() {
+    // The Win+E helper: no window, no index (see `win_e`).
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == win_e::ARG) {
+        win_e::run_helper();
+        return;
+    }
     // Started by another Platzwart ("Open as administrator"): its settings
     // and where it was. Before anything reads the settings.
     let handover = handover::from_args();
@@ -81,6 +87,11 @@ fn main() {
         return;
     }
     crash_log::install();
+    // The Win+E helper, if switched on but gone (ended by an update, say);
+    // never one with administrator rights.
+    if single {
+        win_e::ensure_running();
+    }
     let application = gpui_kit::application().with_assets(assets::AppAssets);
     // macOS hands a running app what it should open (Finder, `open`).
     let (opened, to_open) = async_channel::unbounded::<std::path::PathBuf>();

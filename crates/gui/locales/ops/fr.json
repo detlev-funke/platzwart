@@ -118,5 +118,8 @@
   "While you type, a list below the field suggests groups and extensions, each with what it holds; ↓ in an empty field lists all of them.": "Pendant la saisie, une liste sous le champ propose des groupes et des extensions, chacun avec son contenu ; ↓ dans un champ vide les affiche tous.",
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un groupe personnel réunit des puces sous un nom ; son code est le nom sans espaces (« Mon C++ » donne @MonC++). Créez-le ici, ou activez des puces dans le champ de recherche et choisissez « Enregistrer comme groupe … » derrière le bouton d’information. Pour l’utiliser, tapez son code dans le champ de recherche ou les exclusions.",
   "Search and filters off – Esc turns them on again": "Recherche et filtres désactivés – Échap les réactive",
-  "Search and filters on again": "Recherche et filtres réactivés"
+  "Search and filters on again": "Recherche et filtres réactivés",
+  "Win+E through a small helper (starts at sign-in)": "Win+E via un petit assistant (démarre à l’ouverture de session)",
+  "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E arrivera dans Platzwart dès que l’Explorateur redémarre – fermez la session et rouvrez-la.",
+  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E ouvrira de nouveau l’Explorateur dès qu’il redémarre – fermez la session et rouvrez-la."
 }
