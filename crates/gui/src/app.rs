@@ -27,7 +27,7 @@ use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
 use platzwart_core::watch::{Change, Watcher};
-use platzwart_core::{FsTree, NodeId, Scanner, TreeView, format, scan};
+use platzwart_core::{LensId, NodeId, TreeView, format};
 use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
@@ -45,6 +45,7 @@ use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};
+use crate::index::{Index, NewTree};
 use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
@@ -70,16 +71,12 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 const ZOOM_STEPS: [u32; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 /// How often scan results and search hits are pulled into the views.
 const TICK: Duration = Duration::from_millis(150);
-/// Time per tick spent applying scan results, so the UI stays responsive.
-const APPLY_BUDGET: Duration = Duration::from_millis(30);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 /// A folder that changed outside the app is read again only up to this
 /// many entries below it.
 const MAX_LIVE_RESCAN: u64 = 200_000;
 /// Changes from the watcher handled per tick; more wait for the next one.
 const MAX_CHANGES_PER_TICK: usize = 2_000;
-/// The window's lens on the index: what its exclusions leave out.
-const LENS: platzwart_core::LensId = 1;
 
 /// Selection size, list size, first selected, first shown, folder, matches:
 /// enough to tell whether the rename panel has to take new entries.
@@ -204,13 +201,12 @@ struct FileView {
 }
 
 pub struct Platzwart {
+    /// The index all windows share, and this window's lens on it.
+    index: Entity<Index>,
+    lens: LensId,
+    /// The index's tree, as this window sees it.
     tree: Option<SharedTree>,
-    main_scan: Option<Scanner>,
-    rescans: Vec<Scanner>,
     drives: Vec<DriveInfo>,
-    scanned_drives: usize,
-    scan_time: Option<Duration>,
-    scan_cancelled: bool,
     last_version: u64,
     /// The tree's structure version the lists were last rebuilt for.
     last_structure: u64,
@@ -576,14 +572,20 @@ impl Platzwart {
             }
         });
 
+        let index = Index::shared(cx);
+        let lens = index.update(cx, |index, _| index.new_lens());
+        subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
+        // A window gone: so is its lens.
+        subscriptions.push(cx.on_release(|this: &mut Self, cx| {
+            let lens = this.lens;
+            this.index.downgrade().update(cx, |index, _| index.release(lens)).ok();
+        }));
+
         let mut app = Self {
+            index,
+            lens,
             tree: None,
-            main_scan: None,
-            rescans: Vec::new(),
             drives: Vec::new(),
-            scanned_drives: 0,
-            scan_time: None,
-            scan_cancelled: false,
             last_version: 0,
             last_structure: 0,
             icons,
@@ -618,7 +620,7 @@ impl Platzwart {
             message: None,
             exclusions: initial_exclusions,
             pending_select: None,
-            start_path: std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()),
+            start_path: None,
             arriving: None,
             parked: None,
             remote_panels: Vec::new(),
@@ -647,10 +649,7 @@ impl Platzwart {
             _ticker: ticker,
             _subscriptions: subscriptions,
         };
-        // Tests give a tree of their own (see `use_tree`).
-        if !cfg!(test) {
-            app.start_scan(window, cx);
-        }
+        app.adopt_tree(window, cx);
         app.new_view(window, cx);
         app.restore_layout(window, cx);
         window.focus(&app.folders.focus_handle(cx), cx);
@@ -840,27 +839,24 @@ impl Platzwart {
 
     // --- scanning ------------------------------------------------------------
 
-    fn start_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drives = browse::drives();
-        let (roots, excluded) = browse::scan_roots();
-        self.scanned_drives = roots.len();
-        let (tree, scanner) = scan::start(roots, excluded);
-        self.main_scan = Some(scanner);
-        self.use_tree(tree, window, cx);
+    /// Reads all drives anew – for every window.
+    fn start_scan(&mut self, cx: &mut Context<Self>) {
+        self.index.update(cx, |index, cx| index.start_scan(cx));
     }
 
-    /// A new tree for all views (the scan of all drives fills it).
-    fn use_tree(&mut self, tree: FsTree, window: &mut Window, cx: &mut Context<Self>) {
-        let tree = SharedTree::new(tree, LENS);
+    /// Gives the tree of the index to all views – at the start, and when
+    /// all drives were read anew. Nothing to do if they have it already.
+    fn adopt_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.index.read(cx);
+        let tree = index.tree(self.lens);
+        if self.tree.as_ref().is_some_and(|t| t.key() == tree.key()) {
+            return;
+        }
+        self.drives = index.drives().to_vec();
         // A new tree: what was left out one by one (by the old one's nodes) is found anew.
         let by_name = self.exclusions.as_deref().map(|e| Exclusions { nodes: Default::default(), ..e.clone() });
         tree.set_exclusions(by_name.as_ref());
-        // Lists edited elsewhere meanwhile are read again.
-        crate::marks::forget();
 
-        self.rescans.clear();
-        self.scan_time = None;
-        self.scan_cancelled = false;
         self.search = None;
         self.message = None;
         self.last_version = 0;
@@ -870,7 +866,11 @@ impl Platzwart {
             parked.scope = None;
             parked.details = None;
         }
+        // Nodes of the old tree mean nothing in the new one.
         self.current = 0;
+        self.back.clear();
+        self.forward.clear();
+        self.open_soon = None;
 
         self.folders.update(cx, |f, cx| f.set_tree(tree.clone(), cx));
         for view in &self.views {
@@ -889,20 +889,21 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// `tree` instead of the drives, for every window.
+    #[cfg(test)]
+    fn use_tree(&mut self, tree: platzwart_core::FsTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.index.update(cx, |index, cx| index.replace(tree, cx));
+        self.adopt_tree(window, cx);
+    }
+
     fn cancel_scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(scanner) = self.main_scan.take() {
-            scanner.cancel();
-            self.scan_time = Some(scanner.elapsed());
-            self.scan_cancelled = true;
-        }
+        self.index.update(cx, |index, _| index.cancel_scan());
         cx.notify();
     }
 
     fn rescan(&mut self, dirs: &[NodeId], cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        if let Some(scanner) = scan::rescan(&mut tree.borrow_mut(), dirs) {
-            self.rescans.push(scanner);
-        }
+        self.index.update(cx, |index, _| index.rescan(&tree, dirs));
         self.tick(cx);
     }
 
@@ -997,21 +998,8 @@ impl Platzwart {
         self.prepare_explorer_menu(cx);
         let Some(tree) = self.tree.clone() else { return };
         self.follow_changes(&tree, cx);
-        let mut busy = !self.archive_jobs.is_empty();
-
-        if let Some(scanner) = &mut self.main_scan {
-            busy = true;
-            if scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET) {
-                self.scan_time = Some(scanner.elapsed());
-                self.main_scan = None;
-                // The file lists there are, for the suggestions.
-                crate::marks::learn_from_tree(&tree.borrow());
-            }
-        }
-        self.rescans.retain_mut(|scanner| {
-            busy = true;
-            !scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET)
-        });
+        // The index puts what its scans find into the tree (see `Index`).
+        let mut busy = !self.archive_jobs.is_empty() || self.index.read(cx).busy();
         self.arrive(&tree, cx);
 
         let mut hits_changed = false;
@@ -1345,8 +1333,8 @@ impl Platzwart {
                 })
                 .ok();
             };
-            // What this run holds goes over; once the new one has it, this
-            // one ends.
+            // What this window holds goes over; once the new one has it,
+            // this window closes.
             let file = match app.read(cx).handover(window, cx).write() {
                 Ok(file) => file,
                 Err(err) => {
@@ -1360,10 +1348,15 @@ impl Platzwart {
             };
             let started = shell::open_elevated(path.clone(), file.clone(), crate::explorer_menu::window_handle(window));
             let weak = weak.clone();
+            let this_window = window.window_handle();
             cx.spawn(async move |cx| {
                 let result = started.await;
                 if let Ok(true) = result {
-                    return cx.update(|cx| cx.quit());
+                    // This window goes over; the others stay (with none
+                    // left, this Platzwart ends).
+                    return cx.update(|cx| {
+                        this_window.update(cx, |_, window, _| window.remove_window()).ok();
+                    });
                 }
                 crate::handover::remove(&file);
                 match result {
@@ -1449,6 +1442,20 @@ impl Platzwart {
         }
     }
 
+    /// Opens `folder` once the scan has found it (the folder from the
+    /// command line, or of the window Ctrl+N was pressed in).
+    pub fn start_at(&mut self, folder: PathBuf) {
+        self.start_path = Some(folder);
+    }
+
+    /// Ctrl+N: another window, on the folder shown here, a little offset.
+    fn open_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.tree.as_ref().map(|t| t.borrow()).filter(|t| self.current != t.root()).map(|t| t.path(self.current));
+        let mut bounds = window.bounds();
+        bounds.origin += point(px(32.), px(32.));
+        crate::app_window::open(Some(WindowBounds::Windowed(bounds)), folder, None, cx);
+    }
+
     /// Goes on where the Platzwart that started this one was (see
     /// `crate::handover`): what can be set now is set now; folders once the
     /// scan has found them, the way back and the search once it is done.
@@ -1523,7 +1530,7 @@ impl Platzwart {
             }
             false
         });
-        if self.main_scan.is_some() {
+        if self.index.read(cx).scanning().is_some() {
             return;
         }
         let Some(arriving) = self.arriving.take() else { return };
@@ -3546,26 +3553,27 @@ impl Platzwart {
 
     // --- rendering -----------------------------------------------------------
 
-    fn scan_status(&self, tree: &TreeView) -> String {
+    fn scan_status(&self, tree: &TreeView, cx: &App) -> String {
+        let index = self.index.read(cx);
         let root = tree.node(tree.root());
-        let drives = trn!(self.scanned_drives, "{n} drive", "{n} drives");
+        let drives = trn!(index.scanned_drives(), "{n} drive", "{n} drives");
         let totals = format!(
             "{} · {} · {}",
             format::bytes(root.size),
             trn!(root.files, "{n} file", "{n} files"),
             trn!(root.dirs, "{n} folder", "{n} folders")
         );
-        let mut status = match (&self.main_scan, self.scan_time) {
-            (Some(scanner), _) => tr!(
+        let mut status = match (index.scanning(), index.scanned()) {
+            (Some(elapsed), _) => tr!(
                 "Scanning {drives} … {totals} · {time}",
                 drives = drives,
                 totals = totals,
-                time = format::seconds(scanner.elapsed())
+                time = format::seconds(elapsed)
             ),
-            (None, Some(time)) if self.scan_cancelled => {
+            (None, Some((time, true))) => {
                 tr!("Scan cancelled after {time} · {totals}", time = format::seconds(time), totals = totals)
             }
-            (None, Some(time)) => {
+            (None, Some((time, false))) => {
                 tr!("{drives} scanned in {time} · {totals}", drives = drives, time = format::seconds(time), totals = totals)
             }
             (None, None) => totals,
@@ -3912,7 +3920,7 @@ impl Platzwart {
     /// The two rows on top, laid out like Windows Explorer: navigation,
     /// address and search; below them the commands.
     fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let scan_button = if self.main_scan.is_some() {
+        let scan_button = if self.index.read(cx).scanning().is_some() {
             Button::new("scan")
                 .ghost()
                 .icon(Icon::new(IconName::CircleStop))
@@ -3923,7 +3931,7 @@ impl Platzwart {
                 .ghost()
                 .icon(Icon::new(IconName::RefreshCw))
                 .tooltip(tr!("Scan again"))
-                .on_click(cx.listener(|this, _, window, cx| this.start_scan(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx)))
         };
         let nav = |id: &'static str, icon: IconName, tooltip: &'static str, enabled: bool| {
             Button::new(id).ghost().icon(Icon::new(icon)).tooltip(tooltip).disabled(!enabled)
@@ -4326,7 +4334,7 @@ impl Render for Platzwart {
         let (selection, scan) = match &self.tree {
             Some(tree) => {
                 let tree = tree.borrow();
-                (self.selection_status(&tree, cx), self.scan_status(&tree))
+                (self.selection_status(&tree, cx), self.scan_status(&tree, cx))
             }
             None => (String::new(), String::new()),
         };
@@ -4401,8 +4409,8 @@ impl Render for Platzwart {
             }))
             // The scan summary hides in the tooltip of an info icon; while a scan
             // runs, a short note of it stays visible.
-            .children(self.main_scan.as_ref().map(|scanner| {
-                div().flex_shrink_0().child(tr!("Scanning … {time}", time = format::seconds(scanner.elapsed())))
+            .children(self.index.read(cx).scanning().map(|elapsed| {
+                div().flex_shrink_0().child(tr!("Scanning … {time}", time = format::seconds(elapsed)))
             }))
             .child(
                 div()
@@ -4437,7 +4445,7 @@ impl Render for Platzwart {
                 if k.key == "f5" && !ctrl {
                     let current = this.current;
                     if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {
-                        this.start_scan(window, cx);
+                        this.start_scan(cx);
                     } else {
                         this.rescan(&[current], cx);
                     }
@@ -4458,6 +4466,10 @@ impl Render for Platzwart {
                     cx.stop_propagation();
                 } else if ctrl && k.key == "n" && k.modifiers.alt {
                     this.new_entry(NewKind::Text, window, cx);
+                    cx.stop_propagation();
+                } else if ctrl && k.key == "n" {
+                    // Like Explorer: another window, on the same folder.
+                    this.open_new_window(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -4543,7 +4555,7 @@ mod tests {
 
 /// The whole app in a window never shown, on `tree` instead of the drives.
 #[cfg(test)]
-fn app_in_window(cx: &mut gpui_kit::TestAppContext, tree: FsTree) -> (Entity<Platzwart>, gpui_kit::VisualTestContext) {
+fn app_in_window(cx: &mut gpui_kit::TestAppContext, tree: platzwart_core::FsTree) -> (Entity<Platzwart>, gpui_kit::VisualTestContext) {
     let mut app = None;
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| {
@@ -4746,5 +4758,119 @@ mod lens_tests {
 
         app.update_in(cx, |app, window, cx| app.deleted(vec![root.join("a.log")], Ok(()), false, 0, window, cx));
         assert_eq!(sizes(cx), (10, 10), "gone from the index too");
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{Origin, Platzwart, app_in_window};
+    use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use platzwart_core::search::Exclusions;
+    use std::path::PathBuf;
+
+    /// `fotos/a.log` (100), `fotos/b.txt` (10), `c.txt` (1), read into a
+    /// tree (the files are gone again).
+    fn sample(name: &str) -> (platzwart_core::FsTree, PathBuf) {
+        let root = std::env::temp_dir().join(format!("platzwart-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, size) in [("fotos/a.log", 100), ("fotos/b.txt", 10), ("c.txt", 1)] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![0u8; size]).unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        (tree, root)
+    }
+
+    /// The Platzwart in each window open.
+    fn apps(cx: &mut TestAppContext) -> Vec<Entity<Platzwart>> {
+        let windows = cx.update(|cx| cx.windows());
+        windows
+            .into_iter()
+            .filter_map(|w| {
+                cx.update(|cx| w.update(cx, |_, window, cx| gpui_kit::base::Root::read(window, cx).view().clone().downcast::<Platzwart>().ok()))
+                    .ok()
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// What a window sees of everything: its size.
+    fn size(app: &Entity<Platzwart>, cx: &mut TestAppContext) -> u64 {
+        app.read_with(cx, |app, _| {
+            let tree = app.tree.as_ref().expect("a tree").borrow();
+            tree.node(tree.root()).size
+        })
+    }
+
+    /// Two windows on one index: each leaves out what it wants, both see
+    /// what one of them deleted, a new tree reaches both, and a window
+    /// closed gives its lens back.
+    #[gpui_kit::test]
+    fn windows_share_the_index(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tree, root) = sample("windows");
+        let (first, mut first_cx) = app_in_window(cx, tree);
+        let second = cx.update(|cx| crate::app_window::open(None, None, None, cx)).expect("a second window");
+        cx.run_until_parked();
+        let (lens, other_lens) = (first.read_with(cx, |a, _| a.lens), second.read_with(cx, |a, _| a.lens));
+        assert_ne!(lens, other_lens, "a lens each");
+        assert!(first.read_with(cx, |a, _| a.index.clone()) == second.read_with(cx, |a, _| a.index.clone()), "one index");
+        assert_eq!((size(&first, cx), size(&second, cx)), (111, 111));
+
+        first.update(&mut first_cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }, cx));
+        assert_eq!((size(&first, cx), size(&second, cx)), (11, 111), "the exclusions of the first only");
+
+        first.update_in(&mut first_cx, |app, window, cx| app.deleted(vec![root.join("c.txt")], Ok(()), false, 0, window, cx));
+        assert_eq!((size(&first, cx), size(&second, cx)), (10, 110), "deleted in one, gone in both");
+
+        // All drives read anew (here: another tree): both windows take it,
+        // the first with its exclusions.
+        let (again, _) = sample("windows-again");
+        let index = first.read_with(cx, |a, _| a.index.clone());
+        index.update(cx, |index, cx| index.replace(again, cx));
+        cx.run_until_parked();
+        assert_eq!((size(&first, cx), size(&second, cx)), (11, 111), "the new tree in both");
+
+        // The first window closes: its lens goes (seen through it, nothing
+        // is left out any more).
+        drop(first);
+        first_cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(apps(cx).len(), 1);
+        let whole = index.read_with(cx, |index, _| {
+            let tree = index.tree(lens);
+            let tree = tree.borrow();
+            tree.node(tree.root()).size
+        });
+        assert_eq!(whole, 111, "the lens of the closed window is gone");
+    }
+
+    /// Ctrl+N opens another window, like Explorer on the folder shown.
+    #[gpui_kit::test]
+    fn ctrl_n_opens_another_window_on_the_folder(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tree, root) = sample("ctrl-n");
+        let fotos = tree.find_path(&root.join("fotos")).unwrap();
+        let (app, mut window_cx) = app_in_window(cx, tree);
+        app.update_in(&mut window_cx, |app, window, cx| {
+            app.open_folder(fotos, Origin::Other, window, cx);
+            window.focus(&app.views[app.active].panel.focus_handle(cx), cx);
+        });
+        window_cx.run_until_parked();
+        let first_window = window_cx.update(|window, _| window.window_handle());
+        window_cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        let apps = apps(cx);
+        assert_eq!(apps.len(), 2, "a second window");
+        let new = apps.into_iter().find(|a| a != &app).expect("the new one");
+        // It opens the folder once its tick found it, on the next frame.
+        let new_window = cx.update(|cx| cx.windows()).into_iter().find(|w| *w != first_window).expect("its window");
+        let mut new_cx = VisualTestContext::from_window(new_window, cx);
+        new_cx.executor().advance_clock(super::TICK * 2);
+        new_cx.update(|window, _| window.refresh());
+        new_cx.run_until_parked();
+        assert_eq!(new.read_with(cx, |a, _| a.current), fotos, "on the folder shown");
     }
 }

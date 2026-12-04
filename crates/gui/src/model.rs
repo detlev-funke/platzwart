@@ -10,10 +10,10 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use platzwart_core::{FsTree, LensId, NodeId, NodeKind, TreeView};
 
-/// The live scan result, as one window sees it: the index, shared, and the
-/// window's lens on it (what its exclusions leave out). Owned by the UI
-/// thread; scanners feed it through `Scanner::drain_into` a few times per
-/// second.
+/// The live scan result, as one window sees it: the tree of the index all
+/// windows share (see [`crate::index`]) and the window's lens on it (what
+/// its exclusions leave out). Owned by the UI thread; scanners feed it
+/// through `Scanner::drain_into` a few times per second.
 #[derive(Clone)]
 pub struct SharedTree {
     tree: Rc<RefCell<FsTree>>,
@@ -21,14 +21,14 @@ pub struct SharedTree {
 }
 
 impl SharedTree {
-    pub fn new(tree: FsTree, lens: LensId) -> Self {
-        Self { tree: Rc::new(RefCell::new(tree)), lens }
+    pub fn of(tree: Rc<RefCell<FsTree>>, lens: LensId) -> Self {
+        Self { tree, lens }
     }
 
-    /// The same index through another lens.
-    #[allow(dead_code)]
-    pub fn with_lens(&self, lens: LensId) -> Self {
-        Self { tree: self.tree.clone(), lens }
+    /// A tree of its own, for tests.
+    #[cfg(test)]
+    pub fn new(tree: FsTree, lens: LensId) -> Self {
+        Self::of(Rc::new(RefCell::new(tree)), lens)
     }
 
     /// The index as this window sees it.

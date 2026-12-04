@@ -11,6 +11,7 @@ mod undo;
 mod default_explorer;
 
 mod app;
+mod app_window;
 mod appearance;
 mod details_panel;
 mod dock_skin;
@@ -21,6 +22,7 @@ mod clipboard_view;
 mod assets;
 mod favorites;
 mod icons;
+mod index;
 mod layout;
 mod lines;
 mod entry_menu;
@@ -59,7 +61,6 @@ mod treemap_view;
 mod version;
 mod visits;
 
-use gpui_kit::*;
 
 fn main() {
     // Started by another Platzwart ("Open as administrator"): its settings
@@ -85,34 +86,12 @@ fn main() {
         .detach();
 
         let (handover_file, handover) = handover.unzip();
-        let options = WindowOptions {
-            // Handed over: where the window of the one before was.
-            window_bounds: handover.as_ref().and_then(|h| h.window).or_else(|| {
-                Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1500.), px(900.)), cx)))
-            }),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Platzwart".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            appearance::restore(window, cx);
-            zoom::restore(window, cx);
-            lines::restore(cx);
-            content_memory::restore(cx);
-            preview_limit::restore(cx);
-            cx.new(|cx| {
-                let mut app = app::Platzwart::new(window, cx);
-                match handover {
-                    Some(handover) => app.take_over(handover, window, cx),
-                    // What Platzwart can do – at the first start.
-                    None => cx.defer_in(window, |_, window, cx| overview::open_if_due(window, cx)),
-                }
-                app
-            })
-        })
-        .expect("failed to open window");
+        // Handed over: where the window of the one before was.
+        let bounds = handover.as_ref().and_then(|h| h.window);
+        // The folder from the command line (Win+E / "Open folder" when
+        // Platzwart replaces Explorer).
+        let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| p.exists());
+        app_window::open(bounds, folder, handover, cx).expect("failed to open window");
         cx.activate(true);
         // The window is there: the one before may go.
         if let Some(file) = handover_file {
