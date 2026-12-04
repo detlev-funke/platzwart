@@ -1988,7 +1988,7 @@ impl Platzwart {
             (crate::trash_dialog::question(&tree, &targets, &plan, erase), crate::trash_dialog::paths(&tree, &plan.entries))
         };
         let weak = cx.entity().downgrade();
-        crate::trash_dialog::ask(question, window, cx, move |window, cx| {
+        let _ = crate::trash_dialog::ask(question, window, cx, move |erase, window, cx| {
             let paths = paths.clone();
             weak.update(cx, |this, cx| this.delete_paths(paths, erase, window, cx)).ok();
         });

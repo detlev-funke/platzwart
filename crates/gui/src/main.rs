@@ -54,6 +54,7 @@ mod shell;
 mod tiles;
 mod type_ahead;
 mod trash_dialog;
+mod dialog_choices;
 mod treemap_view;
 mod version;
 mod visits;

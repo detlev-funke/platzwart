@@ -5,19 +5,21 @@
 //! among the matches – only what is shown goes: the folder stays, with what
 //! is hidden in it. The question says so.
 //!
-//! Del moves to the Recycle Bin (Ctrl+Z brings it back), Shift+Del deletes
-//! for good. Enter or the red button goes on, Esc or "Cancel" leaves
-//! everything as it is.
+//! Del moves to the Recycle Bin (Ctrl+Z brings it back) – the question
+//! offers "Delete for good" too, on the left –, Shift+Del deletes for good.
+//! The main action is marked at first; ← and → mark another button, Enter
+//! does the marked one, Esc leaves everything as it is.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{FsTree, NodeId, format};
+
+use crate::dialog_choices::{Choice, Choices, Kind};
 
 /// Names listed at most; the rest is counted.
 const NAMES_SHOWN: usize = 5;
@@ -205,11 +207,26 @@ pub fn paths(tree: &FsTree, entries: &[NodeId]) -> Vec<PathBuf> {
     entries.iter().map(|&node| tree.path(node)).collect()
 }
 
-/// Asks `question`; on yes `go` runs.
-pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(&mut Window, &mut App) + 'static) {
+/// Asks `question`; on yes `go` runs – told whether for good. Asked about
+/// the Recycle Bin, "Delete for good" (set apart on the left) goes past it
+/// straight away. The main action is active at first (see `dialog_choices`).
+pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(bool, &mut Window, &mut App) + 'static) -> Rc<Choices> {
     let go = Rc::new(go);
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    let action = |erase: bool| {
         let go = go.clone();
+        move |window: &mut Window, cx: &mut App| go(erase, window, cx)
+    };
+    let for_good = Choice::new(tr!("Delete for good"), Kind::Danger, action(true));
+    let cancel = Choice::cancel(tr!("Cancel"));
+    let choices = if question.erase {
+        Choices::new(vec![cancel, for_good], 1, cx)
+    } else {
+        let for_good = for_good.tooltip(tr!("Past the Recycle Bin – this cannot be undone.")).apart();
+        Choices::new(vec![for_good, cancel, Choice::new(tr!("Move to Recycle Bin"), Kind::Danger, action(false))], 2, cx)
+    };
+    let buttons = choices.clone();
+    window.open_alert_dialog(cx, move |alert, window, cx| {
+        buttons.built(window, cx);
         let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
         let body = v_flex()
             .gap_0p5()
@@ -217,18 +234,16 @@ pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(&m
             .children(question.lines.iter().map(|line| div().child(line.clone())))
             .when_some(question.kept.clone(), |this, kept| this.child(div().pt_2().text_color(warning).child(kept)))
             .when_some(question.note.clone(), |this, note| this.child(div().pt_2().text_xs().text_color(muted).child(note)));
-        alert
-            .title(question.title.clone())
-            .description(body)
-            .confirm()
-            .ok_text(if question.erase { tr!("Delete for good") } else { tr!("Move to Recycle Bin") })
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text(tr!("Cancel"))
-            .on_ok(move |_, window, cx| {
-                go(window, cx);
-                true
-            })
+        let enter = buttons.clone();
+        alert.title(question.title.clone()).description(body).footer(buttons.footer(window)).on_ok(move |_, window, cx| {
+            // Enter while no button has the focus: the active one all the same.
+            let ix = enter.active(window);
+            enter.run(ix, window, cx);
+            false
+        })
     });
+    choices.focus_main(window, cx);
+    choices
 }
 
 #[cfg(test)]
@@ -397,7 +412,7 @@ mod tests {
         let gone = Rc::new(Cell::new(0));
 
         let count = gone.clone();
-        cx.update(|window, cx| ask(sample(), window, cx, move |_, _| count.set(count.get() + 1)));
+        cx.update(|window, cx| ask(sample(), window, cx, move |_, _, _| count.set(count.get() + 1)));
         cx.run_until_parked();
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)), "the question is asked");
         assert_eq!(gone.get(), 0, "nothing deleted before the answer");
@@ -406,7 +421,7 @@ mod tests {
         assert_eq!(gone.get(), 0, "Esc: nothing deleted");
 
         let count = gone.clone();
-        cx.update(|window, cx| ask(sample(), window, cx, move |_, _| count.set(count.get() + 1)));
+        cx.update(|window, cx| ask(sample(), window, cx, move |_, _, _| count.set(count.get() + 1)));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -414,5 +429,78 @@ mod tests {
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "the question is gone");
+    }
+
+    /// Asks `question`, then presses `keys` one after the other: which
+    /// button has the focus after each, and what was done in the end
+    /// (`Some(true)`: deleted for good) – the dialog closed by then.
+    fn answer(cx: &mut VisualTestContext, question: Question, keys: &[&'static str]) -> (Vec<Option<usize>>, Option<bool>) {
+        let done: Rc<Cell<Option<bool>>> = Rc::default();
+        let log = done.clone();
+        let choices = cx.update(|window, cx| ask(question, window, cx, move |erase, _, _| log.set(Some(erase))));
+        cx.run_until_parked();
+        let mut focused = vec![cx.update(|window, _| choices.focused(window))];
+        for key in keys {
+            // Down and up, as on a keyboard (a button clicks on the key's way up).
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: gpui_kit::Keystroke::parse(key).unwrap() });
+            cx.run_until_parked();
+            focused.push(cx.update(|window, _| choices.focused(window)));
+        }
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "closed after {keys:?}");
+        (focused, done.get())
+    }
+
+    /// The button that has the focus – and is drawn filled – is what Enter
+    /// does: at first the main action; ← and → move on, not past the ends.
+    /// Asked about the Recycle Bin, "Delete for good" is the third way, on
+    /// the left.
+    #[gpui_kit::test]
+    fn enter_does_what_is_marked(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        // To the Recycle Bin: [for good] … [Cancel] [Recycle Bin].
+        let (focused, done) = answer(cx, sample(), &["enter"]);
+        assert_eq!((focused[0], done), (Some(2), Some(false)), "Recycle Bin marked and done");
+        let (focused, done) = answer(cx, sample(), &["right", "enter"]);
+        assert_eq!((focused[1], done), (Some(2), Some(false)), "not past the right end");
+        let (focused, done) = answer(cx, sample(), &["left", "enter"]);
+        assert_eq!((focused[1], done), (Some(1), None), "Cancel marked: nothing goes");
+        let (focused, done) = answer(cx, sample(), &["left", "left", "left", "enter"]);
+        assert_eq!(&focused[1..4], [Some(1), Some(0), Some(0)]);
+        assert_eq!(done, Some(true), "for good, as marked");
+        let (_, done) = answer(cx, sample(), &["left", "left", "space"]);
+        assert_eq!(done, Some(true), "Space does the marked one too");
+        let (focused, done) = answer(cx, sample(), &["tab", "escape"]);
+        assert!(focused[1].is_some_and(|ix| ix != 2), "Tab moves the focus to another button: {focused:?}");
+        assert_eq!(done, None, "Esc: nothing goes");
+
+        // For good (Shift+Del): [Cancel] [for good].
+        let erase = Question { erase: true, ..sample() };
+        let (focused, done) = answer(cx, erase.clone(), &["enter"]);
+        assert_eq!((focused[0], done), (Some(1), Some(true)));
+        let (focused, done) = answer(cx, erase, &["left", "enter"]);
+        assert_eq!((focused[1], done), (Some(0), None));
+    }
+
+    /// A click on "Delete for good" in the question about the Recycle Bin
+    /// deletes for good – without another question.
+    #[gpui_kit::test]
+    fn for_good_from_the_recycle_bin_question(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let done: Rc<Cell<Option<bool>>> = Rc::default();
+        let log = done.clone();
+        let _ = cx.update(|window, cx| ask(sample(), window, cx, move |erase, _, _| log.set(Some(erase))));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("dialog-choice-0").expect("“Delete for good” drawn");
+        cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(done.get(), Some(true));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "no second question");
     }
 }
