@@ -3377,7 +3377,7 @@ impl Platzwart {
                     .when(default_explorer::SUPPORTED, |this| {
                         this.child(div().h(px(4.))).child(heading(tr!("System"))).child(
                             Checkbox::new("default-explorer")
-                                .label(tr!("Open folders and Win+E with Platzwart instead of Explorer"))
+                                .label(tr!("Open folders with Platzwart instead of Explorer"))
                                 .checked(default_explorer::is_enabled())
                                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                     if let Err(err) = default_explorer::set_enabled(*checked, tr!("Open in Platzwart")) {
@@ -3391,7 +3391,7 @@ impl Platzwart {
                     .when(crate::win_e::SUPPORTED, |this| {
                         this.child(
                             Checkbox::new("win-e-helper")
-                                .label(tr!("Win+E through a small helper (starts at sign-in)"))
+                                .label(tr!("Win+E opens Platzwart (small helper, starts at sign-in)"))
                                 .checked(crate::win_e::is_enabled())
                                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                     this.message = match crate::win_e::set_enabled(*checked) {

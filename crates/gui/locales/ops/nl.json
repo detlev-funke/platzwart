@@ -20,7 +20,6 @@
   "“{name}” is no longer in the Recycle Bin": "‘{name}’ staat niet meer in de Prullenbak",
   "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund",
   "System": "Systeem",
-  "Open folders and Win+E with Platzwart instead of Explorer": "Mappen en Win+E openen met Platzwart in plaats van Verkenner",
   "Open in Platzwart": "Openen in Platzwart",
   "Copy {n} items": "{n} items kopiëren",
   "Copy {n} items|one": "{n} item kopiëren",
@@ -119,7 +118,8 @@
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Een eigen groep bundelt chips onder één naam; de code is de naam zonder spaties (‘Mijn C++’ is @MijnC++). Maak hem hier aan, of zet chips aan in het zoekveld en kies ‘Opslaan als groep …’ achter de infoknop daar. Om hem te gebruiken typ je de code in het zoekveld of bij de uitsluitingen.",
   "Search and filters off – Esc turns them on again": "Zoeken en filters uit – Esc zet ze weer aan",
   "Search and filters on again": "Zoeken en filters weer aan",
-  "Win+E through a small helper (starts at sign-in)": "Win+E via een kleine helper (start bij het aanmelden)",
   "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E komt bij Platzwart aan zodra Verkenner opnieuw start – meld je af en weer aan.",
-  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E opent weer Verkenner zodra die opnieuw start – meld je af en weer aan."
+  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E opent weer Verkenner zodra die opnieuw start – meld je af en weer aan.",
+  "Open folders with Platzwart instead of Explorer": "Mappen openen met Platzwart in plaats van Verkenner",
+  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E opent Platzwart (kleine helper, start bij het aanmelden)"
 }

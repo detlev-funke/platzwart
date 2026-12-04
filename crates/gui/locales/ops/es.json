@@ -20,7 +20,6 @@
   "“{name}” is no longer in the Recycle Bin": "«{name}» ya no está en la Papelera de reciclaje",
   "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera",
   "System": "Sistema",
-  "Open folders and Win+E with Platzwart instead of Explorer": "Abrir carpetas y Win+E con Platzwart en lugar del Explorador",
   "Open in Platzwart": "Abrir en Platzwart",
   "Copy {n} items": "Copiar {n} elementos",
   "Copy {n} items|one": "Copiar {n} elemento",
@@ -119,7 +118,8 @@
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Un grupo propio reúne chips bajo un nombre; su código es el nombre sin espacios («Mi C++» es @MiC++). Créalo aquí, o activa chips en el campo de búsqueda y elige «Guardar como grupo …» tras el botón de información. Para usarlo, escribe su código en el campo de búsqueda o en las exclusiones.",
   "Search and filters off – Esc turns them on again": "Búsqueda y filtros desactivados: Esc los vuelve a activar",
   "Search and filters on again": "Búsqueda y filtros activados de nuevo",
-  "Win+E through a small helper (starts at sign-in)": "Win+E mediante un pequeño asistente (se inicia al iniciar sesión)",
   "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E llegará a Platzwart cuando el Explorador se reinicie: cierra la sesión y vuelve a iniciarla.",
-  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E volverá a abrir el Explorador cuando este se reinicie: cierra la sesión y vuelve a iniciarla."
+  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E volverá a abrir el Explorador cuando este se reinicie: cierra la sesión y vuelve a iniciarla.",
+  "Open folders with Platzwart instead of Explorer": "Abrir carpetas con Platzwart en lugar del Explorador",
+  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E abre Platzwart (pequeño asistente, se inicia al iniciar sesión)"
 }

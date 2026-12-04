@@ -20,7 +20,6 @@
   "“{name}” is no longer in the Recycle Bin": "„{name}“ ist nicht mehr im Papierkorb",
   "Restoring from the Trash is not supported on this system": "Wiederherstellen aus dem Papierkorb geht auf diesem System nicht",
   "System": "System",
-  "Open folders and Win+E with Platzwart instead of Explorer": "Ordner und Win+E mit Platzwart statt Explorer öffnen",
   "Open in Platzwart": "In Platzwart öffnen",
   "Copy {n} items": "{n} Elemente kopieren",
   "Copy {n} items|one": "{n} Element kopieren",
@@ -119,7 +118,8 @@
   "A group of your own bundles chips under one name; its code is the name without spaces (“My C++” is @MyC++). Add it here, or switch on chips in the search field and choose “Save as group …” behind the info button there. To use it, type its code into the search field or the exclusions.": "Eine eigene Gruppe fasst Chips unter einem Namen zusammen; ihr Kürzel ist der Name ohne Leerzeichen („Mein C++“ ist @MeinC++). Lege sie hier an, oder schalte Chips im Suchfeld an und wähle „Als Gruppe speichern …“ hinter dem Info-Knopf dort. Zum Benutzen tippst du ihr Kürzel ins Suchfeld oder in die Ausschlüsse.",
   "Search and filters off – Esc turns them on again": "Suche und Filter aus – Esc schaltet sie wieder ein",
   "Search and filters on again": "Suche und Filter wieder an",
-  "Win+E through a small helper (starts at sign-in)": "Win+E über einen kleinen Helfer (startet mit der Anmeldung)",
   "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E kommt bei Platzwart an, sobald der Explorer neu startet – einmal ab- und wieder anmelden.",
-  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E öffnet wieder den Explorer, sobald er neu startet – einmal ab- und wieder anmelden."
+  "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E öffnet wieder den Explorer, sobald er neu startet – einmal ab- und wieder anmelden.",
+  "Open folders with Platzwart instead of Explorer": "Ordner mit Platzwart statt Explorer öffnen",
+  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E öffnet Platzwart (kleiner Helfer, startet mit der Anmeldung)"
 }
