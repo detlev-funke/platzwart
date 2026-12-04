@@ -1,12 +1,20 @@
 //! A compact file-system index that grows while a scan runs.
 //!
 //! Every entry – file, folder or link – has one row of 32 bytes in `rows`;
-//! a folder has a second one of 28 bytes in `folders` with what only
-//! folders need: where its children are, how many files and folders lie
-//! below it, its newest change, how far its scan got. Most entries are
-//! files, so an entry takes about 35 bytes plus its name. All names live in
-//! one `String`. A directory's children are stored next to each other, so
-//! they are simply the range `first_child..first_child + child_count`.
+//! a folder has a second one of 20 bytes in `folders` with what only
+//! folders need: where its children are, its newest change, how far its
+//! scan got. Most entries are files, so an entry takes about 35 bytes plus
+//! its name. All names live in one `String`. A directory's children are
+//! stored next to each other, so they are simply the range
+//! `first_child..first_child + child_count`.
+//!
+//! What a folder holds in total – bytes, files, folders – depends on what
+//! is left out, and every window leaves out what its own exclusions say.
+//! So the totals live in lenses: [`ALL`] counts everything; a window with
+//! exclusions has a lens of its own with one bit per entry ("left out") and
+//! its own totals per folder (16 bytes each). Windows without exclusions
+//! share [`ALL`]. A window reads the tree through a [`TreeView`] – its lens
+//! applied.
 //!
 //! The tables grow by a quarter at a time (not double, as `Vec` would, which
 //! leaves up to half of it unused) and give back what is left over once the
@@ -20,12 +28,14 @@
 //! Node 0 is a virtual root ("This PC") whose children are the scanned
 //! drives or folders.
 
-use std::ops::Range;
+use std::cell::Ref;
+use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::scan::Listing;
+use crate::search::{ExclusionMatcher, Exclusions};
 
 pub type NodeId = u32;
 
@@ -34,6 +44,12 @@ pub type DirToken = u32;
 
 /// Marks "no node" (the parent of the root, or an unknown token).
 pub const NO_NODE: NodeId = NodeId::MAX;
+
+/// Which exclusions apply: one lens per window (see the module's text).
+pub type LensId = usize;
+
+/// The lens that leaves nothing out.
+pub const ALL: LensId = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -53,7 +69,8 @@ pub enum DirState {
     Complete,
 }
 
-/// An entry as the views see it – a copy, put together from its rows.
+/// An entry as a window sees it – a copy, put together from its rows and
+/// the window's lens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
     pub parent: NodeId,
@@ -65,8 +82,8 @@ pub struct Node {
     pub has_errors: bool,
     /// Deleted after the scan; views skip it.
     pub removed: bool,
-    /// Left out by the exclusions (itself or a folder above it); views
-    /// skip it and it counts for nothing in the totals.
+    /// Left out by the window's exclusions (itself or a folder above it);
+    /// views skip it and it counts for nothing in the totals.
     pub hidden: bool,
     /// A folder with a `.git` entry: a Git repository (or a worktree or
     /// submodule of one).
@@ -102,8 +119,6 @@ impl Node {
 
 /// `Row::flags`: deleted after the scan.
 const REMOVED: u8 = 1;
-/// `Row::flags`: left out by the exclusions.
-const HIDDEN: u8 = 2;
 /// `Folder::flags`: something below could not be read.
 const HAS_ERRORS: u8 = 1;
 /// `Folder::flags`: holds a `.git` entry.
@@ -120,10 +135,9 @@ struct Row {
     folder: u32,
     name_len: u16,
     kind: NodeKind,
-    /// [`REMOVED`], [`HIDDEN`].
+    /// [`REMOVED`].
     flags: u8,
-    /// A file's size; a folder's total of what lies below it (and is not
-    /// hidden).
+    /// A file's size (a folder's totals are in the lenses).
     size: u64,
     /// Seconds since 1970 (UTC) – until 2106; 0 if unknown or earlier.
     modified: u32,
@@ -134,31 +148,15 @@ impl Row {
     fn removed(&self) -> bool {
         self.flags & REMOVED != 0
     }
-
-    fn hidden(&self) -> bool {
-        self.flags & HIDDEN != 0
-    }
-
-    fn set(&mut self, flag: u8, on: bool) {
-        if on {
-            self.flags |= flag;
-        } else {
-            self.flags &= !flag;
-        }
-    }
 }
 
-/// What only a folder needs: 28 bytes.
+/// What only a folder needs: 20 bytes.
 #[derive(Clone, Copy, Debug)]
 struct Folder {
     first_child: NodeId,
     child_count: u32,
     /// Subdirectories not yet complete.
     pending_subdirs: u32,
-    /// Files and folders below it (that are not hidden). Fewer than there
-    /// can be entries, so 32 bits are enough.
-    files: u32,
-    dirs: u32,
     /// Newest modification of anything below it, like `Row::modified`.
     newest: u32,
     state: DirState,
@@ -168,12 +166,89 @@ struct Folder {
 
 impl Folder {
     fn new(modified: u32) -> Self {
-        Self { first_child: 0, child_count: 0, pending_subdirs: 0, files: 0, dirs: 0, newest: modified, state: DirState::Pending, flags: 0 }
+        Self { first_child: 0, child_count: 0, pending_subdirs: 0, newest: modified, state: DirState::Pending, flags: 0 }
     }
 
     fn children(&self) -> Range<NodeId> {
         self.first_child..self.first_child + self.child_count
     }
+}
+
+/// What lies below a folder, as one lens counts it: 16 bytes. Fewer files
+/// and folders than there can be entries, so 32 bits are enough.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Totals {
+    size: u64,
+    files: u32,
+    dirs: u32,
+}
+
+/// What a window leaves out, and its totals without it.
+#[derive(Debug, Default)]
+struct Lens {
+    /// `None`: leaves nothing out – then [`ALL`] counts for it.
+    filter: Option<ExclusionMatcher>,
+    /// One bit per entry: left out (itself or a folder above it).
+    hidden: Vec<u64>,
+    /// Per folder row.
+    totals: Vec<Totals>,
+    /// Counts changes of its exclusions; part of its views' versions.
+    changes: u64,
+}
+
+impl Lens {
+    fn hides(&self, id: NodeId) -> bool {
+        let id = id as usize;
+        self.hidden.get(id / 64).is_some_and(|word| word >> (id % 64) & 1 != 0)
+    }
+
+    fn hide(&mut self, id: NodeId) {
+        let id = id as usize;
+        if self.hidden.len() <= id / 64 {
+            let more = id / 64 + 1 - self.hidden.len();
+            grow(&mut self.hidden, more);
+            self.hidden.resize(id / 64 + 1, 0);
+        }
+        self.hidden[id / 64] |= 1 << (id % 64);
+    }
+
+    /// What `id` adds to its parent's totals: bytes, files, folders.
+    fn weight(&self, rows: &[Row], id: NodeId) -> (u64, u64, u64) {
+        let row = &rows[id as usize];
+        match row.kind {
+            NodeKind::Dir => {
+                let t = self.totals[row.folder as usize];
+                (t.size, u64::from(t.files), u64::from(t.dirs) + 1)
+            }
+            NodeKind::File => (row.size, 1, 0),
+            NodeKind::Link => (row.size, 0, 0),
+        }
+    }
+
+    /// Adds `(bytes, files, folders)` to `from` and every folder above it –
+    /// or, with `take`, takes them off.
+    fn change(&mut self, rows: &[Row], from: NodeId, (bytes, files, dirs): (u64, u64, u64), take: bool) {
+        let mut ancestor = from;
+        while ancestor != NO_NODE {
+            let row = &rows[ancestor as usize];
+            let t = &mut self.totals[row.folder as usize];
+            if take {
+                t.size = t.size.saturating_sub(bytes);
+                t.files = t.files.saturating_sub(narrow(files));
+                t.dirs = t.dirs.saturating_sub(narrow(dirs));
+            } else {
+                t.size += bytes;
+                t.files = narrow(u64::from(t.files) + files);
+                t.dirs = narrow(u64::from(t.dirs) + dirs);
+            }
+            ancestor = row.parent;
+        }
+    }
+}
+
+/// The lenses kept up to date: [`ALL`] and those with exclusions.
+fn kept(lenses: &mut [Lens]) -> impl Iterator<Item = &mut Lens> {
+    lenses.iter_mut().enumerate().filter(|(ix, lens)| *ix == ALL || lens.filter.is_some()).map(|(_, lens)| lens)
 }
 
 /// A time as stored: seconds since 1970 in 32 bits (until 2106); earlier
@@ -182,7 +257,7 @@ fn stamp(seconds: i64) -> u32 {
     seconds.clamp(0, i64::from(u32::MAX)) as u32
 }
 
-/// A count as stored (see `Folder::files`).
+/// A count as stored (see [`Totals`]).
 fn narrow(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -192,6 +267,11 @@ fn grow<T>(table: &mut Vec<T>, more: usize) {
     if table.capacity() - table.len() < more {
         table.reserve_exact((table.len() / 4).max(more).max(1024));
     }
+}
+
+fn name_of<'a>(names: &'a str, row: &Row) -> &'a str {
+    let start = row.name_offset as usize;
+    &names[start..start + usize::from(row.name_len)]
 }
 
 #[derive(Debug)]
@@ -207,8 +287,8 @@ pub struct FsTree {
     next_token: Arc<AtomicU32>,
     /// Folders scans of this tree skip.
     excluded: Arc<Vec<PathBuf>>,
-    /// What the views leave out; sizes and counts are without it.
-    filter: Option<crate::search::ExclusionMatcher>,
+    /// By [`LensId`]; [`ALL`] is always there.
+    lenses: Vec<Lens>,
     /// Entries that could not be read so far.
     pub errors: u64,
     version: u64,
@@ -229,7 +309,7 @@ impl FsTree {
             tokens: Vec::new(),
             next_token: Arc::new(AtomicU32::new(0)),
             excluded: Arc::new(Vec::new()),
-            filter: None,
+            lenses: vec![Lens::default()],
             errors: 0,
             version: 0,
             structure: 0,
@@ -268,6 +348,10 @@ impl FsTree {
         let folder = if kind == NodeKind::Dir {
             grow(&mut self.folders, 1);
             self.folders.push(Folder::new(modified));
+            for lens in kept(&mut self.lenses) {
+                grow(&mut lens.totals, 1);
+                lens.totals.push(Totals::default());
+            }
             (self.folders.len() - 1) as u32
         } else {
             NO_FOLDER
@@ -297,6 +381,15 @@ impl FsTree {
         self.folder(id).map_or(self.row(id).modified, |f| f.newest)
     }
 
+    /// The lens a window with `lens` reads: its own if it leaves something
+    /// out, else [`ALL`].
+    fn lens(&self, lens: LensId) -> &Lens {
+        match self.lenses.get(lens) {
+            Some(own) if own.filter.is_some() => own,
+            _ => &self.lenses[ALL],
+        }
+    }
+
     /// Add one directory's entries. Listings for unknown or already listed
     /// directories are ignored.
     pub fn apply(&mut self, listing: Listing) {
@@ -311,34 +404,18 @@ impl FsTree {
         let first = self.rows.len() as NodeId;
         let count = listing.entries.len() as u32;
         grow(&mut self.rows, listing.entries.len());
-        let parent_hidden = self.row(id).hidden();
-        // Sizes and counts only include entries the exclusions leave visible.
-        let (mut bytes, mut files, mut visible_dirs, mut subdirs) = (0u64, 0u64, 0u64, 0u32);
-        let mut repository = false;
-        let mut newest = 0u32;
+        let (mut subdirs, mut repository, mut newest) = (0u32, false, 0u32);
         for entry in listing.entries {
             repository |= entry.name == ".git";
-            let is_dir = entry.kind == NodeKind::Dir;
-            let hidden = parent_hidden
-                || self.filter.as_ref().is_some_and(|f| f.excludes(&entry.name, is_dir, entry.size));
             let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
-            self.rows[child as usize].set(HIDDEN, hidden);
             newest = newest.max(stamp(entry.modified));
-            match entry.subdir {
-                Some(token) => {
-                    let ix = token as usize;
-                    if self.tokens.len() <= ix {
-                        self.tokens.resize(ix + 1, NO_NODE);
-                    }
-                    self.tokens[ix] = child;
-                    subdirs += 1;
-                    visible_dirs += u64::from(!hidden);
+            if let Some(token) = entry.subdir {
+                let ix = token as usize;
+                if self.tokens.len() <= ix {
+                    self.tokens.resize(ix + 1, NO_NODE);
                 }
-                None if hidden => {}
-                None => {
-                    bytes += entry.size;
-                    files += u64::from(entry.kind == NodeKind::File);
-                }
+                self.tokens[ix] = child;
+                subdirs += 1;
             }
         }
 
@@ -359,21 +436,39 @@ impl FsTree {
             ancestor = self.row(ancestor).parent;
         }
 
-        let failed = listing.errors > 0;
         self.errors += u64::from(listing.errors);
-        // A hidden folder counts for nothing above it.
-        let mut ancestor = if parent_hidden { NO_NODE } else { id };
-        while ancestor != NO_NODE {
-            let row = &mut self.rows[ancestor as usize];
-            row.size += bytes;
-            let (folder, parent) = (row.folder as usize, row.parent);
-            let f = &mut self.folders[folder];
-            f.files = narrow(u64::from(f.files) + files);
-            f.dirs = narrow(u64::from(f.dirs) + visible_dirs);
-            if failed {
-                f.flags |= HAS_ERRORS;
+        if listing.errors > 0 {
+            for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
+                self.folder_mut(ancestor).flags |= HAS_ERRORS;
             }
-            ancestor = parent;
+        }
+
+        // Each lens: what it leaves out, and what the rest adds above.
+        let Self { rows, names, lenses, .. } = self;
+        for lens in kept(lenses) {
+            let parent_hidden = lens.hides(id);
+            let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
+            for child in first..first + count {
+                let row = &rows[child as usize];
+                let hidden = parent_hidden
+                    || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size));
+                if hidden {
+                    lens.hide(child);
+                    continue;
+                }
+                match row.kind {
+                    NodeKind::Dir => dirs += 1,
+                    NodeKind::File => {
+                        bytes += row.size;
+                        files += 1;
+                    }
+                    NodeKind::Link => bytes += row.size,
+                }
+            }
+            // A hidden folder counts for nothing above it.
+            if !parent_hidden {
+                lens.change(rows, id, (bytes, files, dirs), false);
+            }
         }
 
         if subdirs == 0 {
@@ -383,64 +478,73 @@ impl FsTree {
         self.structure += 1;
     }
 
-    /// Hide what `exclusions` leave out, and count sizes, files and folders
-    /// without it; `None` (or empty exclusions) shows everything. Entries
-    /// arriving later are filtered as they come.
-    pub fn set_exclusions(&mut self, exclusions: Option<&crate::search::Exclusions>) {
-        let filter = exclusions.map(|e| e.matcher()).filter(|m| !m.is_empty());
-        if filter == self.filter {
+    /// The exclusions of the window with `lens`: what they leave out is
+    /// hidden in its views, and its totals are without it. `None` (or empty
+    /// exclusions) shows everything. Entries arriving later are filtered as
+    /// they come. [`ALL`] cannot leave anything out.
+    pub fn set_exclusions(&mut self, lens: LensId, exclusions: Option<&Exclusions>) {
+        if lens == ALL {
             return;
         }
-        self.filter = filter;
-        self.recount();
-        self.version += 1;
-        self.structure += 1;
+        let filter = exclusions.map(Exclusions::matcher).filter(|m| !m.is_empty());
+        if self.lenses.len() <= lens {
+            self.lenses.resize_with(lens + 1, Lens::default);
+        }
+        let own = &mut self.lenses[lens];
+        if own.filter == filter {
+            return;
+        }
+        own.changes += 1;
+        own.filter = filter;
+        own.hidden = Vec::new();
+        own.totals = Vec::new();
+        if own.filter.is_some() {
+            self.recount(lens);
+        }
     }
 
-    /// Recompute hidden flags and all directory totals from the leaves.
+    /// The window with `lens` is gone: its lens with it.
+    pub fn drop_lens(&mut self, lens: LensId) {
+        if lens != ALL && lens < self.lenses.len() {
+            self.lenses[lens] = Lens { changes: self.lenses[lens].changes + 1, ..Lens::default() };
+        }
+    }
+
+    /// Recompute what `lens` hides and all its folder totals from the leaves.
     /// Parents always come before their children in the arena, so one pass
     /// forward (hiding) and one backward (summing) are enough.
-    fn recount(&mut self) {
-        let Self { rows, folders, names, filter, .. } = self;
-        for i in 0..rows.len() {
-            let parent = rows[i].parent;
-            let top_level = parent == NO_NODE || parent == 0;
-            let hidden = !top_level
-                && (rows[parent as usize].hidden()
-                    || filter.as_ref().is_some_and(|f| {
-                        let row = &rows[i];
-                        let start = row.name_offset as usize;
-                        let name = &names[start..start + usize::from(row.name_len)];
-                        f.excludes_node(i as NodeId, name, row.kind == NodeKind::Dir, row.size)
-                    }));
-            let row = &mut rows[i];
-            row.set(HIDDEN, hidden);
-            if let Some(folder) = folders.get_mut(row.folder as usize) {
-                row.size = 0;
-                folder.files = 0;
-                folder.dirs = 0;
+    fn recount(&mut self, lens: LensId) {
+        let Self { rows, folders, names, lenses, .. } = self;
+        let lens = &mut lenses[lens];
+        let filter = lens.filter.take();
+        lens.hidden = vec![0; rows.len().div_ceil(64)];
+        lens.totals = vec![Totals::default(); folders.len()];
+        for (i, row) in rows.iter().enumerate() {
+            let parent = row.parent;
+            if parent == NO_NODE || parent == 0 {
+                continue;
+            }
+            let id = i as NodeId;
+            if lens.hides(parent)
+                || filter.as_ref().is_some_and(|f| f.excludes_node(id, name_of(names, row), row.kind == NodeKind::Dir, row.size))
+            {
+                lens.hide(id);
             }
         }
         for i in (1..rows.len()).rev() {
-            let row = rows[i];
-            if row.removed() || row.hidden() {
+            let row = &rows[i];
+            if row.removed() || lens.hides(i as NodeId) {
                 continue;
             }
-            let (size, files, dirs) = match row.kind {
-                // Drives are not counted as folders of the virtual root.
-                NodeKind::Dir => {
-                    let f = &folders[row.folder as usize];
-                    (row.size, u64::from(f.files), u64::from(f.dirs) + u64::from(row.parent != 0))
-                }
-                NodeKind::File => (row.size, 1, 0),
-                NodeKind::Link => (0, 0, 0),
-            };
-            let parent = &mut rows[row.parent as usize];
-            parent.size += size;
-            let f = &mut folders[parent.folder as usize];
-            f.files = narrow(u64::from(f.files) + files);
-            f.dirs = narrow(u64::from(f.dirs) + dirs);
+            let (bytes, files, dirs) = lens.weight(rows, i as NodeId);
+            // Drives are not counted as folders of the virtual root.
+            let dirs = if row.parent == 0 { dirs.saturating_sub(1) } else { dirs };
+            let t = &mut lens.totals[rows[row.parent as usize].folder as usize];
+            t.size += bytes;
+            t.files = narrow(u64::from(t.files) + files);
+            t.dirs = narrow(u64::from(t.dirs) + dirs);
         }
+        lens.filter = filter;
     }
 
     /// Mark `id` complete and every ancestor whose last open subdirectory it
@@ -468,29 +572,9 @@ impl FsTree {
         self.folders.shrink_to_fit();
         self.names.shrink_to_fit();
         self.tokens.shrink_to_fit();
-    }
-
-    /// The totals `id` adds to its parent: size, files, folders.
-    fn weight(&self, id: NodeId) -> (u64, u64, u64) {
-        let row = self.row(id);
-        match (row.kind, self.folder(id)) {
-            (NodeKind::Dir, Some(f)) => (row.size, u64::from(f.files), u64::from(f.dirs) + 1),
-            (NodeKind::File, _) => (row.size, 1, 0),
-            _ => (row.size, 0, 0),
-        }
-    }
-
-    /// Takes `size`, `files` and `dirs` off `from` and every folder above it.
-    fn subtract(&mut self, from: NodeId, (size, files, dirs): (u64, u64, u64)) {
-        let mut ancestor = from;
-        while ancestor != NO_NODE {
-            let row = &mut self.rows[ancestor as usize];
-            row.size = row.size.saturating_sub(size);
-            let (folder, parent) = (row.folder as usize, row.parent);
-            let f = &mut self.folders[folder];
-            f.files = f.files.saturating_sub(narrow(files));
-            f.dirs = f.dirs.saturating_sub(narrow(dirs));
-            ancestor = parent;
+        for lens in &mut self.lenses {
+            lens.hidden.shrink_to_fit();
+            lens.totals.shrink_to_fit();
         }
     }
 
@@ -499,11 +583,15 @@ impl FsTree {
         if id == 0 || self.row(id).removed() {
             return;
         }
-        self.rows[id as usize].set(REMOVED, true);
-        let row = *self.row(id);
-        // A hidden entry was never counted.
-        if !row.hidden() {
-            self.subtract(row.parent, self.weight(id));
+        self.rows[id as usize].flags |= REMOVED;
+        let Self { rows, lenses, .. } = self;
+        let parent = rows[id as usize].parent;
+        for lens in kept(lenses) {
+            // A hidden entry was never counted.
+            if !lens.hides(id) {
+                let weight = lens.weight(rows, id);
+                lens.change(rows, parent, weight, true);
+            }
         }
         // A directory still being scanned will never finish now; let its
         // parent stop waiting for it.
@@ -525,13 +613,14 @@ impl FsTree {
         let old = row.size;
         row.size = size;
         row.modified = modified;
-        let (hidden, parent) = (row.hidden(), row.parent);
-        // A hidden entry was never counted.
-        let mut ancestor = if hidden { NO_NODE } else { parent };
-        while ancestor != NO_NODE {
-            let row = &mut self.rows[ancestor as usize];
-            row.size = row.size.saturating_sub(old) + size;
-            ancestor = row.parent;
+        let parent = row.parent;
+        let Self { rows, lenses, .. } = self;
+        for lens in kept(lenses) {
+            // A hidden entry was never counted.
+            if !lens.hides(id) {
+                lens.change(rows, parent, (old, 0, 0), true);
+                lens.change(rows, parent, (size, 0, 0), false);
+            }
         }
         let mut ancestor = parent;
         while ancestor != NO_NODE && self.newest_of(ancestor) < modified {
@@ -561,12 +650,15 @@ impl FsTree {
         if folder.state != DirState::Complete || self.row(id).removed() || id == 0 {
             return None;
         }
-        // What lies below it goes – from it and from every folder above.
-        let below = (self.row(id).size, u64::from(folder.files), u64::from(folder.dirs));
         for child in folder.children() {
-            self.rows[child as usize].set(REMOVED, true);
+            self.rows[child as usize].flags |= REMOVED;
         }
-        self.subtract(id, below);
+        // What lies below it goes – from it and from every folder above.
+        let Self { rows, lenses, .. } = self;
+        for lens in kept(lenses) {
+            let t = lens.totals[rows[id as usize].folder as usize];
+            lens.change(rows, id, (t.size, u64::from(t.files), u64::from(t.dirs)), true);
+        }
         let f = self.folder_mut(id);
         f.first_child = 0;
         f.child_count = 0;
@@ -613,6 +705,11 @@ impl FsTree {
         self.structure += 1;
     }
 
+    /// The tree as the window with `lens` sees it.
+    pub fn view(&self, lens: LensId) -> TreeView<'_> {
+        TreeView { tree: Borrowed::Plain(self), lens }
+    }
+
     /// `id`, its parent, and so on up to the virtual root.
     pub fn ancestors_and_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors((id != NO_NODE).then_some(id), |&a| {
@@ -621,10 +718,16 @@ impl FsTree {
         })
     }
 
-    /// Children that have not been removed or hidden by the exclusions.
-    pub fn live_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    /// Children that have not been removed or left out by `lens`.
+    fn live_children_in(&self, lens: LensId, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let lens = self.lens(lens);
         let children = self.folder(id).map_or(0..0, Folder::children);
-        children.filter(|&c| self.rows[c as usize].flags & (REMOVED | HIDDEN) == 0)
+        children.filter(move |&c| !self.rows[c as usize].removed() && !lens.hides(c))
+    }
+
+    /// Children that have not been removed – everything ([`ALL`]).
+    pub fn live_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.live_children_in(ALL, id)
     }
 
     /// The virtual root above all scanned drives or folders.
@@ -637,8 +740,8 @@ impl FsTree {
         self.version
     }
 
-    /// Changes when entries appear, go, are renamed or hidden – not when only
-    /// a size changes (see [`FsTree::update_file`]).
+    /// Changes when entries appear, go or are renamed – not when only a
+    /// size changes (see [`FsTree::update_file`]).
     pub fn structure_version(&self) -> u64 {
         self.structure
     }
@@ -655,8 +758,9 @@ impl FsTree {
         self.rows.len() <= 1
     }
 
-    /// The entry `id`, put together from its rows.
-    pub fn node(&self, id: NodeId) -> Node {
+    /// The entry `id` as `lens` sees it, put together from its rows.
+    fn node_in(&self, lens: LensId, id: NodeId) -> Node {
+        let lens = self.lens(lens);
         let row = self.row(id);
         let modified = i64::from(row.modified);
         let mut node = Node {
@@ -667,7 +771,7 @@ impl FsTree {
             state: DirState::Complete,
             has_errors: false,
             removed: row.removed(),
-            hidden: row.hidden(),
+            hidden: lens.hides(id),
             repository: false,
             size: row.size,
             files: 0,
@@ -677,16 +781,23 @@ impl FsTree {
             newest: modified,
         };
         if let Some(f) = self.folder(id) {
+            let t = lens.totals[row.folder as usize];
             node.first_child = f.first_child;
             node.child_count = f.child_count;
             node.state = f.state;
             node.has_errors = f.flags & HAS_ERRORS != 0;
             node.repository = f.flags & REPOSITORY != 0;
-            node.files = u64::from(f.files);
-            node.dirs = u64::from(f.dirs);
+            node.size = t.size;
+            node.files = u64::from(t.files);
+            node.dirs = u64::from(t.dirs);
             node.newest = i64::from(f.newest);
         }
         node
+    }
+
+    /// The entry `id` – counting everything ([`ALL`]).
+    pub fn node(&self, id: NodeId) -> Node {
+        self.node_in(ALL, id)
     }
 
     /// What the index holds on the heap: the room its tables have taken.
@@ -696,13 +807,16 @@ impl FsTree {
             + self.names.capacity()
             + self.tokens.capacity() * std::mem::size_of::<NodeId>()
             + self.labels.iter().map(String::capacity).sum::<usize>()
+            + self
+                .lenses
+                .iter()
+                .map(|l| l.hidden.capacity() * 8 + l.totals.capacity() * std::mem::size_of::<Totals>())
+                .sum::<usize>()
     }
 
     /// The name as on disk. For a top-level entry this is its full path.
     pub fn name(&self, id: NodeId) -> &str {
-        let row = self.row(id);
-        let start = row.name_offset as usize;
-        &self.names[start..start + usize::from(row.name_len)]
+        name_of(&self.names, self.row(id))
     }
 
     /// The name to show: drive labels for top-level entries.
@@ -728,27 +842,146 @@ impl FsTree {
         parts.iter().rev().collect()
     }
 
-    /// Share of the parent's size, between 0.0 and 1.0. The root is 1.0.
-    pub fn share_of_parent(&self, id: NodeId) -> f64 {
-        let row = self.row(id);
-        if row.parent == NO_NODE {
+    /// Share of the parent's size as `lens` counts, between 0.0 and 1.0.
+    /// The root is 1.0.
+    fn share_of_parent_in(&self, lens: LensId, id: NodeId) -> f64 {
+        let parent = self.row(id).parent;
+        if parent == NO_NODE {
             return 1.0;
         }
-        let parent_size = self.row(row.parent).size;
-        if parent_size == 0 { 0.0 } else { row.size as f64 / parent_size as f64 }
+        let parent_size = self.node_in(lens, parent).size;
+        if parent_size == 0 { 0.0 } else { self.node_in(lens, id).size as f64 / parent_size as f64 }
     }
 
-    /// The node for a path, if that part of the tree has been listed already.
-    /// Compares case-insensitively on Windows and macOS.
-    pub fn find_path(&self, path: &Path) -> Option<NodeId> {
+    /// Share of the parent's size, counting everything ([`ALL`]).
+    pub fn share_of_parent(&self, id: NodeId) -> f64 {
+        self.share_of_parent_in(ALL, id)
+    }
+
+    /// The node for a path, if that part of the tree has been listed (and
+    /// `lens` leaves it in). Compares case-insensitively on Windows and macOS.
+    fn find_path_in(&self, lens: LensId, path: &Path) -> Option<NodeId> {
         let (mut id, rest) = self.folders[0]
             .children()
             .filter_map(|top| strip_prefix(path, Path::new(self.name(top))).map(|r| (top, r)))
             .min_by_key(|(_, rest)| rest.len())?;
         for part in rest {
-            id = self.live_children(id).find(|&c| names_equal(self.name(c), &part))?;
+            id = self.live_children_in(lens, id).find(|&c| names_equal(self.name(c), &part))?;
         }
         Some(id)
+    }
+
+    /// The node for a path, counting everything ([`ALL`]).
+    pub fn find_path(&self, path: &Path) -> Option<NodeId> {
+        self.find_path_in(ALL, path)
+    }
+}
+
+/// How a [`TreeView`] holds the tree: borrowed plainly, or from the
+/// `RefCell` the windows share it in.
+enum Borrowed<'a> {
+    Plain(&'a FsTree),
+    Cell(Ref<'a, FsTree>),
+}
+
+impl Deref for Borrowed<'_> {
+    type Target = FsTree;
+
+    fn deref(&self) -> &FsTree {
+        match self {
+            Borrowed::Plain(tree) => tree,
+            Borrowed::Cell(tree) => tree,
+        }
+    }
+}
+
+/// The tree as one window sees it: with its lens – its exclusions – applied.
+/// All a window reads, it reads through this.
+pub struct TreeView<'a> {
+    tree: Borrowed<'a>,
+    lens: LensId,
+}
+
+impl<'a> TreeView<'a> {
+    /// The view of a tree borrowed from its `RefCell`.
+    pub fn of_cell(tree: Ref<'a, FsTree>, lens: LensId) -> Self {
+        Self { tree: Borrowed::Cell(tree), lens }
+    }
+
+    pub fn lens(&self) -> LensId {
+        self.lens
+    }
+
+    pub fn node(&self, id: NodeId) -> Node {
+        self.tree.node_in(self.lens, id)
+    }
+
+    /// Children that have not been removed or left out by the exclusions.
+    pub fn live_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.tree.live_children_in(self.lens, id)
+    }
+
+    pub fn find_path(&self, path: &Path) -> Option<NodeId> {
+        self.tree.find_path_in(self.lens, path)
+    }
+
+    pub fn share_of_parent(&self, id: NodeId) -> f64 {
+        self.tree.share_of_parent_in(self.lens, id)
+    }
+
+    pub fn name(&self, id: NodeId) -> &str {
+        self.tree.name(id)
+    }
+
+    pub fn display_name(&self, id: NodeId) -> &str {
+        self.tree.display_name(id)
+    }
+
+    pub fn path(&self, id: NodeId) -> PathBuf {
+        self.tree.path(id)
+    }
+
+    pub fn ancestors_and_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.tree.ancestors_and_self(id)
+    }
+
+    pub fn root(&self) -> NodeId {
+        self.tree.root()
+    }
+
+    /// Changes with every change of the tree and of this view's exclusions.
+    pub fn version(&self) -> u64 {
+        self.tree.version + self.own_changes()
+    }
+
+    /// Like [`FsTree::structure_version`], and changes with the exclusions.
+    pub fn structure_version(&self) -> u64 {
+        self.tree.structure + self.own_changes()
+    }
+
+    fn own_changes(&self) -> u64 {
+        self.tree.lenses.get(self.lens).map_or(0, |l| l.changes)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.tree.is_complete()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tree.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tree.is_empty()
+    }
+
+    /// Entries that could not be read so far.
+    pub fn errors(&self) -> u64 {
+        self.tree.errors
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.tree.heap_bytes()
     }
 }
 
@@ -908,44 +1141,89 @@ mod tests {
             folders: vec!["node_modules".into()],
             ..Default::default()
         };
-        let totals = |t: &FsTree| (t.node(0).size, t.node(0).files, t.node(0).dirs);
+        // The window's lens.
+        const OWN: LensId = 1;
+        let totals = |t: &FsTree, lens: LensId| {
+            let root = t.view(lens).node(0);
+            (root.size, root.files, root.dirs)
+        };
 
         // Filter set before the scan: entries are filtered as they arrive.
         let mut early = FsTree::new([(Path::new(root_path), "System")]);
-        early.set_exclusions(Some(&exclusions));
+        early.set_exclusions(OWN, Some(&exclusions));
         listings().into_iter().for_each(|l| early.apply(l));
         assert!(early.is_complete());
-        assert_eq!(totals(&early), (15, 2, 1));
+        assert_eq!(totals(&early, OWN), (15, 2, 1));
+        assert_eq!(totals(&early, ALL), (3072, 6, 3), "all of it, for windows without exclusions");
 
         // Filter set after the scan: recount gives the same.
         let mut late = FsTree::new([(Path::new(root_path), "System")]);
         listings().into_iter().for_each(|l| late.apply(l));
-        assert_eq!(totals(&late), (3072, 6, 3));
-        late.set_exclusions(Some(&exclusions));
-        assert_eq!(totals(&late), (15, 2, 1));
-        let names: Vec<_> = late.live_children(1).map(|c| late.name(c).to_string()).collect();
-        assert_eq!(names, ["src", "b.txt"]);
-        let src = late.find_path(&Path::new(root_path).join("src")).unwrap();
-        assert_eq!(late.node(src).size, 10);
-        assert!(late.find_path(&Path::new(root_path).join("node_modules")).is_none());
+        assert_eq!(totals(&late, OWN), (3072, 6, 3), "no exclusions yet: everything");
+        late.set_exclusions(OWN, Some(&exclusions));
+        assert_eq!(totals(&late, OWN), (15, 2, 1));
+        {
+            let view = late.view(OWN);
+            let names: Vec<_> = view.live_children(1).map(|c| view.name(c).to_string()).collect();
+            assert_eq!(names, ["src", "b.txt"]);
+            let src = view.find_path(&Path::new(root_path).join("src")).unwrap();
+            assert_eq!(view.node(src).size, 10);
+            assert!(view.find_path(&Path::new(root_path).join("node_modules")).is_none());
+        }
+        assert!(late.find_path(&Path::new(root_path).join("node_modules")).is_some(), "there for the others");
 
         // Removing a hidden entry changes nothing; a visible one is subtracted.
         let hidden_log = late.node(1).children().find(|&c| late.name(c) == "a.log").unwrap();
         late.remove(hidden_log);
-        assert_eq!(totals(&late), (15, 2, 1));
+        assert_eq!(totals(&late, OWN), (15, 2, 1));
+        assert_eq!(totals(&late, ALL), (3022, 5, 3));
 
         // Clearing the filter brings everything back.
-        late.set_exclusions(None);
-        assert_eq!(totals(&late), (3022, 5, 3));
+        late.set_exclusions(OWN, None);
+        assert_eq!(totals(&late, OWN), (3022, 5, 3));
 
         // A size range: only files from 100 bytes on count, in every folder.
         let sizes = Exclusions { min_size: Some(100), ..Default::default() };
-        late.set_exclusions(Some(&sizes));
-        assert_eq!(totals(&late), (3000, 2, 3));
-        let node_modules = late.node(1).children().find(|&c| late.name(c) == "node_modules").unwrap();
-        assert_eq!(late.node(node_modules).files, 2);
-        let src = late.node(1).children().find(|&c| late.name(c) == "src").unwrap();
-        assert_eq!(late.node(src).files, 0);
+        late.set_exclusions(OWN, Some(&sizes));
+        assert_eq!(totals(&late, OWN), (3000, 2, 3));
+        let view = late.view(OWN);
+        let node_modules = view.node(1).children().find(|&c| view.name(c) == "node_modules").unwrap();
+        assert_eq!(view.node(node_modules).files, 2);
+        let src = view.node(1).children().find(|&c| view.name(c) == "src").unwrap();
+        assert_eq!(view.node(src).files, 0);
+    }
+
+    /// Two windows, each with exclusions of its own, and one without: each
+    /// sees its own totals, also while the tree changes; a gone window's
+    /// lens gives its room back.
+    #[test]
+    fn every_window_its_own_exclusions() {
+        use crate::search::Exclusions;
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        let (logs, videos) = (1, 2);
+        tree.set_exclusions(logs, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("x.log", 50), file("y.mp4", 500)], errors: 0 });
+        tree.set_exclusions(videos, Some(&Exclusions { extensions: vec!["mp4".into()], ..Default::default() }));
+        tree.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.mp4", 70), file("v.txt", 1)], errors: 0 });
+        let size = |tree: &FsTree, lens: LensId| tree.view(lens).node(0).size;
+        assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (628, 571, 58));
+
+        let a = tree.find_path(&Path::new(root_path).join("a")).unwrap();
+        let w = tree.find_path(&Path::new(root_path).join("a").join("w.mp4")).unwrap();
+        tree.update_file(w, 100, 0);
+        assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (658, 601, 58));
+        tree.remove(a);
+        assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (550, 500, 50));
+        assert!(tree.view(videos).find_path(&Path::new(root_path).join("y.mp4")).is_none());
+        assert!(tree.view(logs).find_path(&Path::new(root_path).join("y.mp4")).is_some());
+
+        let before = tree.heap_bytes();
+        let version = tree.view(videos).version();
+        tree.drop_lens(videos);
+        assert!(tree.heap_bytes() < before, "its room given back");
+        assert_ne!(tree.view(videos).version(), version);
+        assert_eq!(size(&tree, videos), 550, "without exclusions: everything");
     }
 
     #[test]
@@ -961,12 +1239,14 @@ mod tests {
         assert_eq!(tree.node(0).size, 10);
     }
 
-    /// A file takes one row of 32 bytes, a folder another 28 bytes on top;
+    /// A file takes one row of 32 bytes, a folder 20 bytes more and 16 for
+    /// its totals;
     /// once the scan is complete the tables hold no spare room.
     #[test]
     fn rows_stay_small() {
         assert_eq!(std::mem::size_of::<Row>(), 32);
-        assert!(std::mem::size_of::<Folder>() <= 28, "{}", std::mem::size_of::<Folder>());
+        assert_eq!(std::mem::size_of::<Folder>(), 20);
+        assert_eq!(std::mem::size_of::<Totals>(), 16);
 
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);

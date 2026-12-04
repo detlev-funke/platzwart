@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{Context, RenderImage, Task};
-use platzwart_core::{FsTree, NodeId, NodeKind};
+use platzwart_core::{NodeId, NodeKind, TreeView};
 use platzwart_shell::IconSize;
 
 use crate::model;
@@ -86,7 +86,7 @@ impl IconCache {
     /// The system icon for a tree entry, if there is one (yet).
     pub fn for_node<T: 'static>(
         this: &SharedIcons,
-        tree: &FsTree,
+        tree: &TreeView,
         id: NodeId,
         expanded: bool,
         cx: &mut Context<T>,

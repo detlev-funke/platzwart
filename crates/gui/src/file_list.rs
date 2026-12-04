@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::Matched;
-use platzwart_core::{FsTree, NodeId, NodeKind, format};
+use platzwart_core::{NodeId, NodeKind, TreeView, format};
 
 use crate::explorer_menu;
 use crate::photos;
@@ -231,17 +231,17 @@ impl FileList {
     }
 
     /// The files below folder `id` that count: while searching the matches.
-    fn files_of(&self, tree: &FsTree, id: NodeId) -> u64 {
+    fn files_of(&self, tree: &TreeView, id: NodeId) -> u64 {
         files_counted(tree, id, self.matched.as_deref())
     }
 
     /// The size that counts: of a folder while searching, its matches.
-    fn size_of(&self, tree: &FsTree, id: NodeId) -> u64 {
+    fn size_of(&self, tree: &TreeView, id: NodeId) -> u64 {
         size_counted(tree, id, self.matched.as_deref())
     }
 
     /// The share of the parent's size, of what counts.
-    fn share_of(&self, tree: &FsTree, id: NodeId) -> f64 {
+    fn share_of(&self, tree: &TreeView, id: NodeId) -> f64 {
         if self.matched.is_none() {
             return tree.share_of_parent(id);
         }
@@ -685,7 +685,7 @@ impl FileList {
 
     /// The value a column filter compares: what the cell shows, coarsened
     /// for sizes, dates and names so the values are worth choosing from.
-    fn filter_value(&self, tree: &FsTree, node: NodeId, col: Col) -> String {
+    fn filter_value(&self, tree: &TreeView, node: NodeId, col: Col) -> String {
         let n = tree.node(node);
         match col {
             Col::Name => tree
@@ -736,7 +736,7 @@ impl FileList {
         }
     }
 
-    fn passes_value_filters(&self, tree: &FsTree, node: NodeId) -> bool {
+    fn passes_value_filters(&self, tree: &TreeView, node: NodeId) -> bool {
         self.value_filters
             .iter()
             .all(|(&col, allowed)| allowed.contains(&self.filter_value(tree, node, col)))
@@ -770,7 +770,7 @@ impl FileList {
         ix
     }
 
-    fn text(&self, tree: &FsTree, node: NodeId, col: Col) -> String {
+    fn text(&self, tree: &TreeView, node: NodeId, col: Col) -> String {
         let n = tree.node(node);
         match col {
             Col::Name => tree.display_name(node).to_string(),
@@ -930,12 +930,12 @@ fn move_column_in(order: &mut Vec<Col>, shown: &[Col], col_ix: usize, to_ix: usi
 }
 
 /// The files below folder `id` that count: with `matched`, the matches.
-fn files_counted(tree: &FsTree, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
+fn files_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
     matched.map_or(tree.node(id).files, |m| m.get(&id).map_or(0, |m| m.files))
 }
 
 /// The size that counts: with `matched`, a folder's matches.
-fn size_counted(tree: &FsTree, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
+fn size_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
     let node = tree.node(id);
     match matched {
         Some(m) if node.is_dir() => m.get(&id).map_or(0, |m| m.bytes),
@@ -1049,7 +1049,7 @@ pub enum Move {
     Cursor,
 }
 
-fn sort_rows(tree: &FsTree, rows: &mut [NodeId], sort: SortOrder, matched: Option<&HashMap<NodeId, Matched>>) {
+fn sort_rows(tree: &TreeView, rows: &mut [NodeId], sort: SortOrder, matched: Option<&HashMap<NodeId, Matched>>) {
     let files = |id: NodeId| files_counted(tree, id, matched);
     let size = |id: NodeId| size_counted(tree, id, matched);
     // Folders first, like Explorer, for every column.
@@ -1574,14 +1574,14 @@ mod tests {
         let matched: HashMap<_, _> =
             [(gross, Matched { files: 1, bytes: 10 }), (klein, Matched { files: 1, bytes: 200 })].into_iter().collect();
 
-        assert_eq!(size_counted(&tree, gross, None), 9010);
-        assert_eq!(size_counted(&tree, gross, Some(&matched)), 10);
-        assert_eq!(size_counted(&tree, a, Some(&matched)), 10, "a file keeps its size");
-        assert_eq!(files_counted(&tree, gross, Some(&matched)), 1);
+        assert_eq!(size_counted(&tree.view(platzwart_core::ALL), gross, None), 9010);
+        assert_eq!(size_counted(&tree.view(platzwart_core::ALL), gross, Some(&matched)), 10);
+        assert_eq!(size_counted(&tree.view(platzwart_core::ALL), a, Some(&matched)), 10, "a file keeps its size");
+        assert_eq!(files_counted(&tree.view(platzwart_core::ALL), gross, Some(&matched)), 1);
         let mut rows = vec![gross, klein];
-        sort_rows(&tree, &mut rows, SortOrder { col: Col::Size, descending: true }, Some(&matched));
+        sort_rows(&tree.view(platzwart_core::ALL), &mut rows, SortOrder { col: Col::Size, descending: true }, Some(&matched));
         assert_eq!(rows, [klein, gross], "by the size of the matches");
-        sort_rows(&tree, &mut rows, SortOrder { col: Col::Size, descending: true }, None);
+        sort_rows(&tree.view(platzwart_core::ALL), &mut rows, SortOrder { col: Col::Size, descending: true }, None);
         assert_eq!(rows, [gross, klein]);
     }
 }
@@ -1597,9 +1597,7 @@ mod menu_tests {
     };
     use platzwart_core::scan::Entry;
     use platzwart_core::{FsTree, Listing, NodeKind};
-    use std::cell::RefCell;
     use std::path::Path;
-    use std::rc::Rc;
     use std::time::Duration;
 
     struct Host(Entity<TableState<FileList>>);
@@ -1621,7 +1619,7 @@ mod menu_tests {
         let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: ["apfel.txt", "anker.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0 });
         let folder = tree.find_path(Path::new(root)).unwrap();
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let (_host, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
             table.update(cx, |t, cx| {
@@ -1659,8 +1657,6 @@ mod photo_tests {
     use super::{Col, FileList, ListMode};
     use gpui_kit::component::table::{DataTable, TableState};
     use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size};
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     struct Host(Entity<TableState<FileList>>);
 
@@ -1686,7 +1682,7 @@ mod photo_tests {
         std::fs::write(dir.join("d_notiz.txt"), "keine Aufnahme").unwrap();
         let tree = platzwart_core::scan(&dir).unwrap();
         let folder = tree.node(tree.root()).first_child;
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
 
         cx.update(gpui_kit::init);
         let (host, cx) = cx.add_window_view(|window, cx| {

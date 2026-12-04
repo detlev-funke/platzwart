@@ -55,19 +55,25 @@ fn main() {
         extensions: vec!["log".into(), "tmp".into()],
         ..Default::default()
     };
-    let started = std::time::Instant::now();
-    tree.set_exclusions(Some(&exclusions));
+    // As a second window would have it: a lens of its own.
+    let window = 1;
+    let (before, started) = (tree.heap_bytes(), std::time::Instant::now());
+    tree.set_exclusions(window, Some(&exclusions));
+    let elapsed = started.elapsed();
+    let view = tree.view(window);
     println!(
-        "Without node_modules, .git, target, *.log, *.tmp: {} · {} files (recounted in {:.1} ms)",
-        format::bytes(tree.node(tree.root()).size),
-        format::count(tree.node(tree.root()).files),
-        started.elapsed().as_secs_f64() * 1000.0
+        "Without node_modules, .git, target, *.log, *.tmp: {} · {} files (recounted in {:.1} ms, the lens takes {})",
+        format::bytes(view.node(view.root()).size),
+        format::count(view.node(view.root()).files),
+        elapsed.as_secs_f64() * 1000.0,
+        format::bytes((view.heap_bytes() - before) as u64),
     );
-    tree.set_exclusions(None);
+    drop(view);
+    tree.drop_lens(window);
 
     let started = std::time::Instant::now();
     let bounds = Rect::new(0.0, 0.0, 1200.0, 800.0);
-    let tiles = treemap::layout(&tree, tree.root(), bounds, &LayoutOptions::default());
+    let tiles = treemap::layout(&tree.view(platzwart_core::ALL), tree.root(), bounds, &LayoutOptions::default());
     println!(
         "Treemap 1200×800: {} tiles in {:.1} ms",
         format::count(tiles.len() as u64),

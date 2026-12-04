@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use platzwart_core::{FsTree, NodeId};
+use platzwart_core::{NodeId, TreeView};
 
 /// What was noted for the entries put on the clipboard.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,7 @@ pub enum Noted {
 
 /// What of `targets` is shown (`hits`: the matches of a search; `filtering`:
 /// exclusions or a search are active).
-pub fn note(tree: &FsTree, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, filtering: bool) -> Noted {
+pub fn note(tree: &TreeView, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, filtering: bool) -> Noted {
     // Drives are copied as they are.
     if !filtering || targets.iter().any(|&t| tree.node(t).parent == tree.root()) {
         return Noted::All;
@@ -98,7 +98,7 @@ pub fn copies(sources: &[PathBuf], pairs: &[(PathBuf, PathBuf)], dest: &Path) ->
 mod tests {
     use super::{Noted, copies, note};
     use platzwart_core::search::Exclusions;
-    use platzwart_core::{FsTree, NodeId};
+    use platzwart_core::{FsTree, NodeId, TreeView};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
@@ -122,12 +122,12 @@ mod tests {
     #[test]
     fn only_what_is_shown() {
         let (mut tree, root) = sample();
-        let at = |tree: &FsTree, p: &str| -> NodeId { tree.find_path(&root.join(p)).unwrap() };
-        let (a, b, logs, shown, x) = (at(&tree, "a"), at(&tree, "b.txt"), at(&tree, "a/logs"), at(&tree, "a/shown.txt"), at(&tree, "a/sub/x.txt"));
-        assert_eq!(note(&tree, &[a, b], None, false), Noted::All, "nothing filtered");
-        tree.set_exclusions(Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        let at = |tree: &TreeView, p: &str| -> NodeId { tree.find_path(&root.join(p)).unwrap() };
+        let (a, b, logs, shown, x) = (at(&tree.view(1), "a"), at(&tree.view(1), "b.txt"), at(&tree.view(1), "a/logs"), at(&tree.view(1), "a/shown.txt"), at(&tree.view(1), "a/sub/x.txt"));
+        assert_eq!(note(&tree.view(1), &[a, b], None, false), Noted::All, "nothing filtered");
+        tree.set_exclusions(1, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
 
-        let Noted::Shown(clip) = note(&tree, &[a, b], None, true) else { panic!("only what is shown") };
+        let Noted::Shown(clip) = note(&tree.view(1), &[a, b], None, true) else { panic!("only what is shown") };
         let mut below: Vec<String> = clip.entries.iter().map(|(_, b)| b.to_string_lossy().replace('\\', "/")).collect();
         below.sort();
         assert_eq!(below, ["a/shown.txt", "a/sub", "b.txt"]);
@@ -139,12 +139,12 @@ mod tests {
         assert!(clip.pairs(dest).iter().any(|(s, d)| s == &root.join("a").join("sub") && d == &dest.join("a").join("sub")));
 
         // Nothing shown in it, nothing to copy; a file shown goes as it is.
-        assert_eq!(note(&tree, &[logs], None, true), Noted::Nothing);
-        assert_eq!(note(&tree, &[shown], None, true), Noted::All);
+        assert_eq!(note(&tree.view(1), &[logs], None, true), Noted::Nothing);
+        assert_eq!(note(&tree.view(1), &[shown], None, true), Noted::All);
         // During a search only the matches go (a folder holding nothing but
         // matches, whole).
         let hits: HashSet<_> = [x].into();
-        let Noted::Shown(clip) = note(&tree, &[a], Some(&hits), true) else { panic!("the match") };
+        let Noted::Shown(clip) = note(&tree.view(1), &[a], Some(&hits), true) else { panic!("the match") };
         assert_eq!(clip.entries.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>(), [Path::new("a").join("sub")]);
     }
 

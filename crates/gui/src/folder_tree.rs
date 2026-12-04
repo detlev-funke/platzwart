@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::Matched;
-use platzwart_core::{DirState, FsTree, NodeId, format};
+use platzwart_core::{DirState, NodeId, TreeView, format};
 
 use crate::entry_menu;
 use crate::explorer_menu;
@@ -357,7 +357,7 @@ impl FolderTree {
     }
 
     /// The size shown for a folder: while searching, of its matches.
-    fn size_shown(&self, tree: &FsTree, id: NodeId) -> u64 {
+    fn size_shown(&self, tree: &TreeView, id: NodeId) -> u64 {
         match &self.matched {
             Some(matched) => matched.get(&id).map_or(0, |m| m.bytes),
             None => tree.node(id).size,
@@ -367,7 +367,7 @@ impl FolderTree {
     /// What the column beside a folder's name shows: what the folders are
     /// sorted by – by name, the size. While searching, sizes and file
     /// counts are those of the matches.
-    fn value_shown(&self, tree: &FsTree, id: NodeId) -> String {
+    fn value_shown(&self, tree: &TreeView, id: NodeId) -> String {
         let node = tree.node(id);
         match self.sections.order.by {
             SortBy::Name | SortBy::Size => format::bytes(self.size_shown(tree, id)),
@@ -384,7 +384,7 @@ impl FolderTree {
     }
 
     /// Whether a folder has subfolders to show (while searching: with hits).
-    fn has_subfolders(&self, tree: &FsTree, id: NodeId) -> bool {
+    fn has_subfolders(&self, tree: &TreeView, id: NodeId) -> bool {
         let node = tree.node(id);
         match &self.filter {
             Some(filter) => tree.live_children(id).any(|c| tree.node(c).is_dir() && filter.contains(&c)),
@@ -918,7 +918,7 @@ impl FolderTree {
         self.refresh(cx);
     }
 
-    fn render_visit(&self, tree: &FsTree, ix: usize, node: NodeId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_visit(&self, tree: &TreeView, ix: usize, node: NodeId, cx: &mut Context<Self>) -> AnyElement {
         let image = self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node, false, cx));
         let selected = self.selected == Some(Selection::Visit(node));
         let path = tree.path(node).display().to_string();
@@ -993,7 +993,7 @@ impl FolderTree {
 
     fn render_node(
         &self,
-        tree: &FsTree,
+        tree: &TreeView,
         ix: usize,
         node_id: NodeId,
         depth: u16,
@@ -1205,7 +1205,7 @@ fn new_host_item(tree: WeakEntity<FolderTree>) -> PopupMenuItem {
 /// The folders from the root down to the deepest one that holds everything
 /// in `visible` (hits and their ancestors): as long as a folder holds just
 /// one visible entry and that is a folder, the common root is further down.
-fn common_root_path(tree: &FsTree, visible: &HashSet<NodeId>) -> Vec<NodeId> {
+fn common_root_path(tree: &TreeView, visible: &HashSet<NodeId>) -> Vec<NodeId> {
     let mut path = vec![tree.root()];
     let mut node = tree.root();
     loop {
@@ -1221,7 +1221,7 @@ fn common_root_path(tree: &FsTree, visible: &HashSet<NodeId>) -> Vec<NodeId> {
 }
 
 /// "This PC" or one of the drives (the scanned roots) right below it.
-fn is_drive_or_root(tree: &FsTree, node: NodeId) -> bool {
+fn is_drive_or_root(tree: &TreeView, node: NodeId) -> bool {
     node == tree.root() || tree.node(node).parent == tree.root()
 }
 
@@ -1229,7 +1229,7 @@ fn is_drive_or_root(tree: &FsTree, node: NodeId) -> bool {
 /// to `filter` if set; while searching (`matched`) sizes and file counts are
 /// those of the matches. The drives keep their order.
 fn subfolders(
-    tree: &FsTree,
+    tree: &TreeView,
     id: NodeId,
     filter: Option<&HashSet<NodeId>>,
     matched: Option<&HashMap<NodeId, Matched>>,
@@ -1369,17 +1369,17 @@ mod tests {
         let find = |path: &str| tree.find_path(&root.join(path)).unwrap();
         let name = |ids: &[platzwart_core::NodeId]| ids.iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>();
 
-        let two = with_ancestors(&tree, &[find("a/b/c/deep/x.txt"), find("a/b/d/y.txt")]);
-        let path = common_root_path(&tree, &two);
+        let two = with_ancestors(&tree.view(platzwart_core::ALL), &[find("a/b/c/deep/x.txt"), find("a/b/d/y.txt")]);
+        let path = common_root_path(&tree.view(platzwart_core::ALL), &two);
         assert_eq!(name(&path[2..]), ["a", "b"], "c and d stay folded");
 
         // A hit directly in a folder stops there.
-        let near = with_ancestors(&tree, &[find("a/z.txt"), find("a/b/d/y.txt")]);
-        assert_eq!(name(&common_root_path(&tree, &near)[2..]), ["a"]);
+        let near = with_ancestors(&tree.view(platzwart_core::ALL), &[find("a/z.txt"), find("a/b/d/y.txt")]);
+        assert_eq!(name(&common_root_path(&tree.view(platzwart_core::ALL), &near)[2..]), ["a"]);
 
         // A single hit: down to its folder.
-        let one = with_ancestors(&tree, &[find("a/b/c/deep/x.txt")]);
-        assert_eq!(name(&common_root_path(&tree, &one)[2..]), ["a", "b", "c", "deep"]);
+        let one = with_ancestors(&tree.view(platzwart_core::ALL), &[find("a/b/c/deep/x.txt")]);
+        assert_eq!(name(&common_root_path(&tree.view(platzwart_core::ALL), &one)[2..]), ["a", "b", "c", "deep"]);
         fs::remove_dir_all(&root).unwrap();
     }
 }
@@ -1429,7 +1429,7 @@ mod place_tests {
         let scanned = platzwart_core::scan(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         tree.update(cx, |t, cx| {
-            t.set_tree(std::rc::Rc::new(std::cell::RefCell::new(scanned)), cx);
+            t.set_tree(crate::model::SharedTree::new(scanned, platzwart_core::ALL), cx);
             let last_folder = t.rows.iter().rposition(|r| matches!(r, Row::Node { .. })).expect("folders listed");
             let remote = t.rows.iter().position(|r| *r == Row::Heading(Section::Remote)).unwrap();
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
@@ -1452,7 +1452,7 @@ mod place_tests {
         let scanned = platzwart_core::scan(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         let folder = scanned.find_path(&root.join("ordner")).unwrap();
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
         let ran: Rc<std::cell::RefCell<Vec<(Command, NodeId)>>> = Rc::default();
         let (tree, cx) = cx.add_window_view(|_, cx| {
             let mut tree = FolderTree::new(cx);
@@ -1493,7 +1493,7 @@ mod place_tests {
         let _ = std::fs::remove_dir_all(&root);
         let top = scanned.node(scanned.root()).first_child;
         let [alpha, beta, bravo, gamma] = ["alpha", "beta", "bravo", "Gamma"].map(|n| scanned.find_path(&root.join(n)).unwrap());
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
         let opened: Rc<std::cell::RefCell<Vec<platzwart_core::NodeId>>> = Rc::default();
         let (tree, cx) = cx.add_window_view(|_, cx| {
             let mut tree = FolderTree::new(cx);
@@ -1548,7 +1548,7 @@ mod place_tests {
         let _ = std::fs::remove_dir_all(&root);
         let drive = scanned.node(scanned.root()).first_child;
         let folder = scanned.find_path(&root.join("projekte")).unwrap();
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
         let visits = |t: &FolderTree| t.rows.iter().filter_map(|r| if let Row::Visit(n) = r { Some(*n) } else { None }).collect::<Vec<_>>();
         tree.update(cx, |t, cx| {
@@ -1586,7 +1586,7 @@ mod place_tests {
         let scanned = platzwart_core::scan(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         let top = scanned.node(scanned.root()).first_child;
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
         let names = |t: &FolderTree| -> Vec<String> {
             let data = shared.borrow();
             t.rows.iter().filter_map(|r| if let Row::Node { node, depth: 2 } = r { Some(data.name(*node).to_string()) } else { None }).collect()
@@ -1647,10 +1647,10 @@ mod place_tests {
         let top = scanned.node(scanned.root()).first_child;
         let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let query = Query::new(&options).unwrap().unwrap();
-        let hits = search::find_by_name(&scanned, top, &query, &Exclusions::default(), usize::MAX);
-        let visible = Rc::new(search::with_ancestors(&scanned, &hits));
-        let matched = Rc::new(search::matched_below(&scanned, &hits));
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
+        let visible = Rc::new(search::with_ancestors(&scanned.view(platzwart_core::ALL), &hits));
+        let matched = Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
         tree.update(cx, |t, cx| {
@@ -1695,9 +1695,9 @@ mod place_tests {
         let node = scanned.node(alpha);
         let top = scanned.node(scanned.root()).first_child;
         let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
-        let hits = search::find_by_name(&scanned, top, &Query::new(&options).unwrap().unwrap(), &Exclusions::default(), usize::MAX);
-        let matched = Rc::new(search::matched_below(&scanned, &hits));
-        let shared = Rc::new(std::cell::RefCell::new(scanned));
+        let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &Query::new(&options).unwrap().unwrap(), &Exclusions::default(), usize::MAX);
+        let matched = Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
         let by = |by: SortBy| Order { by, descending: by.descending_at_first() };

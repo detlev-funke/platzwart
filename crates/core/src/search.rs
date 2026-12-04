@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use regex::{Regex, RegexBuilder, bytes};
 
 use crate::content_cache::{Cached, ContentCache};
-use crate::tree::{FsTree, NodeId, NodeKind};
+use crate::tree::{NodeId, NodeKind, TreeView};
 
 /// What the user asked for.
 #[derive(Clone, Debug, Default)]
@@ -407,7 +407,7 @@ fn glob_match(pattern: &[char], text: &[char]) -> bool {
 /// Entries below `under` whose name matches, in tree order, at most `limit`.
 /// Excluded entries (and everything below excluded folders) are skipped.
 pub fn find_by_name(
-    tree: &FsTree,
+    tree: &TreeView,
     under: NodeId,
     query: &Query,
     exclusions: &Exclusions,
@@ -445,7 +445,7 @@ pub fn find_by_name(
 
 /// Files below `under`, with their paths, minus exclusions. Input for
 /// [`search_contents`] and for archiving.
-pub fn files_below(tree: &FsTree, under: NodeId, exclusions: &Exclusions) -> Vec<(NodeId, PathBuf)> {
+pub fn files_below(tree: &TreeView, under: NodeId, exclusions: &Exclusions) -> Vec<(NodeId, PathBuf)> {
     let mut files = Vec::new();
     let mut stack = vec![(under, tree.path(under))];
     while let Some((id, path)) = stack.pop() {
@@ -468,7 +468,7 @@ pub fn files_below(tree: &FsTree, under: NodeId, exclusions: &Exclusions) -> Vec
 
 /// Every hit plus all folders on the way to it: what a tree filtered to the
 /// hits shows.
-pub fn with_ancestors(tree: &FsTree, hits: &[NodeId]) -> std::collections::HashSet<NodeId> {
+pub fn with_ancestors(tree: &TreeView, hits: &[NodeId]) -> std::collections::HashSet<NodeId> {
     let mut visible = std::collections::HashSet::with_capacity(hits.len() * 2);
     for &hit in hits {
         for ancestor in tree.ancestors_and_self(hit) {
@@ -490,7 +490,7 @@ pub struct Matched {
 /// For each folder that holds matches (and each matching folder): how many
 /// files and bytes of the matches lie below it. A matching folder counts
 /// whole, with everything inside it.
-pub fn matched_below(tree: &FsTree, hits: &[NodeId]) -> std::collections::HashMap<NodeId, Matched> {
+pub fn matched_below(tree: &TreeView, hits: &[NodeId]) -> std::collections::HashMap<NodeId, Matched> {
     let folders: std::collections::HashSet<NodeId> = hits.iter().copied().filter(|&h| tree.node(h).is_dir()).collect();
     let mut matched: std::collections::HashMap<NodeId, Matched> = std::collections::HashMap::new();
     let whole = |id: NodeId| {
@@ -724,13 +724,13 @@ mod tests {
         let top = tree.node(tree.root()).first_child;
         let skip = Exclusions { folders: vec!["skip".into()], ..Default::default() };
 
-        let hits = find_by_name(&tree, top, &query(&["notes"], |_| {}), &skip, 10);
+        let hits = find_by_name(&tree.view(crate::tree::ALL), top, &query(&["notes"], |_| {}), &skip, 10);
         assert_eq!(hits.len(), 2);
-        let visible = with_ancestors(&tree, &hits);
+        let visible = with_ancestors(&tree.view(crate::tree::ALL), &hits);
         assert!(visible.contains(&top) && visible.contains(&tree.root()));
         assert!(hits.iter().all(|h| visible.contains(h)));
 
-        let files = files_below(&tree, top, &skip);
+        let files = files_below(&tree.view(crate::tree::ALL), top, &skip);
         assert_eq!(files.len(), 3);
         let cache = Arc::new(ContentCache::new(1 << 20));
         let run = |files: Vec<(NodeId, PathBuf)>| {
@@ -772,19 +772,19 @@ mod tests {
 
         // Only extensions: every such file.
         let pdf = query(&[], |o| o.extensions = vec!["PDF".into()]);
-        assert_eq!(names(find_by_name(&tree, top, &pdf, &none, usize::MAX)), ["brief.pdf", "plan.pdf"]);
+        assert_eq!(names(find_by_name(&tree.view(crate::tree::ALL), top, &pdf, &none, usize::MAX)), ["brief.pdf", "plan.pdf"]);
         // A group, only inside "Projekte".
         let code = query(&[], |o| {
             o.extensions = type_group("code").unwrap().iter().map(|e| e.to_string()).collect();
             o.folders = vec!["projekte".into()];
         });
-        assert_eq!(names(find_by_name(&tree, top, &code, &none, usize::MAX)), ["main.cpp", "main.h"]);
+        assert_eq!(names(find_by_name(&tree.view(crate::tree::ALL), top, &code, &none, usize::MAX)), ["main.cpp", "main.h"]);
         // With a term on top.
         let main_h = query(&["main"], |o| o.extensions = vec!["h".into()]);
-        assert_eq!(names(find_by_name(&tree, top, &main_h, &none, usize::MAX)), ["main.h"]);
+        assert_eq!(names(find_by_name(&tree.view(crate::tree::ALL), top, &main_h, &none, usize::MAX)), ["main.h"]);
         // Only a folder: all files somewhere below it.
         let privat = query(&[], |o| o.folders = vec!["Privat".into()]);
-        assert_eq!(names(find_by_name(&tree, top, &privat, &none, usize::MAX)), ["brief.pdf", "x.cpp"]);
+        assert_eq!(names(find_by_name(&tree.view(crate::tree::ALL), top, &privat, &none, usize::MAX)), ["brief.pdf", "x.cpp"]);
         // The same filters for content searches, on paths.
         assert!(code.accepts_path(&root.join("Projekte/app/src/main.cpp")));
         assert!(!code.accepts_path(&root.join("Privat/x.cpp")));
@@ -812,7 +812,7 @@ mod tests {
         let none = Exclusions::default();
 
         let code = query(&[], |o| o.extensions = type_group("code").unwrap().iter().map(|e| e.to_string()).collect());
-        let matched = matched_below(&tree, &find_by_name(&tree, top, &code, &none, usize::MAX));
+        let matched = matched_below(&tree.view(crate::tree::ALL), &find_by_name(&tree.view(crate::tree::ALL), top, &code, &none, usize::MAX));
         assert_eq!(matched[&at("Projekte/app/src")], m(2, 110));
         assert_eq!(matched[&at("Projekte")], m(2, 110), "plan.pdf is no match");
         assert_eq!(matched[&at("Privat")], m(1, 50));
@@ -820,7 +820,7 @@ mod tests {
 
         // "a" matches the folders "app" and "Privat" (whole) and files in and beside them.
         let a = query(&["a"], |_| {});
-        let matched = matched_below(&tree, &find_by_name(&tree, top, &a, &none, usize::MAX));
+        let matched = matched_below(&tree.view(crate::tree::ALL), &find_by_name(&tree.view(crate::tree::ALL), top, &a, &none, usize::MAX));
         assert_eq!(matched[&at("Projekte/app")], m(2, 110));
         assert_eq!(matched[&at("Projekte/app/src")], m(2, 110), "inside a match: whole");
         assert_eq!(matched[&at("Projekte")], m(3, 1110));
@@ -853,11 +853,12 @@ mod node_exclusion_tests {
         assert_eq!(tree.node(top).size, 1010);
         let exclusions = Exclusions { nodes: Arc::new(BTreeSet::from([gone])), ..Default::default() };
         assert!(!exclusions.is_empty() && exclusions.excludes_node(gone, "weg.jpg", false, 1000));
-        tree.set_exclusions(Some(&exclusions));
-        assert_eq!(tree.node(top).size, 10, "it counts for nothing");
-        assert!(tree.node(gone).hidden);
+        tree.set_exclusions(1, Some(&exclusions));
+        let view = tree.view(1);
+        assert_eq!(view.node(top).size, 10, "it counts for nothing");
+        assert!(view.node(gone).hidden && !tree.node(gone).hidden);
         let query = Query::new(&SearchOptions { extensions: vec!["jpg".into()], ..Default::default() }).unwrap().unwrap();
-        let hits = find_by_name(&tree, top, &query, &exclusions, usize::MAX);
+        let hits = find_by_name(&view, top, &query, &exclusions, usize::MAX);
         assert_eq!(hits.iter().map(|&h| tree.name(h)).collect::<Vec<_>>(), ["bleibt.jpg"]);
     }
 }

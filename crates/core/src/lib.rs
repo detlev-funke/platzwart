@@ -22,4 +22,4 @@ pub mod treemap;
 pub mod watch;
 
 pub use scan::{Listing, Progress, ScanError, ScanRoot, Scanner, scan};
-pub use tree::{DirState, FsTree, Node, NodeId, NodeKind};
+pub use tree::{ALL, DirState, FsTree, LensId, Node, NodeId, NodeKind, TreeView};

@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use platzwart_core::{FsTree, NodeId};
+use platzwart_core::{NodeId, TreeView};
 
 /// The ending of list files.
 pub const ENDING: &str = "filelist";
@@ -62,7 +62,7 @@ pub fn known_lists() -> Vec<String> {
 }
 
 /// Takes note of the lists in the scanned tree (their `.filelist` files).
-pub fn learn_from_tree(tree: &FsTree) {
+pub fn learn_from_tree(tree: &TreeView) {
     let mut stack = vec![tree.root()];
     while let Some(id) = stack.pop() {
         for child in tree.live_children(id) {
@@ -163,7 +163,7 @@ pub fn list_name(file_name: &str) -> Option<&str> {
 
 /// The files the list file `list_file` holds, in its folder (also those
 /// left out, as they are, by such a list).
-pub fn files_of(tree: &FsTree, list_file: NodeId) -> Vec<NodeId> {
+pub fn files_of(tree: &TreeView, list_file: NodeId) -> Vec<NodeId> {
     let Some(list) = list_name(tree.name(list_file)).map(str::to_string) else { return Vec::new() };
     let folder = tree.node(list_file).parent;
     let names: HashSet<String> = with_folder(&tree.path(folder), |lists| lists.get(&list).cloned().unwrap_or_default().into_iter().collect());
@@ -177,7 +177,7 @@ pub fn forget() {
 
 /// The files that lists named `lists` hold, at or below `scope`: from
 /// their `.filelist` files in the tree, and those written here meanwhile.
-pub fn members(tree: &FsTree, scope: NodeId, lists: &[String]) -> HashSet<NodeId> {
+pub fn members(tree: &TreeView, scope: NodeId, lists: &[String]) -> HashSet<NodeId> {
     let mut members = HashSet::new();
     if lists.is_empty() {
         return members;
@@ -315,14 +315,14 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(names(members(&tree, top, &["1".into()])), [c.clone()].as_slice());
-        assert_eq!(names(members(&tree, top, &["^".into()])), [a.clone(), b.clone()]);
-        assert_eq!(names(members(&tree, top, &["Favoriten".into()])), std::slice::from_ref(&c));
+        assert_eq!(names(members(&tree.view(platzwart_core::ALL), top, &["1".into()])), [c.clone()].as_slice());
+        assert_eq!(names(members(&tree.view(platzwart_core::ALL), top, &["^".into()])), [a.clone(), b.clone()]);
+        assert_eq!(names(members(&tree.view(platzwart_core::ALL), top, &["Favoriten".into()])), std::slice::from_ref(&c));
         let urlaub = tree.find_path(&dir.join("urlaub")).unwrap();
-        assert!(members(&tree, urlaub, &["^".into()]).is_empty(), "only below the folder");
+        assert!(members(&tree.view(platzwart_core::ALL), urlaub, &["^".into()]).is_empty(), "only below the folder");
         // A list file opened: the files it holds in its folder.
         let list = tree.find_path(&dir.join("^.filelist")).unwrap();
-        let mut held: Vec<PathBuf> = super::files_of(&tree, list).into_iter().map(|n| tree.path(n)).collect();
+        let mut held: Vec<PathBuf> = super::files_of(&tree.view(platzwart_core::ALL), list).into_iter().map(|n| tree.path(n)).collect();
         held.sort();
         assert_eq!(held, [a.clone(), b.clone()]);
         assert_eq!((super::list_name("1.filelist"), super::list_name("x.txt"), super::list_name(".filelist")), (Some("1"), None, None));

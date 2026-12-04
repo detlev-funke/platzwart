@@ -21,7 +21,7 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::{FsTree, format};
+use platzwart_core::{TreeView, format};
 use platzwart_shell::{ClipboardFiles, ClipboardFormat};
 
 use crate::clip_plan::Clip;
@@ -108,7 +108,7 @@ pub struct FileEntry {
 }
 
 /// Counts what `clipboard` holds, by the index where it knows the entries.
-pub fn count(clipboard: &ClipboardFiles, tree: Option<&FsTree>) -> Files {
+pub fn count(clipboard: &ClipboardFiles, tree: Option<&TreeView>) -> Files {
     let entries: Vec<FileEntry> = clipboard
         .paths
         .iter()
@@ -439,7 +439,7 @@ impl ClipboardView {
         let before = self.selected.and_then(|ix| self.forms.get(ix)).map(|f| f.name.clone());
         self.error = None;
         self.forms = forms;
-        self.files = files.map(|files| count(&files, self.tree.as_ref().map(|t| t.borrow()).as_deref()));
+        self.files = files.map(|files| count(&files, self.tree.as_ref().map(|t| t.borrow()).as_ref()));
         // The same form as before, else the one that tells most.
         self.selected = before
             .and_then(|name| self.forms.iter().position(|f| f.name == name))
@@ -457,7 +457,7 @@ impl ClipboardView {
     fn recount(&mut self, cx: &mut Context<Self>) {
         if let Some(files) = &self.files {
             let clipboard = ClipboardFiles { paths: files.entries.iter().map(|e| e.path.clone()).collect(), cut: files.cut };
-            self.files = Some(count(&clipboard, self.tree.as_ref().map(|t| t.borrow()).as_deref()));
+            self.files = Some(count(&clipboard, self.tree.as_ref().map(|t| t.borrow()).as_ref()));
             cx.notify();
         }
     }
@@ -796,7 +796,7 @@ mod tests {
         let paths = vec![dir.join("a.txt"), dir.join("ordner")];
         let clipboard = ClipboardFiles { paths: paths.clone(), cut: false };
 
-        let files = count(&clipboard, Some(&tree));
+        let files = count(&clipboard, Some(&tree.view(platzwart_core::ALL)));
         assert_eq!((files.files, files.bytes, files.unknown), (2, 1000, 0));
         let s = summary(&[], Some(&files), None);
         assert_eq!(s.label, "2 files · 1000 bytes");

@@ -792,7 +792,7 @@ mod list_tests {
         std::fs::write(dir.join("favoriten.filelist"), "a.jpg\n").unwrap();
         crate::marks::toggle(&[dir.join("a.jpg")], "3").unwrap();
         let tree = platzwart_core::scan(&dir).unwrap();
-        crate::marks::learn_from_tree(&tree);
+        crate::marks::learn_from_tree(&tree.view(platzwart_core::ALL));
 
         let (found, preselect) = suggestions(Some("&"), Field::Search);
         let typed: Vec<&str> = found.iter().map(|s| s.typed.as_str()).collect();

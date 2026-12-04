@@ -497,8 +497,6 @@ mod tests {
     use platzwart_archive::{ArchiveSpec, Format, Progress};
     use platzwart_core::FsTree;
     use platzwart_core::search::Exclusions;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     /// Passwords must match and be long enough; keys must be chosen.
     #[gpui_kit::test]
@@ -507,7 +505,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("platzwart-archive-form-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "Hallo").unwrap();
-        let tree = Rc::new(RefCell::new(FsTree::new([(dir.as_path(), "Test")])));
+        let tree = crate::model::SharedTree::new(FsTree::new([(dir.as_path(), "Test")]), platzwart_core::ALL);
         let (form, cx) = cx.add_window_view(|window, cx| {
             ArchiveForm::new(vec![dir.join("a.txt")], 5, &Exclusions::default(), tree.clone(), Vec::new(), window, cx)
         });

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::search::Matched;
-use crate::tree::{FsTree, NodeId, NodeKind};
+use crate::tree::{NodeId, NodeKind, TreeView};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -161,13 +161,13 @@ pub struct Only<'a> {
 
 impl Only<'_> {
     /// The size of `id` among the matches.
-    pub fn size(&self, tree: &FsTree, id: NodeId) -> u64 {
+    pub fn size(&self, tree: &TreeView, id: NodeId) -> u64 {
         let whole = tree.ancestors_and_self(id).any(|a| self.hits.contains(&a));
         self.size_within(tree, id, whole)
     }
 
     /// The same, knowing whether `id` lies in a match (or is one) as a whole.
-    fn size_within(&self, tree: &FsTree, id: NodeId, whole: bool) -> u64 {
+    fn size_within(&self, tree: &TreeView, id: NodeId, whole: bool) -> u64 {
         let node = tree.node(id);
         if whole || self.hits.contains(&id) {
             node.size
@@ -183,12 +183,12 @@ impl Only<'_> {
 ///
 /// Tiles come parents first, so later tiles paint over earlier ones and a hit
 /// test can search from the back for the deepest tile under the pointer.
-pub fn layout(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions) -> Vec<Tile> {
+pub fn layout(tree: &TreeView, root: NodeId, bounds: Rect, opts: &LayoutOptions) -> Vec<Tile> {
     layout_only(tree, root, bounds, opts, None)
 }
 
 /// [`layout`], with `only` just the matches of a search, by their sizes.
-pub fn layout_only(tree: &FsTree, root: NodeId, bounds: Rect, opts: &LayoutOptions, only: Option<Only>) -> Vec<Tile> {
+pub fn layout_only(tree: &TreeView, root: NodeId, bounds: Rect, opts: &LayoutOptions, only: Option<Only>) -> Vec<Tile> {
     let mut tiles = Vec::new();
     if bounds.w < opts.min_side || bounds.h < opts.min_side {
         return tiles;
@@ -309,7 +309,7 @@ mod tests {
         let top = tree.node(tree.root()).first_child;
 
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let tiles = layout(&tree, top, bounds, &LayoutOptions::default());
+        let tiles = layout(&tree.view(crate::tree::ALL), top, bounds, &LayoutOptions::default());
         // folder, a, small.bin, big.bin, b, mid.bin
         assert_eq!(tiles.len(), 6);
         assert_eq!(tiles[0].node, top);
@@ -359,18 +359,18 @@ mod tests {
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         let find = |options: SearchOptions| {
             let query = Query::new(&options).unwrap().unwrap();
-            let hits = find_by_name(&tree, top, &query, &Exclusions::default(), usize::MAX);
-            let matched = matched_below(&tree, &hits);
+            let hits = find_by_name(&tree.view(crate::tree::ALL), top, &query, &Exclusions::default(), usize::MAX);
+            let matched = matched_below(&tree.view(crate::tree::ALL), &hits);
             (hits.into_iter().collect::<HashSet<_>>(), matched)
         };
 
         // `*.rs`: the two files and their folders, nothing else.
         let (hits, matched) = find(SearchOptions { extensions: vec!["rs".into()], ..Default::default() });
         let only = Only { hits: &hits, matched: &matched };
-        let tiles = layout_only(&tree, top, bounds, &LayoutOptions::default(), Some(only));
+        let tiles = layout_only(&tree.view(crate::tree::ALL), top, bounds, &LayoutOptions::default(), Some(only));
         assert_eq!(names(&tiles), ["http.rs", "main.rs", "net", "src"]);
-        assert_eq!(only.size(&tree, top), 4000);
-        assert_eq!(only.size(&tree, tree.find_path(&root.join("filme")).unwrap()), 0);
+        assert_eq!(only.size(&tree.view(crate::tree::ALL), top), 4000);
+        assert_eq!(only.size(&tree.view(crate::tree::ALL), tree.find_path(&root.join("filme")).unwrap()), 0);
         // main.rs takes three quarters of the matches.
         let main = tiles.iter().find(|t| tree.name(t.node) == "main.rs").unwrap();
         let src = tiles.iter().find(|t| tree.name(t.node) == "src").unwrap();
@@ -378,7 +378,7 @@ mod tests {
 
         // A matching folder ("src") shows whole, the png too.
         let (hits, matched) = find(SearchOptions { terms: vec!["src".into()], ..Default::default() });
-        let tiles = layout_only(&tree, top, bounds, &LayoutOptions::default(), Some(Only { hits: &hits, matched: &matched }));
+        let tiles = layout_only(&tree.view(crate::tree::ALL), top, bounds, &LayoutOptions::default(), Some(Only { hits: &hits, matched: &matched }));
         assert_eq!(names(&tiles), ["http.rs", "logo.png", "main.rs", "net", "src"]);
     }
 }

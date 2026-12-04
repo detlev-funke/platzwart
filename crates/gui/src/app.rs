@@ -27,7 +27,7 @@ use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
 use platzwart_core::watch::{Change, Watcher};
-use platzwart_core::{FsTree, NodeId, Scanner, format, scan};
+use platzwart_core::{FsTree, NodeId, Scanner, TreeView, format, scan};
 use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
@@ -78,6 +78,8 @@ const SEARCH_DELAY: Duration = Duration::from_millis(300);
 const MAX_LIVE_RESCAN: u64 = 200_000;
 /// Changes from the watcher handled per tick; more wait for the next one.
 const MAX_CHANGES_PER_TICK: usize = 2_000;
+/// The window's lens on the index: what its exclusions leave out.
+const LENS: platzwart_core::LensId = 1;
 
 /// Selection size, list size, first selected, first shown, folder, matches:
 /// enough to tell whether the rename panel has to take new entries.
@@ -523,7 +525,7 @@ impl Platzwart {
                     cx.notify();
                 }
                 crate::nearby::NearbyEvent::Received(folder) => {
-                    let node = this.tree.as_ref().and_then(|t| t.borrow().find_path(folder));
+                    let node = this.tree.as_ref().and_then(|t| t.whole().find_path(folder));
                     if let Some(node) = node {
                         this.rescan(&[node], cx);
                     }
@@ -849,10 +851,10 @@ impl Platzwart {
 
     /// A new tree for all views (the scan of all drives fills it).
     fn use_tree(&mut self, tree: FsTree, window: &mut Window, cx: &mut Context<Self>) {
-        let tree: SharedTree = Rc::new(std::cell::RefCell::new(tree));
+        let tree = SharedTree::new(tree, LENS);
         // A new tree: what was left out one by one (by the old one's nodes) is found anew.
         let by_name = self.exclusions.as_deref().map(|e| Exclusions { nodes: Default::default(), ..e.clone() });
-        tree.borrow_mut().set_exclusions(by_name.as_ref());
+        tree.set_exclusions(by_name.as_ref());
         // Lists edited elsewhere meanwhile are read again.
         crate::marks::forget();
 
@@ -933,7 +935,7 @@ impl Platzwart {
         for change in changes {
             match change {
                 Change::Modified(path) => {
-                    let node = tree.borrow().find_path(&path);
+                    let node = tree.whole().find_path(&path);
                     match (node, std::fs::metadata(&path)) {
                         (Some(node), Ok(meta)) if meta.is_file() => {
                             let modified = meta
@@ -955,7 +957,7 @@ impl Platzwart {
                 Change::Removed(path) => {
                     // Saving often replaces a file; only what is really gone goes.
                     if !path.exists() {
-                        let node = tree.borrow().find_path(&path);
+                        let node = tree.whole().find_path(&path);
                         if let Some(node) = node {
                             tree.borrow_mut().remove(node);
                         }
@@ -976,7 +978,7 @@ impl Platzwart {
         let mut nodes = Vec::new();
         for dir in due {
             self.refresh_due.remove(&dir);
-            let tree = tree.borrow();
+            let tree = tree.whole();
             if let Some(node) = tree.find_path(&dir) {
                 let n = tree.node(node);
                 if n.files + n.dirs < MAX_LIVE_RESCAN {
@@ -1117,7 +1119,7 @@ impl Platzwart {
                 Rc::new(move |folder, cx| {
                     change_app
                         .update(cx, |this, cx| {
-                            let node = this.tree.as_ref().and_then(|t| t.borrow().find_path(&folder));
+                            let node = this.tree.as_ref().and_then(|t| t.whole().find_path(&folder));
                             if let Some(node) = node {
                                 this.rescan(&[node], cx);
                             }
@@ -1667,7 +1669,7 @@ impl Platzwart {
 
     /// The entries of the flat list: the files below the folder shown, or
     /// while searching the matches below it.
-    fn flat_entries(&self, tree: &FsTree) -> Vec<NodeId> {
+    fn flat_entries(&self, tree: &TreeView) -> Vec<NodeId> {
         let current = self.current;
         if let Some(active) = &self.search {
             if current == tree.root() {
@@ -1883,7 +1885,7 @@ impl Platzwart {
         // folders the entries leave.
         let mut affected = vec![dest];
         if op == FileOp::Move {
-            let tree = tree.borrow();
+            let tree = tree.whole();
             let leaving: Vec<&PathBuf> = match &shown {
                 Some(pairs) => pairs.iter().map(|(source, _)| source).collect(),
                 None => sources.iter().collect(),
@@ -2002,7 +2004,7 @@ impl Platzwart {
     fn deleted(&mut self, gone: Vec<PathBuf>, result: Result<(), String>, erase: bool, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         for path in &gone {
-            let node = tree.borrow().find_path(path);
+            let node = tree.whole().find_path(path);
             if let Some(node) = node {
                 tree.borrow_mut().remove(node);
             }
@@ -2232,7 +2234,7 @@ impl Platzwart {
     fn rescan_paths(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let mut nodes: Vec<NodeId> = {
-            let tree = tree.borrow();
+            let tree = tree.whole();
             dirs.iter().filter_map(|d| d.ancestors().find_map(|a| tree.find_path(a))).collect()
         };
         nodes.sort_unstable();
@@ -2336,7 +2338,7 @@ impl Platzwart {
         }
         self.exclusions = active;
         if let Some(tree) = &self.tree {
-            tree.borrow_mut().set_exclusions(self.exclusions.as_deref());
+            tree.set_exclusions(self.exclusions.as_deref());
         }
         self.tick(cx);
     }
@@ -2854,7 +2856,7 @@ impl Platzwart {
         }
         .into());
         let parent = if into_folder { dest.parent() } else { Some(dest) };
-        let folder = self.tree.as_ref().and_then(|t| parent.and_then(|p| t.borrow().find_path(p)));
+        let folder = self.tree.as_ref().and_then(|t| parent.and_then(|p| t.whole().find_path(p)));
         if let Some(folder) = folder {
             self.rescan(&[folder], cx);
         }
@@ -2907,7 +2909,7 @@ impl Platzwart {
         }
         .into());
         // Show the new archive in its folder.
-        let folder = self.tree.as_ref().and_then(|t| output.parent().and_then(|p| t.borrow().find_path(p)));
+        let folder = self.tree.as_ref().and_then(|t| output.parent().and_then(|p| t.whole().find_path(p)));
         if let Some(folder) = folder {
             self.rescan(&[folder], cx);
         }
@@ -2946,7 +2948,7 @@ impl Platzwart {
                                 }
                             }
                             .into());
-                            let folder = this.tree.as_ref().and_then(|t| plain.parent().and_then(|p| t.borrow().find_path(p)));
+                            let folder = this.tree.as_ref().and_then(|t| plain.parent().and_then(|p| t.whole().find_path(p)));
                             if let Some(folder) = folder {
                                 this.rescan(&[folder], cx);
                             }
@@ -3544,7 +3546,7 @@ impl Platzwart {
 
     // --- rendering -----------------------------------------------------------
 
-    fn scan_status(&self, tree: &FsTree) -> String {
+    fn scan_status(&self, tree: &TreeView) -> String {
         let root = tree.node(tree.root());
         let drives = trn!(self.scanned_drives, "{n} drive", "{n} drives");
         let totals = format!(
@@ -3568,16 +3570,16 @@ impl Platzwart {
             }
             (None, None) => totals,
         };
-        if tree.errors > 0 {
+        if tree.errors() > 0 {
             status.push_str(" · ");
-            status.push_str(&trn!(tree.errors, "{n} unreadable", "{n} unreadable"));
+            status.push_str(&trn!(tree.errors(), "{n} unreadable", "{n} unreadable"));
         }
         status
     }
 
     /// Left part of the status bar, like the classic Explorer: item count and
     /// size, or what is selected.
-    fn selection_status(&self, tree: &FsTree, cx: &App) -> String {
+    fn selection_status(&self, tree: &TreeView, cx: &App) -> String {
         let Some(table) = self.table() else { return String::new() };
         let list = table.read(cx).delegate();
         if list.is_this_pc() {
@@ -4511,7 +4513,7 @@ fn free_name(dir: &std::path::Path, name: &str) -> String {
 
 /// Whether opening `node` leaves the folder `scope`: it is neither that
 /// folder nor inside it (a parent, a sibling, another drive).
-fn leaves(tree: &FsTree, scope: NodeId, node: NodeId) -> bool {
+fn leaves(tree: &TreeView, scope: NodeId, node: NodeId) -> bool {
     !tree.ancestors_and_self(node).any(|a| a == scope)
 }
 
@@ -4531,11 +4533,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
         let (top, fotos) = (tree.node(tree.root()).first_child, at("fotos"));
-        assert!(!leaves(&tree, fotos, fotos), "the folder itself");
-        assert!(!leaves(&tree, fotos, at("fotos/2024")), "a folder inside");
-        assert!(leaves(&tree, fotos, top), "the parent");
-        assert!(leaves(&tree, fotos, tree.root()), "This PC");
-        assert!(leaves(&tree, fotos, at("musik")), "a sibling");
+        assert!(!leaves(&tree.view(platzwart_core::ALL), fotos, fotos), "the folder itself");
+        assert!(!leaves(&tree.view(platzwart_core::ALL), fotos, at("fotos/2024")), "a folder inside");
+        assert!(leaves(&tree.view(platzwart_core::ALL), fotos, top), "the parent");
+        assert!(leaves(&tree.view(platzwart_core::ALL), fotos, tree.root()), "This PC");
+        assert!(leaves(&tree.view(platzwart_core::ALL), fotos, at("musik")), "a sibling");
     }
 }
 
@@ -4708,5 +4710,41 @@ mod command_bar_tests {
         assert!(!panel_buttons_shown(cx, 900.), "too narrow");
         assert!(!panel_buttons_shown(cx, 905.), "still too narrow – no flickering");
         assert!(panel_buttons_shown(cx, 2000.), "back with room");
+    }
+}
+
+#[cfg(test)]
+mod lens_tests {
+    use super::app_in_window;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use platzwart_core::search::Exclusions;
+
+    /// What the window's exclusions leave out is still kept up to date in
+    /// the index (other windows see it): a hidden file that was deleted
+    /// goes from it as well.
+    #[gpui_kit::test]
+    fn upkeep_reaches_what_is_left_out(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-lens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.log"), vec![0u8; 100]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![0u8; 10]).unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+        app.update(cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }, cx));
+        let sizes = |cx: &mut VisualTestContext| {
+            app.read_with(cx, |app, _| {
+                let tree = app.tree.clone().expect("a tree");
+                let (shown, whole) = (tree.borrow(), tree.whole());
+                (shown.node(shown.root()).size, whole.node(whole.root()).size)
+            })
+        };
+        assert_eq!(sizes(cx), (10, 110), "the window leaves the log out, the index keeps it");
+
+        app.update_in(cx, |app, window, cx| app.deleted(vec![root.join("a.log")], Ok(()), false, 0, window, cx));
+        assert_eq!(sizes(cx), (10, 10), "gone from the index too");
     }
 }

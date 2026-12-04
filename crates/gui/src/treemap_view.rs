@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::*;
 use platzwart_core::tree::NO_NODE;
 use platzwart_core::treemap::{self, LayoutOptions, Rect, Tile};
-use platzwart_core::{FsTree, NodeId, NodeKind, format};
+use platzwart_core::{LensId, NodeId, NodeKind, TreeView, format};
 
 use crate::model::{Matches, SharedTree};
 
@@ -38,7 +38,7 @@ impl Focusable for TreemapView {
 }
 
 /// The size shown for `id`: while searching, of the matches.
-fn size_shown(tree: &FsTree, id: NodeId, matches: Option<&Matches>) -> u64 {
+fn size_shown(tree: &TreeView, id: NodeId, matches: Option<&Matches>) -> u64 {
     matches.map_or(tree.node(id).size, |m| m.only().size(tree, id))
 }
 
@@ -53,11 +53,15 @@ pub struct TreemapView {
     focus: FocusHandle,
 }
 
+/// What the tiles were laid out for: index and lens, its version, root,
+/// bounds, the matches.
+type LayoutKey = ((usize, LensId), u64, NodeId, [i32; 4], usize);
+
 /// Tiles in window coordinates, recomputed only when the tree grew or root
 /// or bounds changed.
 #[derive(Default)]
 struct LayoutCache {
-    key: Option<(usize, u64, NodeId, [i32; 4], usize)>,
+    key: Option<LayoutKey>,
     tiles: Vec<Tile>,
 }
 
@@ -65,7 +69,7 @@ impl LayoutCache {
     fn ensure(&mut self, tree: &SharedTree, root: NodeId, bounds: Rect, matches: Option<&Matches>) {
         let t = tree.borrow();
         let key = (
-            Rc::as_ptr(tree) as usize,
+            tree.key(),
             t.version(),
             root,
             [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as i32),
@@ -163,7 +167,7 @@ impl TreemapView {
         cx.notify();
     }
 
-    fn render_header(&self, tree: &FsTree, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, tree: &TreeView, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let root = tree.node(self.root);
         let title = if self.root == tree.root() {
@@ -202,7 +206,7 @@ impl TreemapView {
             )
     }
 
-    fn render_footer(&self, tree: &FsTree, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&self, tree: &TreeView, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let text = match self.hovered.or(self.selected) {
             Some(node) => {
@@ -308,7 +312,7 @@ fn paint_label(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_tiles(
-    tree: &FsTree,
+    tree: &TreeView,
     tiles: &[Tile],
     matches: Option<&Matches>,
     hovered: Option<NodeId>,
@@ -466,7 +470,6 @@ mod tests {
     use crate::model::Matches;
     use gpui_kit::TestAppContext;
     use platzwart_core::search::{self, Exclusions, Query, SearchOptions};
-    use std::cell::RefCell;
     use std::rc::Rc;
 
     /// While searching the map draws only the matches (drawn in a window
@@ -485,9 +488,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let top = scanned.node(scanned.root()).first_child;
         let query = Query::new(&SearchOptions { extensions: vec!["rs".into()], ..Default::default() }).unwrap().unwrap();
-        let hits = search::find_by_name(&scanned, top, &query, &Exclusions::default(), usize::MAX);
-        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&scanned, &hits)) };
-        let shared = Rc::new(RefCell::new(scanned));
+        let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
+        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits)) };
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (map, cx) = cx.add_window_view(|_, cx| TreemapView::new(cx));
         let drawn = |cx: &mut gpui_kit::VisualTestContext| {

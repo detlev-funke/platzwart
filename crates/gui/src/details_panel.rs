@@ -10,7 +10,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::{FsTree, NodeId, NodeKind, format};
+use platzwart_core::{NodeId, NodeKind, TreeView, format};
 
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::model::{self, Matches, SharedTree};
@@ -152,7 +152,7 @@ impl DetailsPanel {
 
     /// What the statistics are about, to follow "in": the quoted name, or
     /// the number of selected items.
-    fn subject_name(&self, tree: &FsTree) -> String {
+    fn subject_name(&self, tree: &TreeView) -> String {
         match self.nodes.as_slice() {
             [] => tr!("\"{name}\"", name = model::display_name(tree, self.folder)),
             [node] => tr!("\"{name}\"", name = model::display_name(tree, *node)),
@@ -160,7 +160,7 @@ impl DetailsPanel {
         }
     }
 
-    fn render_body(&self, tree: &FsTree, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(&self, tree: &TreeView, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = &self.stats;
         let muted = theme.muted_foreground;
@@ -309,7 +309,7 @@ impl DetailsPanel {
 /// whole: everything without a search; while searching the matches (inside
 /// a matching folder everything) and the folders holding matches – the
 /// rest is not even walked.
-fn walk(tree: &FsTree, roots: &[NodeId], matches: Option<&Matches>, mut visit: impl FnMut(NodeId) -> bool) {
+fn walk(tree: &TreeView, roots: &[NodeId], matches: Option<&Matches>, mut visit: impl FnMut(NodeId) -> bool) {
     let mut stack: Vec<(NodeId, bool)> = roots.iter().map(|&r| (r, matches.is_none_or(|m| m.whole(tree, r)))).collect();
     while let Some((id, whole)) = stack.pop() {
         let node = tree.node(id);
@@ -325,7 +325,7 @@ fn walk(tree: &FsTree, roots: &[NodeId], matches: Option<&Matches>, mut visit: i
 
 /// Totals over the given entries and everything below them (while
 /// searching, over the matches among them).
-fn count(tree: &FsTree, roots: &[NodeId], matches: Option<&Matches>) -> Stats {
+fn count(tree: &TreeView, roots: &[NodeId], matches: Option<&Matches>) -> Stats {
     let mut stats = Stats { oldest: i64::MAX, ..Default::default() };
     let mut by_type: HashMap<String, (u64, u64)> = HashMap::new();
     let mut largest: Vec<NodeId> = Vec::new();
@@ -382,7 +382,7 @@ fn count(tree: &FsTree, roots: &[NodeId], matches: Option<&Matches>) -> Stats {
 
 /// The files at or below `roots` whose name passes `keep` (while
 /// searching, among the matches).
-fn files_below(tree: &FsTree, roots: &[NodeId], matches: Option<&Matches>, keep: impl Fn(&str) -> bool) -> Vec<NodeId> {
+fn files_below(tree: &TreeView, roots: &[NodeId], matches: Option<&Matches>, keep: impl Fn(&str) -> bool) -> Vec<NodeId> {
     let mut files = Vec::new();
     let mut visited = 0usize;
     walk(tree, roots, matches, |id| {
@@ -445,14 +445,14 @@ mod tests {
         let top = tree.node(tree.root()).first_child;
         let app = tree.find_path(&root.join("app")).unwrap();
 
-        let all = count(&tree, &[top], None);
+        let all = count(&tree.view(platzwart_core::ALL), &[top], None);
         assert_eq!((all.files, all.size), (5, 14180));
 
         let options = SearchOptions { extensions: search::type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let query = Query::new(&options).unwrap().unwrap();
-        let hits = search::find_by_name(&tree, top, &query, &Exclusions::default(), usize::MAX);
-        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&tree, &hits)) };
-        let found = count(&tree, &[top], Some(&matches));
+        let hits = search::find_by_name(&tree.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
+        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&tree.view(platzwart_core::ALL), &hits)) };
+        let found = count(&tree.view(platzwart_core::ALL), &[top], Some(&matches));
         assert_eq!((found.files, found.size), (3, 180));
         let mut types: Vec<(String, u64, u64)> = found.by_type.clone();
         types.sort();
@@ -460,11 +460,11 @@ mod tests {
         assert_eq!(found.dirs, 2, "app and src hold matches, fotos not");
         assert_eq!(found.largest.len(), 3);
         // Selected "app": the same three.
-        assert_eq!(count(&tree, &[app], Some(&matches)).files, 3);
+        assert_eq!(count(&tree.view(platzwart_core::ALL), &[app], Some(&matches)).files, 3);
         // A type's table: only matching files.
-        assert_eq!(files_below(&tree, &[top], Some(&matches), |n| n.ends_with(".rs")).len(), 2);
-        assert_eq!(files_below(&tree, &[top], Some(&matches), |_| true).len(), 3);
-        assert_eq!(files_below(&tree, &[top], None, |_| true).len(), 5);
+        assert_eq!(files_below(&tree.view(platzwart_core::ALL), &[top], Some(&matches), |n| n.ends_with(".rs")).len(), 2);
+        assert_eq!(files_below(&tree.view(platzwart_core::ALL), &[top], Some(&matches), |_| true).len(), 3);
+        assert_eq!(files_below(&tree.view(platzwart_core::ALL), &[top], None, |_| true).len(), 5);
     }
 }
 

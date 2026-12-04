@@ -1,6 +1,6 @@
 //! State shared by the views, drag payloads, and display helpers.
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell, RefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -8,11 +8,55 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
-use platzwart_core::{FsTree, NodeId, NodeKind};
+use platzwart_core::{FsTree, LensId, NodeId, NodeKind, TreeView};
 
-/// The live scan result. Owned by the UI thread; scanners feed it through
-/// `Scanner::drain_into` a few times per second.
-pub type SharedTree = Rc<RefCell<FsTree>>;
+/// The live scan result, as one window sees it: the index, shared, and the
+/// window's lens on it (what its exclusions leave out). Owned by the UI
+/// thread; scanners feed it through `Scanner::drain_into` a few times per
+/// second.
+#[derive(Clone)]
+pub struct SharedTree {
+    tree: Rc<RefCell<FsTree>>,
+    lens: LensId,
+}
+
+impl SharedTree {
+    pub fn new(tree: FsTree, lens: LensId) -> Self {
+        Self { tree: Rc::new(RefCell::new(tree)), lens }
+    }
+
+    /// The same index through another lens.
+    #[allow(dead_code)]
+    pub fn with_lens(&self, lens: LensId) -> Self {
+        Self { tree: self.tree.clone(), lens }
+    }
+
+    /// The index as this window sees it.
+    pub fn borrow(&self) -> TreeView<'_> {
+        TreeView::of_cell(self.tree.borrow(), self.lens)
+    }
+
+    /// The whole index, whatever this window leaves out: to keep it up to
+    /// date.
+    pub fn whole(&self) -> Ref<'_, FsTree> {
+        self.tree.borrow()
+    }
+
+    /// The index itself, to change it.
+    pub fn borrow_mut(&self) -> RefMut<'_, FsTree> {
+        self.tree.borrow_mut()
+    }
+
+    /// Sets what this window leaves out.
+    pub fn set_exclusions(&self, exclusions: Option<&platzwart_core::search::Exclusions>) {
+        self.tree.borrow_mut().set_exclusions(self.lens, exclusions);
+    }
+
+    /// Tells this index and lens apart from others, for caches.
+    pub fn key(&self) -> (usize, LensId) {
+        (Rc::as_ptr(&self.tree) as usize, self.lens)
+    }
+}
 
 /// The matches of a search, for the views that show only them: the hits
 /// (a matching folder whole, with everything inside it) and what of them
@@ -34,7 +78,7 @@ impl Matches {
     }
 
     /// Whether `id` is a match or lies in a matching folder: it counts whole.
-    pub fn whole(&self, tree: &FsTree, id: NodeId) -> bool {
+    pub fn whole(&self, tree: &TreeView, id: NodeId) -> bool {
         tree.ancestors_and_self(id).any(|a| self.hits.contains(&a))
     }
 
@@ -101,7 +145,7 @@ pub struct DragEntries {
 }
 
 impl DragEntries {
-    pub fn from_nodes(tree: &FsTree, nodes: Vec<NodeId>) -> Self {
+    pub fn from_nodes(tree: &TreeView, nodes: Vec<NodeId>) -> Self {
         let paths = nodes.iter().map(|&n| (tree.path(n), tree.node(n).is_dir())).collect();
         Self { nodes, paths }
     }
@@ -148,7 +192,7 @@ pub type DropHandler = Rc<dyn Fn(DropTarget, Vec<PathBuf>, &mut Window, &mut App
 
 /// The name to show for an entry: the tree's display name, with the
 /// virtual root ("This PC") in the UI language.
-pub fn display_name(tree: &FsTree, id: NodeId) -> &str {
+pub fn display_name<'a>(tree: &'a TreeView, id: NodeId) -> &'a str {
     if id != tree.root() {
         tree.display_name(id)
     } else if cfg!(windows) {
@@ -159,7 +203,7 @@ pub fn display_name(tree: &FsTree, id: NodeId) -> &str {
 }
 
 /// Explorer-style type description.
-pub fn type_name(tree: &FsTree, id: NodeId) -> String {
+pub fn type_name(tree: &TreeView, id: NodeId) -> String {
     let node = tree.node(id);
     if id == tree.root() {
         return String::new();
@@ -212,7 +256,7 @@ pub fn repository_mark(cx: &App) -> impl IntoElement {
 }
 
 /// A symbol for the entry until (or where) the system icon is not available.
-pub fn icon_for(tree: &FsTree, id: NodeId, expanded: bool) -> IconName {
+pub fn icon_for(tree: &TreeView, id: NodeId, expanded: bool) -> IconName {
     let node = tree.node(id);
     if id == tree.root() {
         return IconName::Monitor;
@@ -334,7 +378,7 @@ impl DateGroup {
 
 /// When an entry last changed, for grouping by recency: a file's own date,
 /// a folder's newest change anywhere below it.
-pub fn recency(tree: &FsTree, id: NodeId) -> i64 {
+pub fn recency(tree: &TreeView, id: NodeId) -> i64 {
     let node = tree.node(id);
     if node.is_dir() { node.newest } else { node.modified }
 }

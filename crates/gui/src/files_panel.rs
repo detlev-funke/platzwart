@@ -991,7 +991,7 @@ mod tests {
         };
         tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0 });
         let folder = tree.find_path(Path::new(root)).unwrap();
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         tiles::set_view(tiles::View { tiles: true, share: 20. });
 
         let (panel, cx) = cx.add_window_view(|window, cx| {
@@ -1041,7 +1041,7 @@ mod tests {
         let roots = if cfg!(windows) { ["C:\\", "D:\\"] } else { ["/", "/Volumes/Daten"] };
         let tree = FsTree::new([(Path::new(roots[0]), "System"), (Path::new(roots[1]), "Daten")]);
         let second = tree.find_path(Path::new(roots[1])).unwrap();
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let drive = |root: &str| DriveInfo {
             root: root.into(),
             label: root.to_string(),
@@ -1099,7 +1099,7 @@ mod tests {
         tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0 });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
             table.update(cx, |t, cx| {
@@ -1180,7 +1180,7 @@ mod fullscreen_key_tests {
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px, size};
     use platzwart_core::scan::Entry;
     use platzwart_core::{FsTree, Listing, NodeKind};
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::path::Path;
     use std::rc::Rc;
 
@@ -1206,7 +1206,7 @@ mod fullscreen_key_tests {
         let folder = tree.find_path(Path::new(root)).unwrap();
         let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
         let (b, d) = (at("b.jpg"), at("d.jpg"));
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let asked = Rc::new(Cell::new(false));
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
@@ -1283,7 +1283,7 @@ mod fullscreen_key_tests {
         let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
         let [bilder, dokumente, downloads, bericht, musik, mein] =
             ["Bilder", "Dokumente", "downloads", "bericht.txt", "musik.mp3", "mein text.txt"].map(at);
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let asked = Rc::new(Cell::new(0));
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
@@ -1353,7 +1353,7 @@ mod mark_tests {
     use crate::file_list::{FileList, ListMode};
     use gpui_kit::component::table::TableState;
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, px, size};
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
 
     /// [1] puts the file at the cursor on list 1 (written next to it) and
@@ -1368,7 +1368,7 @@ mod mark_tests {
         std::fs::write(dir.join("bild.jpg"), "x").unwrap();
         let tree = platzwart_core::scan(&dir).unwrap();
         let folder = tree.node(tree.root()).first_child;
-        let tree = Rc::new(RefCell::new(tree));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         cx.update(gpui_kit::init);
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));

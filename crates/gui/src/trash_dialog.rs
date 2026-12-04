@@ -17,7 +17,7 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::{FsTree, NodeId, format};
+use platzwart_core::{NodeId, TreeView, format};
 
 use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 
@@ -43,7 +43,7 @@ pub struct Plan {
 
 /// Works out the plan.
 struct Walk<'a> {
-    tree: &'a FsTree,
+    tree: &'a TreeView<'a>,
     /// While searching: the matches (a matching folder counts whole).
     hits: Option<&'a HashSet<NodeId>>,
     /// Exclusions or a search are active: a folder not read completely may
@@ -113,7 +113,7 @@ impl Walk<'_> {
 
 /// What deleting `targets` takes as they are shown now: `hits` while
 /// searching; `filtering` when exclusions or a search are active.
-pub fn plan(tree: &FsTree, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, filtering: bool) -> Plan {
+pub fn plan(tree: &TreeView, targets: &[NodeId], hits: Option<&HashSet<NodeId>>, filtering: bool) -> Plan {
     let mut walk = Walk { tree, hits, filtering, plan: Plan { complete: true, ..Plan::default() } };
     for &target in targets {
         if !tree.node(target).removed {
@@ -139,7 +139,7 @@ pub struct Question {
 
 /// The question before `targets` go as `plan` says – to the Recycle Bin,
 /// or for good (`erase`).
-pub fn question(tree: &FsTree, targets: &[NodeId], plan: &Plan, erase: bool) -> Question {
+pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -> Question {
     let mut lines = Vec::new();
     let size = format::bytes(plan.bytes);
     let title = match targets {
@@ -203,7 +203,7 @@ pub fn question(tree: &FsTree, targets: &[NodeId], plan: &Plan, erase: bool) -> 
 
 /// The paths of `entries` now – the tree may be a new one when the answer
 /// comes, its ids then mean other entries.
-pub fn paths(tree: &FsTree, entries: &[NodeId]) -> Vec<PathBuf> {
+pub fn paths(tree: &TreeView, entries: &[NodeId]) -> Vec<PathBuf> {
     entries.iter().map(|&node| tree.path(node)).collect()
 }
 
@@ -298,25 +298,25 @@ mod tests {
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
 
         let file = [at("fotos/a.jpg")];
-        let q = question(&tree, &file, &plan(&tree, &file, None, false), false);
+        let q = question(&tree.view(1), &file, &plan(&tree.view(1), &file, None, false), false);
         assert_eq!(q.title, "Move “a.jpg” to the Recycle Bin?");
         assert_eq!(q.lines, [bytes(1000)]);
         assert_eq!(q.kept, None);
 
         let folder = [at("fotos")];
-        let whole = plan(&tree, &folder, None, false);
+        let whole = plan(&tree.view(1), &folder, None, false);
         assert_eq!(whole.entries, folder, "the folder as one");
-        let q = question(&tree, &folder, &whole, false);
+        let q = question(&tree.view(1), &folder, &whole, false);
         assert_eq!(q.title, "Move the folder “fotos” and everything in it to the Recycle Bin?");
         assert_eq!(q.lines, [format!("4 files · {}", bytes(1824))]);
-        let q = question(&tree, &folder, &whole, true);
+        let q = question(&tree.view(1), &folder, &whole, true);
         assert_eq!(q.title, "Delete the folder “fotos” and everything in it for good?");
         assert_eq!(q.note.as_deref(), Some("Past the Recycle Bin – this cannot be undone."));
         assert!(q.erase);
 
         let mut many: Vec<_> = (0..7).map(|ix| at(&format!("{ix}.txt"))).collect();
         many.insert(0, at("fotos"));
-        let all = question(&tree, &many, &plan(&tree, &many, None, false), false);
+        let all = question(&tree.view(1), &many, &plan(&tree.view(1), &many, None, false), false);
         assert_eq!(all.title, "Move 8 items to the Recycle Bin?");
         assert_eq!(all.lines[0], "fotos/", "a folder with its slash");
         assert_eq!(all.lines.len(), 7, "five names, the rest counted, the total: {:?}", all.lines);
@@ -329,32 +329,32 @@ mod tests {
     #[test]
     fn hidden_entries_stay() {
         let (mut tree, root) = sample_tree();
-        tree.set_exclusions(Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        tree.set_exclusions(1, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
         let (folder, year, cache) = ([at("fotos")], [at("fotos/2024")], [at("fotos/cache")]);
-        let partial = plan(&tree, &folder, None, true);
+        let partial = plan(&tree.view(1), &folder, None, true);
         let mut entries = partial.entries.clone();
         entries.sort();
         let mut expected = vec![at("fotos/a.jpg"), at("fotos/2024/b.jpg")];
         expected.sort();
         assert_eq!(entries, expected, "only the pictures shown");
         assert_eq!((partial.files, partial.bytes, partial.kept_files, partial.kept_bytes), (2, 1024, 2, 800));
-        let q = question(&tree, &folder, &partial, false);
+        let q = question(&tree.view(1), &folder, &partial, false);
         assert_eq!(q.title, "Move what is shown of “fotos” to the Recycle Bin?");
         assert_eq!(q.lines, [format!("2 files · {}", bytes(1024))]);
         assert_eq!(
             q.kept.as_deref(),
             Some(format!("Only what is shown goes: 2 hidden files ({}) stay, with the folders they are in.", bytes(800)).as_str())
         );
-        let q = question(&tree, &folder, &partial, true);
+        let q = question(&tree.view(1), &folder, &partial, true);
         assert_eq!(q.title, "Delete what is shown of “fotos” for good?");
 
         // A folder with nothing hidden in it still goes whole.
-        tree.set_exclusions(Some(&Exclusions { folders: vec!["cache".into()], ..Default::default() }));
-        assert_eq!(plan(&tree, &year, None, true).entries, year);
+        tree.set_exclusions(1, Some(&Exclusions { folders: vec!["cache".into()], ..Default::default() }));
+        assert_eq!(plan(&tree.view(1), &year, None, true).entries, year);
         // Only hidden things in it: nothing goes.
-        tree.set_exclusions(Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
-        assert!(plan(&tree, &cache, None, true).entries.is_empty());
+        tree.set_exclusions(1, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        assert!(plan(&tree.view(1), &cache, None, true).entries.is_empty());
     }
 
     /// While searching only the matches are shown: of a folder only they
@@ -365,7 +365,7 @@ mod tests {
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
         let hits: HashSet<_> = [at("fotos/a.jpg"), at("fotos/2024")].into_iter().collect();
         let folder = [at("fotos")];
-        let partial = plan(&tree, &folder, Some(&hits), true);
+        let partial = plan(&tree.view(1), &folder, Some(&hits), true);
         let mut entries = partial.entries.clone();
         entries.sort();
         let mut expected = vec![at("fotos/a.jpg"), at("fotos/2024")];
