@@ -65,9 +65,10 @@ mod visits;
 
 
 fn main() {
-    // The Win+E helper: no window, no index (see `win_e`).
+    // Started as the Win+E helper of before (at sign-in): the helper of its
+    // own takes over (see `win_e`).
     if std::env::args_os().nth(1).is_some_and(|arg| arg == win_e::ARG) {
-        win_e::run_helper();
+        win_e::ensure_running();
         return;
     }
     // Started by another Platzwart ("Open as administrator"): its settings
