@@ -72,9 +72,6 @@ const ZOOM_STEPS: [u32; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 /// How often scan results and search hits are pulled into the views.
 const TICK: Duration = Duration::from_millis(150);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
-/// A folder that changed outside the app is read again only up to this
-/// many entries below it.
-const MAX_LIVE_RESCAN: u64 = 200_000;
 /// Changes from the watcher handled per tick; more wait for the next one.
 const MAX_CHANGES_PER_TICK: usize = 2_000;
 
@@ -923,8 +920,8 @@ impl Platzwart {
     /// Pull scan results and search hits into the views.
     /// Follows changes made outside the app in the folders the lists show: a
     /// changed file gets its new size at once, a removed one goes; for new or
-    /// renamed entries the folder is read again half a second after it calmed
-    /// down (unless it holds very much below it – then F5 does it).
+    /// renamed entries the folder's own entries are read again half a second
+    /// after it calmed down.
     fn follow_changes(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
         let dirs: Vec<(PathBuf, bool)> = {
             let tree = tree.borrow();
@@ -992,16 +989,20 @@ impl Platzwart {
         let mut nodes = Vec::new();
         for dir in due {
             self.refresh_due.remove(&dir);
-            let tree = tree.whole();
-            if let Some(node) = tree.find_path(&dir) {
-                let n = tree.node(node);
-                if n.files + n.dirs < MAX_LIVE_RESCAN {
-                    nodes.push(node);
-                }
+            if let Some(node) = tree.whole().find_path(&dir) {
+                nodes.push(node);
             }
         }
+        // Only these folders' own entries: what lies below known folders
+        // stays, so it works for folders of any size and while the scan
+        // still runs.
         if !nodes.is_empty() {
-            self.rescan(&nodes, cx);
+            self.index.update(cx, |index, _| index.relist(tree, &nodes));
+        }
+        // The folder shown moved along when the one above it was listed
+        // again (in this window or another).
+        if let Some(moved) = tree.whole().moved(self.current) {
+            self.current = moved;
         }
     }
 
@@ -1583,6 +1584,8 @@ impl Platzwart {
         loop {
             let next = if forward { self.forward.pop() } else { self.back.pop() };
             let Some(node) = next else { return };
+            // Moved along when the folder above it was listed again.
+            let node = tree.borrow().moved(node).unwrap_or(node);
             if tree.borrow().node(node).removed {
                 continue;
             }
@@ -4727,6 +4730,74 @@ mod paste_tests {
             assert_eq!(app.search_terms.read(cx).values(cx), ["rechnung", "angebot", "mahnung"]);
             assert_eq!(app.search_line.read(cx).value(), "");
         });
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::{Origin, app_in_window};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::time::{Duration, Instant};
+
+    fn tick(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(super::TICK);
+        cx.run_until_parked();
+    }
+
+    /// A folder made outside the app shows up in the list by itself, with
+    /// what is in it – also while what lies below its folder is still being
+    /// scanned – and the selection stays (the whole app in a window never
+    /// shown, on a folder of its own under %TEMP%, the real watcher).
+    #[gpui_kit::test]
+    fn a_new_folder_shows_up_by_itself(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The watcher and the scan run on threads of their own.
+        cx.executor().allow_parking();
+        let root = std::env::temp_dir().join(format!("platzwart-watch-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("big")).unwrap();
+        std::fs::write(root.join("b.txt"), "x").unwrap();
+        let mut tree = platzwart_core::scan(&root).unwrap();
+        let (top, b) = (tree.find_path(&root).unwrap(), tree.find_path(&root.join("b.txt")).unwrap());
+        // "big" is still being scanned: the folder above it is not complete.
+        let big = tree.find_path(&root.join("big")).unwrap();
+        tree.reset_dir(big).unwrap();
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+        app.update_in(cx, |app, window, cx| {
+            app.open_folder(top, Origin::Other, window, cx);
+            app.views[app.active].table.update(cx, |t, _| t.delegate_mut().select_only(b));
+        });
+        // Watched from the next tick on.
+        tick(cx);
+
+        std::fs::create_dir_all(root.join("neu/drin")).unwrap();
+        std::fs::write(root.join("neu/drin/c.txt"), "abc").unwrap();
+        let shown = |cx: &mut VisualTestContext, selected: bool| {
+            app.read_with(cx, |app, cx| {
+                let tree = app.tree.clone().unwrap();
+                let tree = tree.borrow();
+                let list = app.views[app.active].table.read(cx).delegate();
+                let nodes = if selected { list.selection() } else { list.entries().to_vec() };
+                nodes.into_iter().map(|n| tree.name(n).to_string()).collect::<Vec<_>>()
+            })
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while !shown(cx, false).contains(&"neu".to_string()) {
+            assert!(Instant::now() < until, "the new folder shows up: {:?}", shown(cx, false));
+            std::thread::sleep(Duration::from_millis(50));
+            tick(cx);
+        }
+        let inside = |cx: &mut VisualTestContext| {
+            app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join("neu/drin/c.txt")).is_some())
+        };
+        while !inside(cx) {
+            assert!(Instant::now() < until, "what is in it is read");
+            std::thread::sleep(Duration::from_millis(20));
+            tick(cx);
+        }
+        assert_eq!(shown(cx, true), ["b.txt"], "the selection stays");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

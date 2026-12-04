@@ -10,6 +10,7 @@
 //! Symbolic links and junctions are recorded but never followed.
 
 use std::fmt;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use crate::tree::{DirToken, FsTree, NodeKind};
+use crate::tree::{DirToken, FsTree, NodeKind, name_key};
 
 /// What to scan, and how to show it at the top of the tree.
 #[derive(Clone, Debug)]
@@ -35,6 +36,8 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// Entries (or the directory itself) that could not be read.
     pub errors: u32,
+    /// The directory listed again, its own entries only (see [`relist`]).
+    pub relist: bool,
 }
 
 #[derive(Debug)]
@@ -153,7 +156,7 @@ impl Drop for Scanner {
 pub fn start(roots: Vec<ScanRoot>, excluded: Vec<PathBuf>) -> (FsTree, Scanner) {
     let mut tree = FsTree::new(roots.iter().map(|r| (r.path.as_path(), r.label.as_str())));
     tree.set_excluded(excluded);
-    let jobs = roots.into_iter().enumerate().map(|(i, r)| (r.path, i as DirToken)).collect();
+    let jobs = roots.into_iter().enumerate().map(|(i, r)| Job { path: r.path, token: i as DirToken, known: None }).collect();
     let scanner = spawn(jobs, &tree);
     (tree, scanner)
 }
@@ -167,13 +170,39 @@ pub fn rescan(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner
         .iter()
         .filter_map(|&id| {
             let path = tree.path(id);
-            tree.reset_dir(id).map(|token| (path, token))
+            tree.reset_dir(id).map(|token| Job { path, token, known: None })
         })
         .collect();
     (!jobs.is_empty()).then(|| spawn(jobs, tree))
 }
 
-fn spawn(jobs: Vec<(PathBuf, DirToken)>, tree: &FsTree) -> Scanner {
+/// List the given directories of `tree` again, their own entries only
+/// (something changed there outside the app): what is gone goes, what is
+/// new comes – new folders are scanned whole –, the rest stays as it is,
+/// with everything known below it. Works while the scan below them still
+/// runs and for folders of any size. Directories whose own listing has not
+/// arrived yet are skipped. `None` if nothing to do.
+pub fn relist(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner> {
+    let jobs: Vec<_> = dirs
+        .iter()
+        .filter_map(|&id| {
+            let known = tree.live_children(id).filter(|&c| tree.node(c).is_dir()).map(|c| name_key(tree.name(c))).collect();
+            let path = tree.path(id);
+            tree.relist_token(id).map(|token| Job { path, token, known: Some(known) })
+        })
+        .collect();
+    (!jobs.is_empty()).then(|| spawn(jobs, tree))
+}
+
+/// A directory to read: with everything below it, or – listed again – but
+/// the folders `known` in it.
+struct Job {
+    path: PathBuf,
+    token: DirToken,
+    known: Option<HashSet<String>>,
+}
+
+fn spawn(jobs: Vec<Job>, tree: &FsTree) -> Scanner {
     let progress = Arc::new(Progress::default());
     let (tx, rx) = mpsc::channel();
     let ctx = Context {
@@ -196,7 +225,7 @@ fn spawn(jobs: Vec<(PathBuf, DirToken)>, tree: &FsTree) -> Scanner {
                 .build()
                 .expect("scan thread pool");
             pool.install(|| {
-                jobs.into_par_iter().for_each(|(path, token)| scan_dir(&path, token, &ctx));
+                jobs.into_par_iter().for_each(|job| scan_dir(&job.path, job.token, job.known.as_ref(), &ctx));
             });
             // `ctx.tx` drops here, which tells the receiver the scan is over.
         })
@@ -242,15 +271,19 @@ struct Context {
     excluded: Arc<Vec<PathBuf>>,
 }
 
-fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
+/// Reads the directory `path` and every directory below it – those named in
+/// `known` (a directory listed again) excepted.
+fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, ctx: &Context) {
     if ctx.progress.is_cancelled() {
         return;
     }
     let read_dir = match fs::read_dir(path) {
         Ok(read_dir) => read_dir,
+        // Listed again: what is known stays (gone, the folder above says so).
+        Err(_) if known.is_some() => return,
         Err(_) => {
             ctx.progress.errors.fetch_add(1, Ordering::Relaxed);
-            ctx.tx.send(Listing { token, entries: Vec::new(), errors: 1 }).ok();
+            ctx.tx.send(Listing { token, entries: Vec::new(), errors: 1, relist: false }).ok();
             return;
         }
     };
@@ -282,6 +315,11 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
             if ctx.excluded.contains(&child_path) {
                 continue;
             }
+            // Known (listed again): what lies below it is known as well.
+            if known.is_some_and(|known| known.contains(&name_key(&name))) {
+                entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, created, subdir: None });
+                continue;
+            }
             let child_token = ctx.next_token.fetch_add(1, Ordering::Relaxed);
             subdirs.push((child_path, child_token));
             let subdir = Some(child_token);
@@ -310,12 +348,12 @@ fn scan_dir(path: &Path, token: DirToken, ctx: &Context) {
 
     // Report before descending, so the parent is always in the tree before
     // any of its children arrive.
-    if ctx.tx.send(Listing { token, entries, errors }).is_err() {
+    if ctx.tx.send(Listing { token, entries, errors, relist: known.is_some() }).is_err() {
         return; // Nobody listens any more.
     }
     subdirs
         .into_par_iter()
-        .for_each(|(path, token)| scan_dir(&path, token, ctx));
+        .for_each(|(path, token)| scan_dir(&path, token, None, ctx));
 }
 
 fn unix_seconds(time: std::time::SystemTime) -> i64 {
@@ -386,6 +424,38 @@ mod tests {
         assert_eq!(tree.node(0).size, 10);
         let labels: Vec<_> = tree.node(0).children().map(|id| tree.display_name(id)).collect();
         assert_eq!(labels, ["Eins", "Zwei"]);
+    }
+
+    /// Listed again, a folder gets what is new in it – a new folder read
+    /// whole – and loses what is gone; known folders are not read again.
+    #[test]
+    fn relist_reads_only_what_is_new() {
+        let root = std::env::temp_dir().join(format!("platzwart-relist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a/deep")).unwrap();
+        write(&root.join("a/deep/x"), 100);
+        write(&root.join("keep"), 1);
+        let mut tree = scan(&root).unwrap();
+        let top = tree.find_path(&root).unwrap();
+        let a = tree.find_path(&root.join("a")).unwrap();
+
+        fs::remove_file(root.join("keep")).unwrap();
+        fs::create_dir_all(root.join("new/inner")).unwrap();
+        write(&root.join("new/inner/y"), 7);
+        write(&root.join("neu.txt"), 3);
+        // Below a known folder (F5 reads that).
+        write(&root.join("a/deep/unseen"), 50);
+        let mut scanner = relist(&mut tree, &[top]).unwrap();
+        scanner.finish_into(&mut tree);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(tree.is_complete());
+        assert!(tree.find_path(&root.join("new/inner/y")).is_some(), "a new folder is read whole");
+        assert!(tree.find_path(&root.join("neu.txt")).is_some());
+        assert!(tree.find_path(&root.join("keep")).is_none());
+        assert!(tree.find_path(&root.join("a/deep/unseen")).is_none(), "a known one is not read again");
+        assert_eq!(tree.find_path(&root.join("a")), tree.moved(a));
+        assert_eq!((tree.node(0).size, tree.node(0).files, tree.node(0).dirs), (110, 3, 4));
     }
 
     #[test]

@@ -311,6 +311,15 @@ impl FileList {
         self.rows.clear();
         let Some(tree) = &self.tree else { return };
         let tree = tree.borrow();
+        // Entries that moved when their folder was listed again (something
+        // new came): the list, its selection and cursor go with them.
+        let follow = |id: NodeId| tree.moved(id).unwrap_or(id);
+        if let ListMode::Folder(id) = &mut self.mode {
+            *id = follow(*id);
+        }
+        self.selection = self.selection.iter().map(|&n| follow(n)).collect();
+        self.cursor = self.cursor.map(follow);
+        self.anchor = self.anchor.map(follow);
         match &self.mode {
             ListMode::Folder(id) => {
                 let filter = self.filter.as_deref();
@@ -318,7 +327,7 @@ impl FileList {
             }
             ListMode::Flat(hits) => self.entries.extend(
                 hits.iter()
-                    .copied()
+                    .map(|&n| follow(n))
                     .filter(|&n| !tree.ancestors_and_self(n).any(|a| tree.node(a).removed || tree.node(a).hidden)),
             ),
         }
@@ -1617,7 +1626,7 @@ mod menu_tests {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
         let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, modified: 0, created: 0, subdir: None };
-        tree.apply(Listing { token: 0, entries: ["apfel.txt", "anker.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0 });
+        tree.apply(Listing { token: 0, entries: ["apfel.txt", "anker.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         let (_host, cx) = cx.add_window_view(|window, cx| {

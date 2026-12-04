@@ -989,7 +989,7 @@ mod tests {
             created: 0,
             subdir: None,
         };
-        tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0 });
+        tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
         tiles::set_view(tiles::View { tiles: true, share: 20. });
@@ -1096,7 +1096,7 @@ mod tests {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
         let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, modified: 0, created: 0, subdir: None };
-        tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0 });
+        tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
@@ -1202,7 +1202,7 @@ mod fullscreen_key_tests {
             created: 0,
             subdir: dir,
         };
-        tree.apply(Listing { token: 0, entries: vec![entry("a_ordner", Some(1)), entry("b.jpg", None), entry("c_ordner", Some(2)), entry("d.jpg", None)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![entry("a_ordner", Some(1)), entry("b.jpg", None), entry("c_ordner", Some(2)), entry("d.jpg", None)], errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
         let (b, d) = (at("b.jpg"), at("d.jpg"));
@@ -1278,7 +1278,7 @@ mod fullscreen_key_tests {
             entry("musik.mp3", None),
             entry("mein text.txt", None),
         ];
-        tree.apply(Listing { token: 0, entries, errors: 0 });
+        tree.apply(Listing { token: 0, entries, errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let at = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
         let [bilder, dokumente, downloads, bericht, musik, mein] =

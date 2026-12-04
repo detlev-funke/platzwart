@@ -457,6 +457,16 @@ impl FolderTree {
         self.rows.push(Row::Heading(Section::Favorites));
         if let Some(tree) = &self.tree {
             let tree = tree.borrow();
+            // Folders that moved when the folder above them was listed again
+            // stay open and selected.
+            if self.expanded.iter().any(|&n| tree.moved(n).is_some()) {
+                self.expanded = self.expanded.iter().map(|&n| tree.moved(n).unwrap_or(n)).collect();
+            }
+            if let Some(Selection::Node(node) | Selection::Visit(node)) = &mut self.selected
+                && let Some(moved) = tree.moved(*node)
+            {
+                *node = moved;
+            }
             self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
             self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
 

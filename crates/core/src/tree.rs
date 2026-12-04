@@ -29,6 +29,7 @@
 //! drives or folders.
 
 use std::cell::Ref;
+use std::collections::HashMap;
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -295,7 +296,14 @@ pub struct FsTree {
     /// Like `version`, but only for changes of which entries exist (not of
     /// sizes): lists need to be rebuilt only then.
     structure: u64,
+    /// Entries that moved to new rows when their folder was listed again
+    /// with something new in it (see [`FsTree::moved`]).
+    moved: HashMap<NodeId, NodeId>,
 }
+
+/// How many moves [`FsTree::moved`] remembers at most; older ones are
+/// forgotten (lists ask right after a move).
+const MOVES_KEPT: usize = 1 << 18;
 
 impl FsTree {
     /// A tree with the virtual root and one pending directory per scan root.
@@ -313,6 +321,7 @@ impl FsTree {
             errors: 0,
             version: 0,
             structure: 0,
+            moved: HashMap::new(),
         };
         tree.push(NO_NODE, "", NodeKind::Dir, 0, 0, 0);
         let first = tree.rows.len() as NodeId;
@@ -391,8 +400,13 @@ impl FsTree {
     }
 
     /// Add one directory's entries. Listings for unknown or already listed
-    /// directories are ignored.
+    /// directories are ignored (unless listed again, see
+    /// [`FsTree::relist_token`]).
     pub fn apply(&mut self, listing: Listing) {
+        if listing.relist {
+            self.relist(listing);
+            return;
+        }
         let Some(&id) = self.tokens.get(listing.token as usize) else { return };
         if id == NO_NODE || self.folder(id).is_none_or(|f| f.state != DirState::Pending) {
             return;
@@ -510,39 +524,53 @@ impl FsTree {
         }
     }
 
-    /// Recompute what `lens` hides and all its folder totals from the leaves.
-    /// Parents always come before their children in the arena, so one pass
-    /// forward (hiding) and one backward (summing) are enough.
+    /// Recompute what `lens` hides and all its folder totals from the leaves:
+    /// down from the root (hiding), then back up (summing). Not in the order
+    /// of the rows: a folder listed again moves its entries behind what lies
+    /// below them (see [`FsTree::relist`]).
     fn recount(&mut self, lens: LensId) {
         let Self { rows, folders, names, lenses, .. } = self;
         let lens = &mut lenses[lens];
         let filter = lens.filter.take();
         lens.hidden = vec![0; rows.len().div_ceil(64)];
         lens.totals = vec![Totals::default(); folders.len()];
-        for (i, row) in rows.iter().enumerate() {
-            let parent = row.parent;
-            if parent == NO_NODE || parent == 0 {
-                continue;
-            }
-            let id = i as NodeId;
-            if lens.hides(parent)
-                || filter.as_ref().is_some_and(|f| f.excludes_node(id, name_of(names, row), row.kind == NodeKind::Dir, row.size))
-            {
-                lens.hide(id);
+        // Every live folder, level by level: each before those below it.
+        let mut order: Vec<NodeId> = vec![0];
+        let mut next = 0;
+        while let Some(&id) = order.get(next) {
+            next += 1;
+            for child in folders[rows[id as usize].folder as usize].children() {
+                let row = &rows[child as usize];
+                if row.removed() {
+                    continue;
+                }
+                // Drives are never left out.
+                if id != 0
+                    && (lens.hides(id)
+                        || filter.as_ref().is_some_and(|f| f.excludes_node(child, name_of(names, row), row.kind == NodeKind::Dir, row.size)))
+                {
+                    lens.hide(child);
+                }
+                if row.kind == NodeKind::Dir {
+                    order.push(child);
+                }
             }
         }
-        for i in (1..rows.len()).rev() {
-            let row = &rows[i];
-            if row.removed() || lens.hides(i as NodeId) {
-                continue;
+        for &id in order.iter().rev() {
+            let folder = rows[id as usize].folder as usize;
+            let mut t = Totals::default();
+            for child in folders[folder].children() {
+                if rows[child as usize].removed() || lens.hides(child) {
+                    continue;
+                }
+                let (bytes, files, dirs) = lens.weight(rows, child);
+                // Drives are not counted as folders of the virtual root.
+                let dirs = if id == 0 { dirs.saturating_sub(1) } else { dirs };
+                t.size += bytes;
+                t.files = narrow(u64::from(t.files) + files);
+                t.dirs = narrow(u64::from(t.dirs) + dirs);
             }
-            let (bytes, files, dirs) = lens.weight(rows, i as NodeId);
-            // Drives are not counted as folders of the virtual root.
-            let dirs = if row.parent == 0 { dirs.saturating_sub(1) } else { dirs };
-            let t = &mut lens.totals[rows[row.parent as usize].folder as usize];
-            t.size += bytes;
-            t.files = narrow(u64::from(t.files) + files);
-            t.dirs = narrow(u64::from(t.dirs) + dirs);
+            lens.totals[folder] = t;
         }
         lens.filter = filter;
     }
@@ -692,6 +720,215 @@ impl FsTree {
         Some(token)
     }
 
+    fn point_token(&mut self, token: DirToken, id: NodeId) {
+        let ix = token as usize;
+        if self.tokens.len() <= ix {
+            self.tokens.resize(ix + 1, NO_NODE);
+        }
+        self.tokens[ix] = id;
+    }
+
+    /// A token under which the directory `id` may be listed again – its own
+    /// entries only, see [`FsTree::apply`]. `None` for files, removed
+    /// directories and ones whose listing is still to come (it brings what
+    /// is there now anyway).
+    pub fn relist_token(&mut self, id: NodeId) -> Option<DirToken> {
+        let folder = self.folder(id)?;
+        if folder.state == DirState::Pending || id == 0 || self.ancestors_and_self(id).any(|a| self.row(a).removed()) {
+            return None;
+        }
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        self.point_token(token, id);
+        Some(token)
+    }
+
+    /// The listing of a directory listed again (see
+    /// [`FsTree::relist_token`]): what is gone goes, what is new comes (new
+    /// folders with their own listings, as in a scan), sizes, times and
+    /// spelling follow. Known subfolders keep everything known below them.
+    /// Something new needs a new block of rows for all the folder's entries:
+    /// the others move along – their old rows count as removed, and
+    /// [`FsTree::moved`] tells where they went.
+    fn relist(&mut self, listing: Listing) {
+        let Some(&id) = self.tokens.get(listing.token as usize) else { return };
+        if id == NO_NODE || self.folder(id).is_none_or(|f| f.state == DirState::Pending) {
+            return;
+        }
+        self.tokens[listing.token as usize] = NO_NODE;
+        if self.ancestors_and_self(id).any(|a| self.row(a).removed()) {
+            return;
+        }
+
+        // Each entry: the child it continues (same name, same kind), if any.
+        let mut known: HashMap<String, NodeId> = self.live_children(id).map(|c| (name_key(self.name(c)), c)).collect();
+        let continues: Vec<Option<NodeId>> = listing
+            .entries
+            .iter()
+            .map(|entry| {
+                let key = name_key(&entry.name);
+                let child = *known.get(&key)?;
+                (self.row(child).kind == entry.kind).then(|| known.remove(&key)).flatten()
+            })
+            .collect();
+        // What is gone goes.
+        for child in known.into_values() {
+            self.remove(child);
+        }
+
+        let mut newest = 0u32;
+        let mut continued = Vec::new();
+        if continues.iter().all(Option::is_some) {
+            // Nothing new: the rows stay.
+            continued.extend(listing.entries.iter().zip(&continues).map(|(entry, child)| (entry, child.unwrap_or(NO_NODE))));
+        } else {
+            if self.moved.len() > MOVES_KEPT {
+                self.moved.clear();
+            }
+            let first = self.rows.len() as NodeId;
+            let count = listing.entries.len() as u32;
+            grow(&mut self.rows, listing.entries.len());
+            let (mut subdirs, mut fresh) = (0u32, Vec::new());
+            for (entry, child) in listing.entries.iter().zip(&continues) {
+                match *child {
+                    Some(old) => {
+                        let new = self.rows.len() as NodeId;
+                        let row = self.rows[old as usize];
+                        self.rows.push(row);
+                        self.rows[old as usize].flags |= REMOVED;
+                        self.moved.insert(old, new);
+                        if let Some(folder) = self.folder(new).copied() {
+                            for below in folder.children() {
+                                self.rows[below as usize].parent = new;
+                            }
+                            // Its listing is still to come: under the new row.
+                            if folder.state == DirState::Pending
+                                && let Some(token) = self.tokens.iter().rposition(|&t| t == old)
+                            {
+                                self.tokens[token] = new;
+                            }
+                        }
+                        for lens in kept(&mut self.lenses) {
+                            if lens.hides(old) {
+                                lens.hide(new);
+                            }
+                        }
+                        continued.push((entry, new));
+                    }
+                    None => {
+                        let new = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
+                        newest = newest.max(stamp(entry.modified));
+                        match entry.subdir {
+                            Some(token) => {
+                                self.point_token(token, new);
+                                subdirs += 1;
+                            }
+                            // Known when it was read, gone from here since: what
+                            // lies below is not known (F5 reads it).
+                            None if entry.kind == NodeKind::Dir => {
+                                let folder = self.folder_mut(new);
+                                folder.state = DirState::Complete;
+                                folder.flags |= HAS_ERRORS;
+                            }
+                            None => {}
+                        }
+                        fresh.push(new);
+                    }
+                }
+            }
+            let Self { rows, names, lenses, .. } = self;
+            for lens in kept(lenses) {
+                let parent_hidden = lens.hides(id);
+                let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
+                for &child in &fresh {
+                    let row = &rows[child as usize];
+                    if parent_hidden
+                        || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size))
+                    {
+                        lens.hide(child);
+                        continue;
+                    }
+                    let (b, f, d) = lens.weight(rows, child);
+                    bytes += b;
+                    files += f;
+                    dirs += d;
+                }
+                if !parent_hidden {
+                    lens.change(rows, id, (bytes, files, dirs), false);
+                }
+            }
+            let folder = self.folder_mut(id);
+            folder.first_child = first;
+            folder.child_count = count;
+            folder.pending_subdirs += subdirs;
+            // New folders to wait for: so does every folder above that was
+            // complete.
+            if subdirs > 0 && folder.state == DirState::Complete {
+                folder.state = DirState::Listed;
+                let mut child = id;
+                loop {
+                    let parent = self.row(child).parent;
+                    if parent == NO_NODE {
+                        break;
+                    }
+                    let p = self.folder_mut(parent);
+                    p.pending_subdirs += 1;
+                    if p.state != DirState::Complete {
+                        break;
+                    }
+                    p.state = DirState::Listed;
+                    child = parent;
+                }
+            }
+        }
+
+        // Sizes, times and spelling of what continues.
+        for (entry, child) in continued {
+            if self.name(child) != entry.name {
+                self.rename(child, &entry.name);
+            }
+            match entry.kind {
+                NodeKind::File => self.update_file(child, entry.size, entry.modified),
+                _ => {
+                    let row = &mut self.rows[child as usize];
+                    row.modified = stamp(entry.modified);
+                    row.created = stamp(entry.created);
+                }
+            }
+        }
+
+        let repository = listing.entries.iter().any(|e| e.name == ".git");
+        let folder = self.folder_mut(id);
+        if repository {
+            folder.flags |= REPOSITORY;
+        } else {
+            folder.flags &= !REPOSITORY;
+        }
+        let mut ancestor = id;
+        while ancestor != NO_NODE && self.newest_of(ancestor) < newest {
+            self.folder_mut(ancestor).newest = newest;
+            ancestor = self.row(ancestor).parent;
+        }
+        self.errors += u64::from(listing.errors);
+        if listing.errors > 0 {
+            for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
+                self.folder_mut(ancestor).flags |= HAS_ERRORS;
+            }
+        }
+        self.version += 1;
+        self.structure += 1;
+    }
+
+    /// Where `id` went when its folder was listed again with something new
+    /// in it (see [`FsTree::apply`]); `None` if it did not move.
+    pub fn moved(&self, mut id: NodeId) -> Option<NodeId> {
+        let mut to = None;
+        while let Some(&next) = self.moved.get(&id) {
+            to = Some(next);
+            id = next;
+        }
+        to
+    }
+
     /// After a rename on disk: give `id` its new name.
     pub fn rename(&mut self, id: NodeId, new_name: &str) {
         let name_offset = u32::try_from(self.names.len()).expect("name pool exceeds 4 GiB");
@@ -806,6 +1043,7 @@ impl FsTree {
             + self.folders.capacity() * std::mem::size_of::<Folder>()
             + self.names.capacity()
             + self.tokens.capacity() * std::mem::size_of::<NodeId>()
+            + self.moved.capacity() * 2 * std::mem::size_of::<NodeId>()
             + self.labels.iter().map(String::capacity).sum::<usize>()
             + self
                 .lenses
@@ -925,6 +1163,11 @@ impl<'a> TreeView<'a> {
         self.tree.find_path_in(self.lens, path)
     }
 
+    /// See [`FsTree::moved`].
+    pub fn moved(&self, id: NodeId) -> Option<NodeId> {
+        self.tree.moved(id)
+    }
+
     pub fn share_of_parent(&self, id: NodeId) -> f64 {
         self.tree.share_of_parent_in(self.lens, id)
     }
@@ -997,6 +1240,11 @@ fn strip_prefix(path: &Path, prefix: &Path) -> Option<Vec<String>> {
     Some(parts.map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
 }
 
+/// A name as [`names_equal`] compares it.
+pub(crate) fn name_key(name: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.to_string() }
+}
+
 fn names_equal(a: &str, b: &str) -> bool {
     if cfg!(any(windows, target_os = "macos")) {
         a.to_lowercase() == b.to_lowercase()
@@ -1025,19 +1273,19 @@ mod tests {
         assert_eq!(tree.display_name(1), "System");
         assert!(!tree.is_complete());
 
-        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), dir("b", 2), file("f", 10)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), dir("b", 2), file("f", 10)], errors: 0, relist: false });
         assert_eq!(tree.node(0).size, 10);
         assert_eq!(tree.node(1).state, DirState::Listed);
 
         // b before a: order across directories does not matter.
-        tree.apply(Listing { token: 2, entries: vec![file("g", 5)], errors: 1 });
+        tree.apply(Listing { token: 2, entries: vec![file("g", 5)], errors: 1, relist: false });
         let b = tree.find_path(&Path::new(root_path).join("B")).unwrap();
         assert!(tree.node(b).is_complete());
         assert!(tree.node(b).has_errors);
         assert!(!tree.is_complete());
 
-        tree.apply(Listing { token: 1, entries: vec![dir("deep", 3)], errors: 0 });
-        tree.apply(Listing { token: 3, entries: vec![file("x", 100), file("y", 1)], errors: 0 });
+        tree.apply(Listing { token: 1, entries: vec![dir("deep", 3)], errors: 0, relist: false });
+        tree.apply(Listing { token: 3, entries: vec![file("x", 100), file("y", 1)], errors: 0, relist: false });
 
         assert!(tree.is_complete());
         let r = tree.node(0);
@@ -1049,7 +1297,7 @@ mod tests {
 
         // A repeated listing is ignored.
         let version = tree.version();
-        tree.apply(Listing { token: 3, entries: vec![file("z", 1)], errors: 0 });
+        tree.apply(Listing { token: 3, entries: vec![file("z", 1)], errors: 0, relist: false });
         assert_eq!(tree.version(), version);
 
         // Rename and remove after the scan.
@@ -1068,11 +1316,11 @@ mod tests {
     fn marks_git_repositories() {
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
-        tree.apply(Listing { token: 0, entries: vec![dir("projekt", 1), dir("worktree", 2), dir("andere", 3)], errors: 0 });
-        tree.apply(Listing { token: 1, entries: vec![dir(".git", 4), file("main.rs", 1)], errors: 0 });
-        tree.apply(Listing { token: 2, entries: vec![file(".git", 1)], errors: 0 });
-        tree.apply(Listing { token: 3, entries: vec![file("git.txt", 1)], errors: 0 });
-        tree.apply(Listing { token: 4, entries: Vec::new(), errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![dir("projekt", 1), dir("worktree", 2), dir("andere", 3)], errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![dir(".git", 4), file("main.rs", 1)], errors: 0, relist: false });
+        tree.apply(Listing { token: 2, entries: vec![file(".git", 1)], errors: 0, relist: false });
+        tree.apply(Listing { token: 3, entries: vec![file("git.txt", 1)], errors: 0, relist: false });
+        tree.apply(Listing { token: 4, entries: Vec::new(), errors: 0, relist: false });
         let find = |name: &str| tree.find_path(&Path::new(root_path).join(name)).unwrap();
         let (projekt, worktree, andere) = (find("projekt"), find("worktree"), find("andere"));
         assert!(tree.node(projekt).repository && tree.node(worktree).repository && !tree.node(andere).repository);
@@ -1080,7 +1328,7 @@ mod tests {
 
         let token = tree.reset_dir(worktree).unwrap();
         assert!(!tree.node(worktree).repository);
-        tree.apply(Listing { token, entries: vec![file("readme", 1)], errors: 0 });
+        tree.apply(Listing { token, entries: vec![file("readme", 1)], errors: 0, relist: false });
         assert!(!tree.node(worktree).repository);
     }
 
@@ -1088,8 +1336,8 @@ mod tests {
     fn reset_dir_reopens_ancestors_and_accepts_a_new_listing() {
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
-        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("f", 10)], errors: 0 });
-        tree.apply(Listing { token: 1, entries: vec![file("old", 5)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("f", 10)], errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![file("old", 5)], errors: 0, relist: false });
         assert!(tree.is_complete());
         let a = tree.find_path(&Path::new(root_path).join("a")).unwrap();
 
@@ -1099,7 +1347,7 @@ mod tests {
         assert!(tree.find_path(&Path::new(root_path).join("a").join("old")).is_none());
         assert!(tree.reset_dir(a).is_none(), "already pending");
 
-        tree.apply(Listing { token, entries: vec![file("new", 7), file("new2", 1)], errors: 0 });
+        tree.apply(Listing { token, entries: vec![file("new", 7), file("new2", 1)], errors: 0, relist: false });
         assert!(tree.is_complete());
         assert_eq!((tree.node(0).size, tree.node(0).files), (18, 3));
         assert!(tree.find_path(&Path::new(root_path).join("a").join("new")).is_some());
@@ -1113,8 +1361,8 @@ mod tests {
             e.modified = t;
             e
         };
-        tree.apply(Listing { token: 0, entries: vec![at(dir("a", 1), 100), at(file("f", 1), 500)], errors: 0 });
-        tree.apply(Listing { token: 1, entries: vec![at(file("new", 1), 900), at(file("old", 1), 50)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![at(dir("a", 1), 100), at(file("f", 1), 500)], errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![at(file("new", 1), 900), at(file("old", 1), 50)], errors: 0, relist: false });
         let a = tree.find_path(&Path::new(root_path).join("a")).unwrap();
         assert_eq!(tree.node(a).modified, 100);
         assert_eq!(tree.node(a).newest, 900);
@@ -1124,16 +1372,78 @@ mod tests {
         assert_eq!(tree.node(f).newest, 500);
     }
 
+    /// A folder listed again: what is gone goes, what is new comes (its
+    /// folders to be scanned), known folders keep what lies below them –
+    /// also while that is still being scanned – and every total adds up,
+    /// with and without exclusions.
+    #[test]
+    fn listing_a_folder_again() {
+        use crate::search::Exclusions;
+        const OWN: LensId = 1;
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let at = |t: &FsTree, p: &str| t.find_path(&Path::new(root_path).join(p));
+        let known = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None };
+        let totals = |t: &FsTree, lens: LensId| {
+            let n = t.view(lens).node(0);
+            (n.size, n.files, n.dirs)
+        };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        // Tokens a scan hands out come from the tree's counter.
+        tree.next_token.store(100, Ordering::Relaxed);
+        tree.set_exclusions(OWN, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        let entries = vec![dir("done", 1), dir("busy", 2), file("f", 10), file("gone", 4), file("a.log", 3)];
+        tree.apply(Listing { token: 0, entries, errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![file("x", 100)], errors: 0, relist: false });
+        // "busy" is still being scanned.
+        let (top, done, busy) = (1, at(&tree, "done").unwrap(), at(&tree, "busy").unwrap());
+        assert_eq!(tree.node(top).state, DirState::Listed);
+        assert_eq!(tree.relist_token(busy), None, "its listing is still to come");
+
+        // The same entries, one gone, one grown: the rows stay.
+        let token = tree.relist_token(top).unwrap();
+        let entries = vec![known("done"), known("busy"), file("f", 12), file("a.log", 3)];
+        tree.apply(Listing { token, entries, errors: 0, relist: true });
+        assert_eq!(at(&tree, "done"), Some(done));
+        assert_eq!(tree.moved(done), None);
+        assert!(at(&tree, "gone").is_none());
+        assert_eq!(tree.node(top).size, 115);
+
+        // Something new: everything moves along.
+        let token = tree.relist_token(top).unwrap();
+        let entries = vec![known("done"), known("busy"), file("f", 12), file("a.log", 3), file("b.log", 7), dir("new", 200)];
+        tree.apply(Listing { token, entries, errors: 0, relist: true });
+        let (moved_done, moved_busy) = (tree.moved(done).unwrap(), tree.moved(busy).unwrap());
+        assert_eq!(at(&tree, "done"), Some(moved_done));
+        assert!(tree.node(done).removed);
+        assert_eq!(tree.node(moved_done).size, 100, "what is known below stays");
+        assert_eq!(tree.node(top).state, DirState::Listed);
+
+        // The listings still to come land in the moved folder and the new one.
+        tree.apply(Listing { token: 2, entries: vec![file("y", 1000)], errors: 0, relist: false });
+        assert!(!tree.is_complete(), "waits for the new folder");
+        tree.apply(Listing { token: 200, entries: vec![file("z", 2), file("z.log", 9)], errors: 0, relist: false });
+        assert!(tree.is_complete());
+        assert_eq!(tree.node(moved_busy).size, 1000);
+        assert_eq!(totals(&tree, ALL), (1133, 7, 3));
+        assert_eq!(totals(&tree, OWN), (1114, 4, 3), "without the .log files");
+
+        // As counted afresh.
+        let (all, own) = (totals(&tree, ALL), totals(&tree, OWN));
+        tree.recount(OWN);
+        tree.recount(ALL);
+        assert_eq!((totals(&tree, ALL), totals(&tree, OWN)), (all, own));
+    }
+
     #[test]
     fn exclusions_hide_entries_and_their_sizes() {
         use crate::search::Exclusions;
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let listings = || {
             vec![
-                Listing { token: 0, entries: vec![dir("src", 1), dir("node_modules", 2), file("a.log", 50), file("b.txt", 5)], errors: 0 },
-                Listing { token: 1, entries: vec![file("main.rs", 10), file("old.log", 7)], errors: 0 },
-                Listing { token: 2, entries: vec![dir("deep", 3), file("x.js", 1000)], errors: 0 },
-                Listing { token: 3, entries: vec![file("y.js", 2000)], errors: 0 },
+                Listing { token: 0, entries: vec![dir("src", 1), dir("node_modules", 2), file("a.log", 50), file("b.txt", 5)], errors: 0, relist: false },
+                Listing { token: 1, entries: vec![file("main.rs", 10), file("old.log", 7)], errors: 0, relist: false },
+                Listing { token: 2, entries: vec![dir("deep", 3), file("x.js", 1000)], errors: 0, relist: false },
+                Listing { token: 3, entries: vec![file("y.js", 2000)], errors: 0, relist: false },
             ]
         };
         let exclusions = Exclusions {
@@ -1203,9 +1513,9 @@ mod tests {
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
         let (logs, videos) = (1, 2);
         tree.set_exclusions(logs, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
-        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("x.log", 50), file("y.mp4", 500)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("x.log", 50), file("y.mp4", 500)], errors: 0, relist: false });
         tree.set_exclusions(videos, Some(&Exclusions { extensions: vec!["mp4".into()], ..Default::default() }));
-        tree.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.mp4", 70), file("v.txt", 1)], errors: 0 });
+        tree.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.mp4", 70), file("v.txt", 1)], errors: 0, relist: false });
         let size = |tree: &FsTree, lens: LensId| tree.view(lens).node(0).size;
         assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (628, 571, 58));
 
@@ -1230,12 +1540,12 @@ mod tests {
     fn removing_a_pending_dir_lets_the_parent_complete() {
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
-        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("f", 10)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("f", 10)], errors: 0, relist: false });
         let a = tree.find_path(&Path::new(root_path).join("a")).unwrap();
         tree.remove(a);
         assert!(tree.is_complete());
         // Its listing arriving later changes nothing.
-        tree.apply(Listing { token: 1, entries: vec![file("late", 99)], errors: 0 });
+        tree.apply(Listing { token: 1, entries: vec![file("late", 99)], errors: 0, relist: false });
         assert_eq!(tree.node(0).size, 10);
     }
 
@@ -1252,8 +1562,8 @@ mod tests {
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
         let mut entries = vec![dir("a", 1)];
         entries.extend((0..5000).map(|i| file(&format!("datei-{i}.txt"), i)));
-        tree.apply(Listing { token: 0, entries, errors: 0 });
-        tree.apply(Listing { token: 1, entries: vec![file("x", 1)], errors: 0 });
+        tree.apply(Listing { token: 0, entries, errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![file("x", 1)], errors: 0, relist: false });
         assert!(tree.is_complete());
         assert_eq!(tree.rows.capacity(), tree.rows.len(), "given back");
         assert_eq!(tree.names.capacity(), tree.names.len());
@@ -1272,7 +1582,7 @@ mod tests {
             e.created = created;
             e
         };
-        tree.apply(Listing { token: 0, entries: vec![at(file("alt", 1), -5, -1), at(file("fern", 1), i64::MAX, 1_700_000_000)], errors: 0 });
+        tree.apply(Listing { token: 0, entries: vec![at(file("alt", 1), -5, -1), at(file("fern", 1), i64::MAX, 1_700_000_000)], errors: 0, relist: false });
         let (alt, fern) = (2, 3);
         assert_eq!((tree.node(alt).modified, tree.node(alt).created), (0, 0));
         assert_eq!((tree.node(fern).modified, tree.node(fern).created), (i64::from(u32::MAX), 1_700_000_000));

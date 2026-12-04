@@ -145,6 +145,16 @@ impl Index {
         }
     }
 
+    /// Lists `dirs` again, their own entries only: something changed there
+    /// outside the app (see `scan::relist`).
+    pub fn relist(&mut self, tree: &SharedTree, dirs: &[NodeId]) {
+        if self.holds(tree)
+            && let Some(scanner) = scan::relist(&mut self.tree.borrow_mut(), dirs)
+        {
+            self.rescans.push(scanner);
+        }
+    }
+
     /// Puts what the scans found meanwhile into the tree.
     fn drain(&mut self) {
         let tree = self.tree.clone();
