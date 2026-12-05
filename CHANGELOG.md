@@ -6,6 +6,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version
 is set once for all crates in the workspace's `Cargo.toml`; Platzwart shows it
 at the bottom of the settings and in the file properties of `platzwart.exe`.
 
+## [Unreleased]
+
+### Added
+
+- **Network as in Explorer (Windows):**
+  - A "Network" section of its own in the folder tree and an entry in
+    "This PC" show the computers on the local network. A computer shows its
+    shared folders, but not hidden shares such as `C$`.
+  - Shares open like folders, also through a path like
+    `\\server\share\folder` in the address bar. Platzwart follows it step by
+    step and says what cannot be reached and why.
+  - No index: on the network each folder is read only when it is opened, and
+    only one level deep. F5 looks for computers and shares again.
+  - Everything that asks the network runs in the background; the window
+    never waits for it.
+- **Network drives:** Connected network drives are listed in "This PC" with
+  their target, such as `(Z:) Data (\\NAS)`, and can be opened. They are not
+  scanned at startup but when first opened – and then in full. On macOS the
+  same goes for mounted SMB, AFP, NFS and WebDAV volumes.
+
+### Known limitations
+
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5. Platzwart does not
+  ask for a user name and password yet: it uses the credentials stored in
+  Windows.
+
 ## [0.1.0] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,
