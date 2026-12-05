@@ -1018,6 +1018,7 @@ impl FolderTree {
         let image = self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node, false, cx));
         let selected = self.selected == Some(Selection::Visit(node));
         let path = tree.path(node).display().to_string();
+        let drag = DragEntries::from_nodes(tree, vec![node]);
         let fg = cx.theme().foreground;
         let primary = cx.theme().primary;
         self.row_base(ix, selected, cx)
@@ -1045,6 +1046,8 @@ impl FolderTree {
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Visit(node))),
             )
+            // Into Quick access to pin it – or anywhere a folder goes.
+            .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
             .into_any_element()
     }
 
@@ -2026,5 +2029,39 @@ mod drag_tests {
         cx.simulate_mouse_up(c_bounds.center(), MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*dropped.borrow(), [(root.join("a").join("c"), vec![root.join("a").join("b")])]);
+    }
+
+    /// A recent folder dragged onto Quick access is pinned there (drawn in
+    /// a window never shown; nothing is saved).
+    #[gpui_kit::test]
+    fn a_recent_folder_dragged_into_quick_access(cx: &mut TestAppContext) {
+        use super::Row;
+        use crate::favorites::Favorite;
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-recent-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let b = scanned.find_path(&root.join("a/b")).unwrap();
+        let shared = SharedTree::new(scanned, platzwart_core::ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            tree.record_visit(b, cx);
+            tree
+        });
+        cx.run_until_parked();
+        let recent = tree.read_with(cx, |t, _| t.rows.iter().position(|r| *r == Row::Visit(b)).expect("b is recent"));
+        let row = |ix: usize, cx: &mut VisualTestContext| cx.debug_bounds(format!("folder-row-{ix}").leak()).expect("the row is drawn");
+        let (recent, quick_access) = (row(recent, cx), row(0, cx));
+
+        start_drag(recent, cx);
+        assert!(cx.update(|_, cx| cx.has_active_drag()), "a recent folder can be dragged");
+        cx.simulate_mouse_move(quick_access.center(), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(quick_access.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let pinned = tree.read_with(cx, |t, _| t.favorites.clone());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(pinned, [Favorite { label: "b".into(), path: root.join("a").join("b") }]);
     }
 }
