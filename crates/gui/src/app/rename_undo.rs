@@ -1,0 +1,206 @@
+//! Rename many (the rename panel's results) and Undo.
+
+use super::*;
+
+impl Platzwart {
+    /// What the rename panel works on: `targets`, or with nothing selected the
+    /// entries the active list shows; while searching, a selected folder
+    /// stands for the matches in it.
+    pub(super) fn rename_paths(&self, targets: &[NodeId], cx: &App) -> Vec<PathBuf> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
+        let shown: Vec<NodeId>;
+        let targets = if targets.is_empty() {
+            shown = self.table().map(|t| t.read(cx).delegate().entries().to_vec()).unwrap_or_default();
+            &shown[..]
+        } else {
+            targets
+        };
+        {
+            let tree = tree.borrow();
+            // While searching, a selected folder stands for the matches in it:
+            // those are renamed (flat), not the folder.
+            let targets: Vec<NodeId> = match &self.search {
+                Some(active) => {
+                    let hits: std::collections::HashSet<NodeId> = active.hits.iter().copied().collect();
+                    let mut expanded = Vec::new();
+                    for &target in targets {
+                        if hits.contains(&target) || !tree.node(target).is_dir() {
+                            expanded.push(target);
+                        } else {
+                            expanded.extend(active.hits.iter().copied().filter(|&h| tree.ancestors_and_self(h).skip(1).any(|a| a == target)));
+                        }
+                    }
+                    expanded.sort_unstable();
+                    expanded.dedup();
+                    expanded
+                }
+                None => targets.to_vec(),
+            };
+            targets.iter().filter(|&&n| tree.node(n).parent != tree.root()).map(|&n| tree.path(n)).collect()
+        }
+    }
+
+    /// Opens the rename panel (docked at the bottom) for `targets` (see
+    /// `rename_paths`).
+    pub(super) fn open_rename_panel(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.rename_paths(targets, cx);
+        self.rename_sync = self.rename_fingerprint(cx);
+        let panel = self.rename.clone();
+        let docked = self.dock.read(cx).panel(PanelId::from(panel.entity_id())).is_some();
+        if !docked {
+            self.dock.update(cx, |area, cx| {
+                if area.has_dock(DockPlacement::Bottom) {
+                    area.add_panel_view(panel_handle(panel.clone()), DockPlacement::Bottom, None, window, cx);
+                } else {
+                    area.set_dock(DockPlacement::Bottom, DockLayout::tabs().panel_view(panel_handle(panel.clone()), cx), window, cx);
+                    area.set_dock_size(DockPlacement::Bottom, px(300.), window, cx);
+                }
+            });
+            self.tidy_docks(window, cx);
+        }
+        panel.update(cx, |p, cx| p.set_entries(paths, window, cx));
+        cx.notify();
+    }
+
+    /// A cheap fingerprint of what the rename panel would take now, to
+    /// follow changes without recomputing every tick.
+    pub(super) fn rename_fingerprint(&self, cx: &App) -> Option<RenameFingerprint> {
+        let list = self.table()?.read(cx).delegate();
+        let selection = list.selection();
+        let entries = list.entries();
+        let hits = self.search.as_ref().map_or(0, |s| s.hits.len());
+        Some((selection.len(), entries.len(), selection.first().copied(), entries.first().copied(), self.current, hits))
+    }
+
+    /// Explorer's menu for the selection and the folder shown is read ahead,
+    /// so a context menu need not wait for it.
+    pub(super) fn prepare_explorer_menu(&mut self, cx: &mut Context<Self>) {
+        if !explorer_menu::SUPPORTED {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else { return };
+        let selection: Vec<NodeId> = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        let key = (selection, self.current);
+        if self.explorer_prepared.as_ref() == Some(&key) {
+            return;
+        }
+        let (folder, paths) = {
+            let tree = tree.borrow();
+            let folder = (key.1 != tree.root()).then(|| tree.path(key.1));
+            (folder, key.0.iter().take(500).map(|&n| tree.path(n)).collect::<Vec<_>>())
+        };
+        self.explorer_prepared = Some(key);
+        if let Some(folder) = folder {
+            explorer_menu::prepare(vec![folder], cx);
+        }
+        explorer_menu::prepare(paths, cx);
+    }
+
+    /// While the rename panel previews, it follows the selection and the list.
+    pub(super) fn sync_rename_panel(&mut self, cx: &mut Context<Self>) {
+        let panel = self.rename.clone();
+        if self.dock.read(cx).panel(PanelId::from(panel.entity_id())).is_none() || !panel.read(cx).is_previewing() {
+            return;
+        }
+        let fingerprint = self.rename_fingerprint(cx);
+        if fingerprint == self.rename_sync {
+            return;
+        }
+        self.rename_sync = fingerprint;
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        let paths = self.rename_paths(&selection, cx);
+        panel.update(cx, |p, cx| p.follow_entries(paths, cx));
+    }
+
+    pub(super) fn close_rename_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.rename.clone();
+        self.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+        self.tidy_docks(window, cx);
+        cx.notify();
+    }
+
+    /// The rename panel renamed entries: remember it for undo, read the
+    /// folders again.
+    pub(super) fn renamed(&mut self, applied: platzwart_core::rename::Applied, cx: &mut Context<Self>) {
+        let count = applied.moved.len();
+        self.message = Some(match applied.errors.first() {
+            None => trn!(count, "{n} item renamed", "{n} items renamed"),
+            Some((path, err)) => tr!("Could not rename {path}: {error}", path = path.display(), error = err),
+        }
+        .into());
+        let dirs: Vec<PathBuf> = applied
+            .moved
+            .iter()
+            .flat_map(|(from, to)| [from.parent(), to.parent()])
+            .flatten()
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        if count > 0 {
+            self.history.push(trn!(count, "Rename {n} item", "Rename {n} items"), undo::Entry::Moved(applied));
+        }
+        self.rescan_paths(&dirs, cx);
+        cx.notify();
+    }
+
+    /// Reads these folders again (those that are in the tree).
+    pub(super) fn rescan_paths(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let mut nodes: Vec<NodeId> = {
+            let tree = tree.whole();
+            dirs.iter().filter_map(|d| d.ancestors().find_map(|a| tree.find_path(a))).collect()
+        };
+        nodes.sort_unstable();
+        nodes.dedup();
+        if !nodes.is_empty() {
+            self.rescan(&nodes, cx);
+        }
+    }
+
+    /// Whether typing goes into a text field (address, search, a dialog …):
+    /// there Ctrl+Z belongs to the field.
+    pub(super) fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
+        let in_lists = self.views.iter().any(|v| v.panel.focus_handle(cx).contains_focused(window, cx))
+            || self.folders.focus_handle(cx).contains_focused(window, cx);
+        // A name edited in place is a text field inside a list.
+        let editing = self.views.iter().any(|v| v.table.read(cx).delegate().is_editing());
+        editing || (window.focused(cx).is_some() && !in_lists)
+    }
+
+    /// Undoes the last file operation.
+    pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
+        let Some((label, entry)) = self.history.pop() else {
+            self.message = Some(tr!("Nothing to undo").into());
+            return cx.notify();
+        };
+        match undo::reverse(&entry) {
+            Ok(dirs) => {
+                self.message = Some(tr!("Undone: {action}", action = label).into());
+                self.rescan_paths(&dirs, cx);
+            }
+            Err(err) => self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = err).into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_rename(&mut self, node: NodeId, new_name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let path = tree.borrow().path(node);
+        if path.file_name().is_some_and(|n| n == new_name) {
+            return;
+        }
+        match shell::rename(&path, new_name) {
+            Ok(_) => {
+                let new_path = path.with_file_name(new_name.trim());
+                self.history.push(tr!("Rename").to_string(), undo::moved(vec![(path.clone(), new_path)]));
+                tree.borrow_mut().rename(node, new_name.trim());
+                self.message = Some(tr!("Renamed to “{name}”", name = new_name.trim()).into());
+                self.tick(cx);
+                if node == self.current {
+                    self.set_address(node, window, cx);
+                }
+            }
+            Err(err) => self.message = Some(tr!("Could not rename: {error}", error = err).into()),
+        }
+        cx.notify();
+    }
+}

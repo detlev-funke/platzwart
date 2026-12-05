@@ -1,0 +1,358 @@
+//! Commands on the selection: open, copy, move, delete, the clipboard, drag and drop.
+
+use super::*;
+
+impl Platzwart {
+    /// The entries a command on `node` applies to: the active list's
+    /// selection if `node` is part of it, else just `node`.
+    pub(super) fn targets(&self, node: NodeId, cx: &App) -> Vec<NodeId> {
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        if selection.contains(&node) { selection } else { vec![node] }
+    }
+
+    pub(super) fn run_command(&mut self, command: Command, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let path = tree.borrow().path(node);
+        let targets = self.targets(node, cx);
+        let paths: Vec<PathBuf> = targets.iter().map(|&n| tree.borrow().path(n)).collect();
+        match command {
+            Command::Open => self.activate(node, window, cx),
+            Command::Up => self.go_up(window, cx),
+            Command::OpenWith => shell::open_with(&path),
+            Command::Reveal => shell::reveal(&path, cx),
+            Command::Decrypt => self.decrypt(path.clone(), window, cx),
+            Command::OpenConsole | Command::OpenTerminal => {
+                // A file: the folder it is in.
+                let dir = if tree.borrow().node(node).is_dir() { path.clone() } else { path.parent().map(PathBuf::from).unwrap_or_default() };
+                if command == Command::OpenConsole {
+                    self.set_panel_open(PanelKind::Console, true, window, cx);
+                    self.console.update(cx, |c, cx| c.open_at(dir, window, cx));
+                } else if let Err(err) = console_panel::open_external(&dir) {
+                    self.message = Some(tr!("No terminal could be opened: {error}", error = err).into());
+                }
+            }
+            Command::CopyPath => {
+                let text: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
+                self.message = Some(trn!(paths.len(), "{n} path copied", "{n} paths copied").into());
+            }
+            Command::Properties => shell::properties(&path),
+            Command::RunProgram(ix) => {
+                if let Some(program) = crate::menu_custom::program(ix)
+                    && let Err(err) = shell::start_program(&program.path, &paths)
+                {
+                    self.message = Some(tr!("“{name}” could not be started: {error}", name = program.label, error = err).into());
+                }
+            }
+            Command::Rename if targets.len() > 1 => self.open_rename_panel(&targets, window, cx),
+            Command::Rename => {
+                if !self.start_inline_rename(node, window, cx) {
+                    self.open_rename_dialog(node, window, cx);
+                }
+            }
+            Command::Pin => self.folders.update(cx, |f, cx| f.pin(&path, cx)),
+            Command::Rescan => self.rescan(&[node], cx),
+            // Shift+Del – or Shift with a click on "Delete" – deletes for good.
+            Command::Trash | Command::Delete => {
+                let erase = command == Command::Delete || window.modifiers().shift;
+                self.ask_delete(&targets, erase, window, cx);
+            }
+            Command::Copy | Command::Cut => self.copy_to_clipboard(&targets, &paths, command == Command::Cut, cx),
+            Command::Paste => {
+                // Into the folder itself, or into the folder a file sits in.
+                let dest = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
+                match platzwart_shell::files_from_clipboard() {
+                    Some(files) => {
+                        let op = if files.cut { FileOp::Move } else { FileOp::Copy };
+                        // Copied while something was hidden: only what was shown.
+                        let dest_path = tree.borrow().path(dest);
+                        let shown = self.clip.as_ref().filter(|clip| clip.is_on(&files.paths)).map(|clip| clip.pairs(&dest_path));
+                        self.transfer(op, files.paths, shown, dest, files.cut, cx);
+                    }
+                    None => self.message = Some(tr!("No files on the clipboard").into()),
+                }
+            }
+            Command::Archive => self.open_archive_dialog(&targets, window, cx),
+            Command::Extract { into_folder } => self.extract_archives(&targets, into_folder, cx),
+            Command::New(kind) => {
+                let folder = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
+                self.new_entry_in(kind, folder, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts `paths` (of `targets`) on the clipboard, to be copied or (`cut`)
+    /// moved. While exclusions or a search hide something in them, notes
+    /// what is shown: a paste in Platzwart takes only that along.
+    pub(super) fn copy_to_clipboard(&mut self, targets: &[NodeId], paths: &[PathBuf], cut: bool, cx: &mut Context<Self>) {
+        use crate::clip_plan::Noted;
+        let Some(tree) = self.tree.clone() else { return };
+        let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
+        let filtering = self.exclusions.is_some() || hits.is_some();
+        let noted = crate::clip_plan::note(&tree.borrow(), targets, hits.as_ref(), filtering);
+        let clip = match noted {
+            Noted::Nothing => {
+                self.message = Some(tr!("Nothing shown to copy – what is in it is hidden.").into());
+                return;
+            }
+            Noted::Unread => {
+                self.message = Some(tr!("Not every folder is read completely yet – copy again in a moment.").into());
+                return;
+            }
+            Noted::All => None,
+            Noted::Shown(clip) => Some(clip),
+        };
+        let n = paths.len();
+        let mut message = match platzwart_shell::copy_files_to_clipboard(paths, cut) {
+            Ok(()) if cut => trn!(n, "{n} item cut – paste with Ctrl+V", "{n} items cut – paste with Ctrl+V"),
+            Ok(()) => trn!(n, "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V"),
+            Err(err) => {
+                self.message = Some(tr!("Clipboard: {error}", error = err).into());
+                return;
+            }
+        };
+        if let Some(clip) = &clip {
+            let size = platzwart_core::format::bytes(clip.kept_bytes);
+            message.push(' ');
+            message.push_str(&if cut {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) stays.", "Only what is shown goes along: {n} hidden files ({size}) stay.", size = size)
+            } else {
+                trn!(clip.kept_files, "Only what is shown goes along: {n} hidden file ({size}) is left out.", "Only what is shown goes along: {n} hidden files ({size}) are left out.", size = size)
+            });
+        }
+        self.clipboard.update(cx, |c, cx| c.set_note(clip.clone(), cx));
+        self.clip = clip;
+        self.message = Some(message.into());
+    }
+
+    /// Copy or move `sources` into `dest` with Explorer's own progress and
+    /// conflict dialogs, then read the touched folders again. `shown`: of
+    /// the sources only these entries, each to its own new path (see
+    /// `clip_plan`).
+    pub(super) fn transfer(
+        &mut self,
+        op: FileOp,
+        sources: Vec<PathBuf>,
+        shown: Option<Vec<(PathBuf, PathBuf)>>,
+        dest: NodeId,
+        clear_clipboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree.clone() else { return };
+        if sources.is_empty() || shown.as_ref().is_some_and(Vec::is_empty) {
+            return;
+        }
+        let dest_path = tree.borrow().path(dest);
+        // Folders whose contents change: the target, and for a move the
+        // folders the entries leave.
+        let mut affected = vec![dest];
+        if op == FileOp::Move {
+            let tree = tree.whole();
+            let leaving: Vec<&PathBuf> = match &shown {
+                Some(pairs) => pairs.iter().map(|(source, _)| source).collect(),
+                None => sources.iter().collect(),
+            };
+            affected.extend(leaving.into_iter().filter_map(|s| s.parent().and_then(|p| tree.find_path(p))));
+        }
+        let count = sources.len();
+        let dest_name = dest_path.display().to_string();
+        self.message = Some(
+            if op == FileOp::Move {
+                trn!(count, "Moving {n} item to {dest} …", "Moving {n} items to {dest} …", dest = dest_name)
+            } else {
+                trn!(count, "Copying {n} item to {dest} …", "Copying {n} items to {dest} …", dest = dest_name)
+            }
+            .into(),
+        );
+
+        // What undo may take back, decided before anything happens: only
+        // what lands where nothing was. A name taken already (Explorer asks,
+        // replaces or picks another name) is left out, so undo never touches
+        // what was there before. Moves: the pairs whose target is free;
+        // copies: what is new there, whole.
+        let results: Vec<(PathBuf, PathBuf)> = match &shown {
+            Some(pairs) => pairs.clone(),
+            None => sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect(),
+        };
+        let results: Vec<(PathBuf, PathBuf)> = results.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_err()).collect();
+        let copies = crate::clip_plan::copies(&sources, &dest_path);
+        let only_shown = shown.is_some();
+        let work = cx.background_executor().spawn({
+            let dest_path = dest_path.clone();
+            async move {
+                match shown {
+                    Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
+                    None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                this.message = Some(match result {
+                    Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),
+                    Ok(_) => {
+                        if clear_clipboard {
+                            let _ = platzwart_shell::clear_file_clipboard();
+                        }
+                        // Nothing landed where nothing was: nothing to undo.
+                        if op == FileOp::Move && !results.is_empty() {
+                            this.history.push(trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results));
+                        } else if op != FileOp::Move && !copies.is_empty() {
+                            this.history.push(trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies));
+                        }
+                        let done = if op == FileOp::Move {
+                            trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
+                        } else {
+                            trn!(count, "{n} item copied to {dest}", "{n} items copied to {dest}", dest = dest_name)
+                        };
+                        if only_shown { format!("{done} – {}", tr!("only what was shown")) } else { done }
+                    }
+                    Err(err) => tr!("Error: {error}", error = err),
+                }
+                .into());
+                this.rescan(&affected, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks before `targets` go – to the Recycle Bin, or for good (`erase`);
+    /// drives never do. Only what is shown goes: of a folder holding
+    /// something hidden (exclusions, or not among the matches of a search)
+    /// its entries shown, and the question says what stays. On yes they go –
+    /// found again by their paths, the tree may be a new one then.
+    pub(super) fn ask_delete(&mut self, targets: &[NodeId], erase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
+        let filtering = self.exclusions.is_some() || hits.is_some();
+        let (question, paths) = {
+            let tree = tree.borrow();
+            let targets: Vec<NodeId> = targets.iter().copied().filter(|&node| tree.node(node).parent != tree.root()).collect();
+            if targets.is_empty() {
+                return;
+            }
+            let plan = crate::trash_dialog::plan(&tree, &targets, hits.as_ref(), filtering);
+            if plan.entries.is_empty() {
+                self.message = Some(tr!("Nothing shown to delete – what is in it is hidden.").into());
+                cx.notify();
+                return;
+            }
+            (crate::trash_dialog::question(&tree, &targets, &plan, erase), crate::trash_dialog::paths(&tree, &plan.entries))
+        };
+        let weak = cx.entity().downgrade();
+        let _ = crate::trash_dialog::ask(question, window, cx, move |erase, window, cx| {
+            let paths = paths.clone();
+            weak.update(cx, |this, cx| this.delete_paths(paths, erase, window, cx)).ok();
+        });
+    }
+
+    /// Deletes `paths` on a thread of its own (many entries, large folders
+    /// take a while); then the tree follows what is gone.
+    pub(super) fn delete_paths(&mut self, paths: Vec<PathBuf>, erase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = Some(if erase { tr!("Deleting …") } else { tr!("Moving to the Recycle Bin …") }.into());
+        cx.notify();
+        let at = undo::now();
+        let work = cx.background_executor().spawn(async move {
+            let result = if erase { shell::erase_all(&paths) } else { shell::trash_all(&paths) };
+            // What went, as the disk tells.
+            let gone: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
+            (gone, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (gone, result) = work.await;
+            this.update_in(cx, |this, window, cx| this.deleted(gone, result, erase, at, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn deleted(&mut self, gone: Vec<PathBuf>, result: Result<(), String>, erase: bool, at: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        for path in &gone {
+            let node = tree.whole().find_path(path);
+            if let Some(node) = node {
+                tree.borrow_mut().remove(node);
+            }
+        }
+        let done = gone.len();
+        self.message = Some(match result {
+            Err(err) => tr!("Not everything could be deleted: {error}", error = err).into(),
+            Ok(()) if erase => trn!(done, "{n} item deleted for good", "{n} items deleted for good").into(),
+            Ok(()) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into(),
+        });
+        if done > 0 {
+            if !erase {
+                self.history.push(trn!(done, "Delete {n} item", "Delete {n} items"), undo::Entry::Trashed { paths: gone, at });
+            }
+            if tree.borrow().ancestors_and_self(self.current).any(|a| tree.borrow().node(a).removed) {
+                let alive = tree.borrow().ancestors_and_self(self.current).find(|&a| !tree.borrow().node(a).removed);
+                if let Some(alive) = alive {
+                    self.open_folder(alive, Origin::Other, window, cx);
+                }
+            }
+            self.tick(cx);
+        }
+        cx.notify();
+    }
+
+    /// Explorer's rule: same drive moves, another drive copies; Ctrl forces
+    /// copy, Shift forces move.
+    pub(super) fn dropped(&mut self, target: DropTarget, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let DropTarget::Folder(dest) = target;
+        let dest_path = tree.borrow().path(dest);
+        // Dropping something into the folder it already is in does nothing.
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.parent() != Some(dest_path.as_path())).collect();
+        if paths.is_empty() || paths.iter().any(|p| dest_path.starts_with(p)) {
+            return;
+        }
+        let modifiers = window.modifiers();
+        let same_drive = paths.iter().all(|p| p.components().next() == dest_path.components().next());
+        let op = if modifiers.control {
+            FileOp::Copy
+        } else if modifiers.shift || same_drive {
+            FileOp::Move
+        } else {
+            FileOp::Copy
+        };
+        self.transfer(op, paths, None, dest, false, cx);
+    }
+
+    /// Renames in place in the active list, if `node` is in it.
+    pub(super) fn start_inline_rename(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(table) = self.table().cloned() else { return false };
+        let Some(row) = table.read(cx).delegate().row_of(node) else { return false };
+        table.update(cx, |t, cx| {
+            t.scroll_to_row(row, cx);
+            crate::file_list::start_edit(t, node, window, cx);
+        });
+        true
+    }
+
+    pub(super) fn open_rename_dialog(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        if tree.borrow().node(node).parent == tree.borrow().root() {
+            return; // Drives are not renamed here.
+        }
+        let name = tree.borrow().name(node).to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let weak = cx.entity().downgrade();
+
+        // Enter in the field: the dialog's main action (see `dialog_choices`).
+        let rename = {
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let new_name = input.read(cx).value().to_string();
+                weak.update(cx, |this, cx| this.finish_rename(node, &new_name, window, cx)).ok();
+            }
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Rename"), Kind::Plain, rename)], 1, cx);
+        let dialog_input = input.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(tr!("Rename")).w(px(420.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
+        });
+        window.focus(&input.focus_handle(cx), cx);
+    }
+}

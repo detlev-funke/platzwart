@@ -1,0 +1,248 @@
+//! Archives: packing the selection, extracting, the jobs and their progress.
+
+use super::*;
+
+impl Platzwart {
+    pub(super) fn open_archive_dialog(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let (entries, total): (Vec<PathBuf>, u64) = {
+            let tree = tree.borrow();
+            let entries = targets.iter().filter(|&&n| tree.node(n).parent != tree.root()).map(|&n| tree.path(n)).collect();
+            (entries, targets.iter().map(|&n| tree.node(n).size).sum())
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let exclusions = self.exclusions.as_deref().cloned().unwrap_or_default();
+        let nodes: Vec<NodeId> = targets.to_vec();
+        let form = cx.new(|cx| ArchiveForm::new(entries, total, &exclusions, tree.clone(), nodes, window, cx));
+        let weak = cx.entity().downgrade();
+        // With something missing or wrong the dialog stays and says what.
+        let compress = {
+            let form = form.clone();
+            move |window: &mut Window, cx: &mut App| match form.read(cx).spec(cx) {
+                Ok((spec, exclusions, encryption)) => {
+                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, encryption, cx)).ok();
+                    window.close_dialog(cx);
+                }
+                Err(err) => form.update(cx, |f, cx| f.set_error(err, cx)),
+            }
+        };
+        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Compress"), Kind::Plain, compress)], 1, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog.title(tr!("Compress to archive")).w(px(620.)).child(form.clone()).choices(&choices, window, cx)
+        });
+    }
+
+    pub(super) fn start_archive(
+        &mut self,
+        spec: ArchiveSpec,
+        exclusions: Exclusions,
+        encryption: Option<platzwart_archive::gpg::Encryption>,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = Arc::new(ArchiveProgress::new());
+        let output = spec.output.clone();
+        let work = cx.background_executor().spawn({
+            let progress = progress.clone();
+            async move {
+                let encryption = encryption.zip(crate::crypto::gpg());
+                archive_dialog::pack(&spec, exclusions, encryption, &progress)
+            }
+        });
+        let task = cx.spawn({
+            let output = output.clone();
+            async move |this, cx| {
+                let (result, sealed) = work.await;
+                this.update(cx, |this, cx| this.finish_archive(&output, result, sealed, cx)).ok();
+            }
+        });
+        self.archive_jobs.push(ArchiveJob { output, extracting: None, progress, _task: task });
+        cx.notify();
+    }
+
+    /// Unpacks the archives among `targets` next to them, or each into a new
+    /// folder named after it (with a free name).
+    pub(super) fn extract_archives(&mut self, targets: &[NodeId], into_folder: bool, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let archives: Vec<PathBuf> = targets
+            .iter()
+            .map(|&n| tree.borrow().path(n))
+            .filter(|p| platzwart_archive::ExtractKind::of(p).is_some())
+            .collect();
+        for archive in archives {
+            let Some(dir) = archive.parent().map(PathBuf::from) else { continue };
+            let dest = if into_folder { dir.join(free_name(&dir, &platzwart_archive::ExtractKind::stem(&archive))) } else { dir };
+            let progress = Arc::new(ArchiveProgress::new());
+            let work = cx.background_executor().spawn({
+                let (progress, archive, dest) = (progress.clone(), archive.clone(), dest.clone());
+                async move { platzwart_archive::extract(&archive, &dest, &progress) }
+            });
+            let task = cx.spawn({
+                let (archive, dest) = (archive.clone(), dest.clone());
+                async move |this, cx| {
+                    let result = work.await;
+                    this.update(cx, |this, cx| this.finish_extract(&archive, &dest, into_folder, result, cx)).ok();
+                }
+            });
+            self.archive_jobs.push(ArchiveJob { output: dest, extracting: Some(archive), progress, _task: task });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_extract(
+        &mut self,
+        archive: &std::path::Path,
+        dest: &std::path::Path,
+        into_folder: bool,
+        result: Result<platzwart_archive::Extracted, platzwart_archive::ArchiveError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_jobs.retain(|job| job.extracting.as_deref() != Some(archive));
+        let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.message = Some(match result {
+            Ok(done) => {
+                let mut text = trn!(
+                    done.files,
+                    "{name} extracted: {n} file, {size}",
+                    "{name} extracted: {n} files, {size}",
+                    name = name,
+                    size = format::bytes(done.bytes)
+                );
+                if !done.skipped.is_empty() {
+                    text.push_str(" · ");
+                    text.push_str(&trn!(
+                        done.skipped.len(),
+                        "{n} skipped (exists already, link or unsafe path)",
+                        "{n} skipped (exist already, links or unsafe paths)"
+                    ));
+                }
+                if !done.created.is_empty() {
+                    self.history.push(tr!("Extract {name}", name = name), undo::Entry::Created(done.created.clone()));
+                }
+                // The new folder is what one wants to see next.
+                if into_folder {
+                    self.pending_select = Some(dest.to_path_buf());
+                }
+                text
+            }
+            Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
+            Err(err) => format!("{name}: {err}"),
+        }
+        .into());
+        let parent = if into_folder { dest.parent() } else { Some(dest) };
+        let folder = self.tree.as_ref().and_then(|t| parent.and_then(|p| t.whole().find_path(p)));
+        if let Some(folder) = folder {
+            self.rescan(&[folder], cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_archive(
+        &mut self,
+        output: &std::path::Path,
+        result: Result<platzwart_archive::Summary, platzwart_archive::ArchiveError>,
+        sealed: Option<Result<PathBuf, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_jobs.retain(|job| job.output != output);
+        let name = match &sealed {
+            Some(Ok(sealed)) => sealed.file_name(),
+            _ => output.file_name(),
+        }
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+        self.message = Some(match result {
+            Ok(summary) => {
+                let mut text = trn!(
+                    summary.files,
+                    "{name} created: {n} file, {size_in} → {size_out}",
+                    "{name} created: {n} files, {size_in} → {size_out}",
+                    name = name,
+                    size_in = format::bytes(summary.bytes_in),
+                    size_out = format::bytes(summary.bytes_out)
+                );
+                if !summary.skipped.is_empty() {
+                    text.push_str(" · ");
+                    text.push_str(&trn!(summary.skipped.len(), "{n} skipped", "{n} skipped"));
+                }
+                match &sealed {
+                    Some(Ok(_)) => {
+                        text.push_str(" · ");
+                        text.push_str(tr!("encrypted"));
+                    }
+                    Some(Err(err)) => {
+                        text.push_str(" · ");
+                        text.push_str(&tr!("not encrypted: {error}", error = err));
+                    }
+                    None => {}
+                }
+                text
+            }
+            Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
+            Err(err) => format!("{name}: {err}"),
+        }
+        .into());
+        // Show the new archive in its folder.
+        let folder = self.tree.as_ref().and_then(|t| output.parent().and_then(|p| t.whole().find_path(p)));
+        if let Some(folder) = folder {
+            self.rescan(&[folder], cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks for the password (of the file, or of the secret key it is for)
+    /// and decrypts the file next to it.
+    pub(super) fn decrypt(&mut self, sealed: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gpg) = crate::crypto::gpg() else { return };
+        let name = sealed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let weak = cx.entity().downgrade();
+        crate::crypto::ask_password(
+            tr!("Decrypt {name}", name = name),
+            tr!("The password the file was encrypted with – or the one of your key it is for.").to_string(),
+            window,
+            cx,
+            Rc::new(move |password, _, cx| {
+                let sealed = sealed.clone();
+                weak.update(cx, |this, cx| {
+                    let plain = crate::crypto::decrypted_path(&sealed);
+                    let work = cx.background_executor().spawn({
+                        let (sealed, plain) = (sealed.clone(), plain.clone());
+                        async move { gpg.decrypt(&sealed, &plain, &password) }
+                    });
+                    this.message = Some(tr!("Decrypting …").into());
+                    cx.spawn(async move |this, cx| {
+                        let result = work.await;
+                        this.update(cx, |this, cx| {
+                            let shown = plain.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            this.message = Some(match result {
+                                Ok(()) => tr!("Decrypted: {name}", name = shown),
+                                Err(err) => {
+                                    let _ = std::fs::remove_file(&plain);
+                                    tr!("Not decrypted: {error}", error = err)
+                                }
+                            }
+                            .into());
+                            let folder = this.tree.as_ref().and_then(|t| plain.parent().and_then(|p| t.whole().find_path(p)));
+                            if let Some(folder) = folder {
+                                this.rescan(&[folder], cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .detach();
+                    cx.notify();
+                })
+                .ok();
+            }),
+        );
+    }
+
+    pub(super) fn cancel_archives(&mut self, cx: &mut Context<Self>) {
+        for job in &self.archive_jobs {
+            job.progress.cancel();
+        }
+        cx.notify();
+    }
+}

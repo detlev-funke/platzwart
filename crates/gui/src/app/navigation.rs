@@ -1,0 +1,731 @@
+//! Navigation: going to folders and entries, back and forward, opening what is selected.
+
+use super::*;
+
+impl Platzwart {
+    pub(super) fn parent_of(&self, node: NodeId) -> Option<NodeId> {
+        let tree = self.tree.as_ref()?.borrow();
+        let parent = tree.node(node).parent;
+        (parent != NO_NODE).then_some(parent)
+    }
+
+    /// Connects to the remote host `name` in a panel of its own next to the
+    /// Files panels (or brings up the one open).
+    pub(super) fn open_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.remote_panels.iter().find(|r| r.read(cx).profile.name == name).cloned() {
+            let id = PanelId::from(open.entity_id());
+            self.dock.update(cx, |area, cx| area.select_panel(id, window, cx));
+            return;
+        }
+        let Some(profile) = crate::hosts::find(name) else { return };
+        let panel = cx.new(|cx| RemotePanel::new(profile, window, cx));
+        let app = cx.entity().downgrade();
+        let (folder_app, change_app) = (app.clone(), app.clone());
+        panel.update(cx, |p, _| {
+            p.set_local(
+                Rc::new(move |cx| folder_app.upgrade().and_then(|a| a.read(cx).current_folder_path())),
+                Rc::new(move |folder, cx| {
+                    change_app
+                        .update(cx, |this, cx| {
+                            let node = this.tree.as_ref().and_then(|t| t.whole().find_path(&folder));
+                            if let Some(node) = node {
+                                this.rescan(&[node], cx);
+                            }
+                        })
+                        .ok();
+                }),
+            );
+        });
+        panel.update(cx, |p, cx| p.start(window, cx));
+        let panel_id = panel.entity_id();
+        panels::register(
+            panel_id,
+            PanelFrame {
+                title: tr!("Remote host"),
+                roams: false,
+                on_close: Rc::new(move |window, cx| {
+                    app.update(cx, |this, cx| {
+                        if let Some(panel) = this.remote_panel(panel_id, cx) {
+                            this.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+                        }
+                        panels::unregister(panel_id);
+                        this.tidy_docks(window, cx);
+                    })
+                    .ok();
+                }),
+            },
+        );
+        self.remote_panels.push(panel.clone());
+        self.dock.update(cx, |area, cx| area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx));
+        cx.notify();
+    }
+
+    /// Whether a console (the one or one of their own) has the keyboard.
+    pub(super) fn console_focused(&self, window: &Window, cx: &App) -> bool {
+        self.console.read(cx).is_focused(window, cx) || self.own_consoles.iter().any(|(c, _)| c.read(cx).is_focused(window, cx))
+    }
+
+    pub(super) fn on_console_event(&mut self, from: &Entity<ConsolePanel>, event: &ConsoleEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ConsoleEvent::Detached(panel) => self.add_own_console(from, panel.clone(), window, cx),
+            ConsoleEvent::Emptied => self.close_own_console(from.entity_id(), window, cx),
+        }
+    }
+
+    /// A console tab made a panel of its own: into the dock, as a tab
+    /// beside the console it came from (from there it may go anywhere).
+    pub(super) fn add_own_console(&mut self, from: &Entity<ConsolePanel>, panel: Entity<ConsolePanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = panel.entity_id();
+        let app = cx.entity().downgrade();
+        panels::register(
+            id,
+            PanelFrame {
+                title: tr!("Console"),
+                roams: true,
+                on_close: Rc::new(move |window, cx| {
+                    app.update(cx, |this, cx| this.close_own_console(id, window, cx)).ok();
+                }),
+            },
+        );
+        let subscription =
+            cx.subscribe_in(&panel, window, |this, from, event: &ConsoleEvent, window, cx| this.on_console_event(from, event, window, cx));
+        self.own_consoles.push((panel.clone(), subscription));
+        let source = PanelId::from(from.entity_id());
+        self.dock.update(cx, |area, cx| {
+            let places = [DockPlacement::Bottom, DockPlacement::Center, DockPlacement::Left, DockPlacement::Right];
+            let home = places.into_iter().find_map(|p| area.layout(p).and_then(|tree| tree.find_panel_node(source)).map(|node| (p, node)));
+            area.add_panel_view(panel_handle(panel.clone()), home.map_or(DockPlacement::Bottom, |(p, _)| p), None, window, cx);
+            if let Some((_, node)) = home {
+                area.move_panel(PanelId::from(id), InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
+            }
+        });
+        panel.update(cx, |p, cx| p.give_focus(window, cx));
+        cx.notify();
+    }
+
+    /// A console of its own closed (or its last tab gone).
+    pub(super) fn close_own_console(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.own_consoles.iter().position(|(p, _)| p.entity_id() == id) else { return };
+        let (panel, _subscription) = self.own_consoles.remove(ix);
+        self.dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
+        panels::unregister(id);
+        self.tidy_docks(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn remote_panel(&mut self, id: EntityId, cx: &App) -> Option<Entity<RemotePanel>> {
+        let ix = self.remote_panels.iter().position(|p| p.entity_id() == id)?;
+        let _ = cx;
+        Some(self.remote_panels.remove(ix))
+    }
+
+    /// Sends files to a LocalSend device: those dropped, or the selection.
+    pub(super) fn send_nearby(&mut self, device: String, paths: Vec<PathBuf>, from: AnyWindowHandle, cx: &mut Context<Self>) {
+        let paths = if paths.is_empty() {
+            let (Some(tree), Some(table)) = (self.tree.clone(), self.table()) else { return };
+            let selection = table.read(cx).delegate().selection();
+            let tree = tree.borrow();
+            selection.into_iter().filter(|&n| !tree.node(n).is_dir()).map(|n| tree.path(n)).collect()
+        } else {
+            paths.into_iter().filter(|p| p.is_file()).collect::<Vec<_>>()
+        };
+        if paths.is_empty() {
+            self.message = Some(tr!("Select files to send (folders are not sent).").into());
+            return cx.notify();
+        }
+        self.nearby.update(cx, |n, cx| n.send(&device, paths, from, cx));
+    }
+
+    /// A LocalSend device offers files: accept or decline.
+    pub(super) fn ask_offer(&mut self, offer: platzwart_localsend::Offer, window: &mut Window, cx: &mut Context<Self>) {
+        let nearby = self.nearby.clone();
+        let total: u64 = offer.files.iter().map(|(_, size)| size).sum();
+        let names: Vec<String> = offer.files.iter().take(8).map(|(name, _)| name.clone()).collect();
+        let more = offer.files.len().saturating_sub(names.len());
+        let list = if more > 0 { format!("{} …", names.join(", ")) } else { names.join(", ") };
+        let text = trn!(
+            offer.files.len(),
+            "“{device}” wants to send {n} file ({size}):",
+            "“{device}” wants to send {n} files ({size}):",
+            device = offer.from.alias,
+            size = format::bytes(total)
+        );
+        let target = tr!("They go to {folder}.", folder = crate::nearby::downloads().display());
+        let id = offer.id;
+        let answer = |yes: bool| {
+            let nearby = nearby.clone();
+            move |_: &mut Window, cx: &mut App| nearby.read(cx).answer(id, yes)
+        };
+        let choices =
+            Choices::new(vec![Choice::new(tr!("Decline"), Kind::Plain, answer(false)), Choice::new(tr!("Accept"), Kind::Plain, answer(true))], 1, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog
+                .title("LocalSend")
+                .w(px(480.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(text.clone())
+                        .child(div().text_xs().child(list.clone()))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(target.clone())),
+                )
+                .choices(&choices, window, cx)
+        });
+    }
+
+    /// The dialog for the remote hosts; the tree lists them anew after "Save".
+    pub(super) fn manage_hosts(&mut self, select: Option<&str>, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let folders = self.folders.clone();
+        crate::host_dialog::open(
+            select,
+            new,
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                folders.update(cx, |f, cx| f.refresh(cx));
+            }),
+        );
+    }
+
+    /// The folder shown, as a path (`None` on "This PC").
+    pub(super) fn current_folder_path(&self) -> Option<PathBuf> {
+        let tree = self.tree.as_ref()?.borrow();
+        (self.current != tree.root()).then(|| tree.path(self.current))
+    }
+
+    pub(super) fn open_folder(&mut self, node: NodeId, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        if !tree.borrow().node(node).is_dir() {
+            return;
+        }
+        let ix = self.navigation_target(window, cx);
+        if origin != Origin::Shortcut {
+            self.folders.update(cx, |f, cx| f.record_visit(node, cx));
+        }
+        if origin != Origin::History && node != self.current {
+            self.back.push(self.current);
+            self.forward.clear();
+        }
+        // A list from the details panel ("JPG files in …") belongs to its
+        // folder: going up (or anywhere outside it) ends it.
+        if self.search.as_ref().is_some_and(|s| s.from_details && leaves(&tree.borrow(), s.scope, node)) {
+            self.clear_search(cx);
+        }
+        self.current = node;
+        // A network drive or a folder in the network is read now if it
+        // waits for that; the network looks for its computers.
+        self.index.update(cx, |index, _| index.open(&tree, node));
+        self.refresh_list(ix, cx);
+        self.views[ix].table.update(cx, |t, cx| {
+            t.scroll_to_row(0, cx);
+            cx.notify();
+        });
+        if origin != Origin::FolderTree && origin != Origin::Shortcut {
+            self.folders.update(cx, |f, cx| f.reveal(node, cx));
+        }
+        if origin != Origin::Treemap {
+            self.treemap.update(cx, |t, cx| t.show(node, cx));
+        }
+        self.set_address(node, window, cx);
+        self.update_details(cx);
+        // A folder that may not be read: offer to open it with administrator
+        // rights (only when opened, never while scanning; once per folder).
+        // Not in the network: it may not answer for long, and administrator
+        // rights do not help there.
+        let path = tree.borrow().path(node);
+        if node != tree.borrow().root()
+            && !in_network(&path, &self.drives)
+            && shell::is_locked(&path)
+            && self.access_asked.insert(path.clone())
+        {
+            self.offer_elevation(path, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// "No access": a dialog offering a Platzwart with administrator rights
+    /// there (Windows asks first) – or only a note where that cannot be.
+    pub(super) fn offer_elevation(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        if !shell::can_elevate() {
+            self.message = Some(tr!("No access to “{name}”.", name = name).into());
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let elevate = move |window: &mut Window, cx: &mut App| {
+            let Some(app) = weak.upgrade() else { return };
+            let say = |weak: &WeakEntity<Platzwart>, text: String, cx: &mut AsyncApp| {
+                weak.update(cx, |this, cx| {
+                    this.message = Some(text.into());
+                    cx.notify();
+                })
+                .ok();
+            };
+            // What this window holds goes over; once the new one has it,
+            // this window closes.
+            let file = match app.read(cx).handover(window, cx).write() {
+                Ok(file) => file,
+                Err(err) => {
+                    let text = tr!("Could not start as administrator: {error}", error = err);
+                    app.update(cx, |this, cx| {
+                        this.message = Some(text.into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let started = shell::open_elevated(path.clone(), file.clone(), crate::explorer_menu::window_handle(window));
+            let weak = weak.clone();
+            let this_window = window.window_handle();
+            cx.spawn(async move |cx| {
+                let result = started.await;
+                if let Ok(true) = result {
+                    // This window goes over; the others stay (with none
+                    // left, this Platzwart ends).
+                    return cx.update(|cx| {
+                        this_window.update(cx, |_, window, _| window.remove_window()).ok();
+                    });
+                }
+                crate::handover::remove(&file);
+                match result {
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => say(&weak, tr!("Could not start as administrator: {error}", error = err), cx),
+                    Ok(_) => say(&weak, tr!("Platzwart did not start with administrator rights.").to_string(), cx),
+                }
+            })
+            .detach();
+        };
+        let choices = Choices::new(
+            vec![
+                Choice::cancel(tr!("Cancel")),
+                Choice::new(tr!("Open as administrator"), Kind::Plain, elevate).icon(IconName::ShieldCheck),
+            ],
+            1,
+            cx,
+        );
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog
+                .title(tr!("No access"))
+                .w(px(460.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(tr!("Platzwart may not open “{name}”.", name = name))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!(
+                            "Windows can open it with administrator rights: Platzwart starts again with them and goes on where you are now; this window closes."
+                        ))),
+                )
+                .choices(&choices, window, cx)
+        });
+    }
+
+    /// What this run holds beyond the settings, for the Platzwart that goes
+    /// on in its place (see `crate::handover`).
+    pub(super) fn handover(&self, window: &Window, cx: &App) -> Handover {
+        let tree = self.tree.as_ref().map(|t| t.borrow());
+        let folder = |node: NodeId| tree.as_ref().filter(|t| node != t.root()).map(|t| t.path(node));
+        let (terms, typed) = self.search_terms.read(cx).state(cx);
+        let search = handover::Search {
+            line: self.search_line.read(cx).value().to_string(),
+            expanded: self.search_expanded,
+            terms,
+            typed,
+            chips: self.search_chips.iter().map(|c| (c.kind.label(), c.on)).collect(),
+            regex: self.flags.regex,
+            case_sensitive: self.flags.case_sensitive,
+            whole_word: self.flags.whole_word,
+            contents: self.flags.contents,
+            // A list from the details panel is no search to repeat.
+            scope: self.search.as_ref().filter(|s| !s.from_details).map(|s| folder(s.scope)),
+        };
+        let views = self
+            .views
+            .iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let list = view.table.read(cx).delegate();
+                let shown = match list.mode() {
+                    ListMode::Folder(node) if ix != self.active => *node,
+                    _ => self.current,
+                };
+                handover::View {
+                    folder: folder(shown),
+                    pinned: view.panel.read(cx).pinned,
+                    sort: list.sort_choices().into_iter().find(|(_, sorted)| *sorted).map(|(title, _)| title.to_string()),
+                    descending: list.is_descending(),
+                }
+            })
+            .collect();
+        Handover {
+            settings: browse::config_dir(),
+            window: Some(window.window_bounds()),
+            search,
+            exclusions_on: self.exclusion_editor.read(cx).is_active(),
+            flat: self.flat && !self.flat_by_search,
+            views,
+            active: self.active,
+            back: self.back.iter().map(|&n| folder(n)).collect(),
+            forward: self.forward.iter().map(|&n| folder(n)).collect(),
+        }
+    }
+
+    /// Opens `folder` once the scan has found it (the folder from the
+    /// command line, or of the window Ctrl+N was pressed in).
+    pub fn start_at(&mut self, folder: PathBuf) {
+        self.start_path = Some(folder);
+    }
+
+    /// Ctrl+N: another window, on the folder shown here, a little offset.
+    pub(super) fn open_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.tree.as_ref().map(|t| t.borrow()).filter(|t| self.current != t.root()).map(|t| t.path(self.current));
+        let mut bounds = window.bounds();
+        bounds.origin += point(px(32.), px(32.));
+        crate::app_window::open(Some(WindowBounds::Windowed(bounds)), folder, None, cx);
+    }
+
+    /// Goes on where the Platzwart that started this one was (see
+    /// `crate::handover`): what can be set now is set now; folders once the
+    /// scan has found them, the way back and the search once it is done.
+    pub fn take_over(&mut self, handover: Handover, window: &mut Window, cx: &mut Context<Self>) {
+        let search = handover.search;
+        self.flags = SearchFlags {
+            regex: search.regex,
+            case_sensitive: search.case_sensitive,
+            whole_word: search.whole_word,
+            contents: search.contents,
+        };
+        self.search_expanded = search.expanded;
+        self.search_line.update(cx, |input, cx| input.set_value(search.line.clone(), window, cx));
+        self.search_terms.update(cx, |terms, cx| terms.restore(search.terms, &search.typed, window, cx));
+        self.search_chips =
+            search.chips.iter().filter_map(|(label, on)| ChipKind::parse(label).map(|kind| Chip { kind, on: *on })).collect();
+        if handover.exclusions_on {
+            // Quietly: told, the app would search at once – in a tree
+            // just begun.
+            self.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
+            let (_, exclusions) = self.search_options(cx);
+            self.apply_exclusions(exclusions, cx);
+        }
+        if handover.flat {
+            self.flat = true;
+            self.flat_by_search = false;
+        }
+        // As many Files panels, sorted the same way; the active one shows the
+        // folder from the command line.
+        while self.views.len() < handover.views.len() {
+            self.new_view(window, cx);
+        }
+        let mut folders = Vec::new();
+        for (ix, view) in handover.views.into_iter().enumerate() {
+            let FileView { panel, table } = &self.views[ix];
+            panel.update(cx, |p, cx| {
+                p.pinned = view.pinned;
+                cx.notify();
+            });
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                if let Some(sort) = &view.sort {
+                    list.sort_by_title(sort);
+                }
+                list.set_descending(view.descending);
+                t.refresh(cx);
+            });
+            if ix != handover.active
+                && let Some(folder) = view.folder
+            {
+                folders.push((ix, folder));
+            }
+        }
+        self.active = handover.active.min(self.views.len().saturating_sub(1));
+        self.arriving = Some(Arriving { views: folders, back: handover.back, forward: handover.forward, scope: search.scope });
+        cx.notify();
+    }
+
+    /// What came over (see `take_over`), as far as the scan has found it:
+    /// the other lists' folders one by one; once it is done, the way back
+    /// and forward and the search.
+    pub(super) fn arrive(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
+        let Some(arriving) = &mut self.arriving else { return };
+        let views = &self.views;
+        arriving.views.retain(|(ix, folder)| {
+            let Some(node) = tree.borrow().find_path(folder) else { return true };
+            if let Some(view) = views.get(*ix) {
+                view.table.update(cx, |t, cx| {
+                    t.delegate_mut().set_mode(ListMode::Folder(node));
+                    t.refresh(cx);
+                });
+            }
+            false
+        });
+        if self.index.read(cx).scanning().is_some() {
+            return;
+        }
+        let Some(arriving) = self.arriving.take() else { return };
+        let find = |folder: &Option<PathBuf>| {
+            let tree = tree.borrow();
+            folder.as_ref().map_or(Some(tree.root()), |f| tree.find_path(f))
+        };
+        // Folders opened meanwhile come after those handed over.
+        let navigated = !self.back.is_empty();
+        let mut back: Vec<NodeId> = arriving.back.iter().filter_map(find).collect();
+        back.append(&mut self.back);
+        self.back = back;
+        if !navigated {
+            self.forward = arriving.forward.iter().filter_map(find).collect();
+        }
+        match arriving.scope {
+            // The search again, where it was (unless one was started meanwhile).
+            Some(scope) if self.search.is_none() => {
+                let scope = find(&scope).unwrap_or_else(|| tree.borrow().root());
+                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
+                self.run_search(cx);
+            }
+            // Lists among the exclusions: their files, now all found.
+            _ if self.exclusion_editor.read(cx).is_active() => {
+                let (_, exclusions) = self.search_options(cx);
+                self.apply_exclusions(exclusions, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Back (`forward == false`) or forward in the history, skipping
+    /// folders that are gone.
+    pub(super) fn go_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        loop {
+            let next = if forward { self.forward.pop() } else { self.back.pop() };
+            let Some(node) = next else { return };
+            // Moved along when the folder above it was listed again.
+            let node = tree.borrow().moved(node).unwrap_or(node);
+            if tree.borrow().node(node).removed {
+                continue;
+            }
+            if forward { self.back.push(self.current) } else { self.forward.push(self.current) }
+            self.open_folder(node, Origin::History, window, cx);
+            return;
+        }
+    }
+
+    pub(super) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(parent) = self.parent_of(self.current) {
+            let from = self.current;
+            self.open_folder(parent, Origin::Other, window, cx);
+            self.select_in_list(from, cx);
+        }
+    }
+
+    pub(super) fn set_address(&self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        let text = {
+            let tree = tree.borrow();
+            if node == tree.root() || Some(node) == tree.network() {
+                crate::model::display_name(&tree, node).to_string()
+            } else {
+                tree.path(node).display().to_string()
+            }
+        };
+        // The whole path in the window title too.
+        window.set_window_title(&format!("{text} – Platzwart"));
+        self.address.update(cx, |input, cx| input.set_value(text, window, cx));
+        let name = crate::model::display_name(&tree.borrow(), node).to_string();
+        self.search_line.update(cx, |input, cx| input.set_placeholder(tr!("Search {name}", name = name), window, cx));
+    }
+
+    pub(super) fn go_to_typed_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let text = self.address.read(cx).value().trim().to_string();
+        let found = {
+            let tree = tree.borrow();
+            let network = tree.network();
+            if text.is_empty() || text == crate::model::display_name(&tree, tree.root()) || text == tree.display_name(tree.root()) {
+                Some(tree.root())
+            } else if network.is_some_and(|n| text == crate::model::display_name(&tree, n) || text == tree.display_name(n)) {
+                network
+            } else {
+                tree.find_path(&PathBuf::from(&text))
+            }
+        };
+        // In the network: what is missing on the way is looked for first.
+        if found.is_none()
+            && let Some(unc) = UncPath::parse(&text)
+        {
+            self.go_to_network(unc, cx);
+            return;
+        }
+        match found {
+            Some(node) if tree.borrow().node(node).is_dir() => self.open_folder(node, Origin::Other, window, cx),
+            Some(node) => {
+                if let Some(parent) = self.parent_of(node) {
+                    self.open_folder(parent, Origin::Other, window, cx);
+                    self.select_in_list(node, cx);
+                }
+            }
+            None => {
+                self.message = Some(tr!("“{path}” not found (not scanned yet?)", path = text).into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Goes to `path` in the network once it is in the tree: the index looks
+    /// for what is missing on the way (see `Index::reach`); what cannot be
+    /// reached comes back as a message (see `network_trouble`).
+    pub(super) fn go_to_network(&mut self, path: UncPath, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let target = path.path();
+        self.message = Some(looking_for(&target));
+        self.start_path = Some(target);
+        self.index.update(cx, |index, cx| index.reach(&tree, path, cx));
+        cx.notify();
+    }
+
+    /// A place in the network cannot be reached: the window that wanted to
+    /// go there (or shows it) says why.
+    pub(super) fn network_trouble(&mut self, trouble: &Trouble, cx: &mut Context<Self>) {
+        let below = |path: &std::path::Path| {
+            UncPath::parse(&path.to_string_lossy()).is_some_and(|p| crate::index::network::below(&p, &trouble.path))
+        };
+        let wanted = self.start_path.as_deref().is_some_and(below);
+        let shown = self
+            .current_folder_path()
+            .is_some_and(|p| p.to_string_lossy().to_lowercase() == trouble.path.to_string_lossy().to_lowercase());
+        if !wanted && !shown {
+            return;
+        }
+        if wanted {
+            self.start_path = None;
+        }
+        let path = trouble.path.display();
+        self.message = Some(
+            match &trouble.error {
+                Some(error) => tr!("“{path}” cannot be reached: {error}", path = path, error = error),
+                None => tr!("“{path}” not found", path = path),
+            }
+            .into(),
+        );
+        cx.notify();
+    }
+
+    /// `nodes` (from the details panel: the files of a type …) as a filter
+    /// on the tree and the lists, shown flat, largest first.
+    pub(super) fn show_files(&mut self, title: &str, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.navigation_target(window, cx);
+        self.activate_view(ix, cx);
+        let count = nodes.len() as u64;
+        let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
+        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true });
+        if !self.flat {
+            self.flat = true;
+            self.flat_by_search = true;
+        }
+        self.apply_search_filter(cx);
+        self.views[ix].table.update(cx, |t, cx| {
+            let list = t.delegate_mut();
+            list.sort_by_title(tr!("Size"));
+            list.set_descending(true);
+            t.refresh(cx);
+            t.scroll_to_row(0, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// What list `ix` shows: the folder (restricted to the matches while
+    /// searching), or – flat – all files below it (the matches below it).
+    pub(super) fn refresh_list(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let Some(view) = self.views.get(ix) else { return };
+        let started = std::time::Instant::now();
+        let mode = if self.flat { ListMode::Flat(self.flat_entries(&tree.borrow())) } else { ListMode::Folder(self.current) };
+        view.table.update(cx, |t, cx| {
+            let list = t.delegate_mut();
+            let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
+            if *list.mode() != mode {
+                list.set_mode(mode);
+            }
+            if refresh {
+                t.refresh(cx);
+            }
+            cx.notify();
+        });
+        if self.flat {
+            let structure = tree.borrow().structure_version();
+            self.flat_built = Some(FlatBuilt { at: std::time::Instant::now(), structure, cost: started.elapsed() });
+        }
+    }
+
+    /// The entries of the flat list: the files below the folder shown, or
+    /// while searching the matches below it.
+    pub(super) fn flat_entries(&self, tree: &TreeView) -> Vec<NodeId> {
+        let current = self.current;
+        if let Some(active) = &self.search {
+            if current == tree.root() {
+                return active.hits.clone();
+            }
+            return active.hits.iter().copied().filter(|&n| tree.ancestors_and_self(n).any(|a| a == current)).collect();
+        }
+        let mut files = Vec::new();
+        let mut stack = vec![current];
+        while let Some(id) = stack.pop() {
+            for child in tree.live_children(id) {
+                if tree.node(child).is_dir() {
+                    stack.push(child);
+                } else {
+                    files.push(child);
+                }
+            }
+        }
+        files
+    }
+
+    pub(super) fn toggle_flat(&mut self, cx: &mut Context<Self>) {
+        self.flat = !self.flat;
+        // Switched by hand: stays so when the search ends.
+        self.flat_by_search = false;
+        self.refresh_list(self.active, cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_in_list(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if let Some(table) = self.table().cloned() {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().select_only(node);
+                if let Some(row) = t.delegate().row_of(node) {
+                    t.scroll_to_row(row, cx);
+                }
+                cx.notify();
+            });
+        }
+        self.treemap.update(cx, |t, cx| t.highlight(Some(node), cx));
+    }
+
+    /// Double-click or Enter: open folders here, files with their program.
+    pub(super) fn activate(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let (is_dir, path) = {
+            let tree = tree.borrow();
+            (tree.node(node).is_dir(), tree.path(node))
+        };
+        let list = {
+            let tree = tree.borrow();
+            crate::marks::list_name(tree.name(node)).map(|name| {
+                let folder = tree.node(node).parent;
+                let title = tr!("List “{name}” in “{folder}”", name = name, folder = tree.display_name(folder));
+                (title, crate::marks::files_of(&tree, node))
+            })
+        };
+        if is_dir {
+            // Inside a pinned panel, opening a folder also goes to another panel.
+            self.open_folder(node, Origin::Other, window, cx);
+        } else if let Some((title, files)) = list {
+            // A file list opened here: the files on it, as a list of their own.
+            self.show_files(&title, files, window, cx);
+        } else {
+            shell::open(&path, cx);
+        }
+    }
+}
