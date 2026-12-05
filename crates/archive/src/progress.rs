@@ -35,8 +35,9 @@ impl Progress {
         Self::default()
     }
 
-    /// Requests cancellation. The archive call stops at the next check (between files and
-    /// between chunks of a file), deletes its partial output and returns `Err(Cancelled)`.
+    /// Requests cancellation. The call stops at the next check (between files and between
+    /// chunks of a file) and returns `Err(Cancelled)`. [`crate::create`] deletes its partial
+    /// archive; [`crate::extract`] removes only the file it was writing and keeps the rest.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }

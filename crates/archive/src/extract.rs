@@ -5,10 +5,10 @@
 //! Safe by construction: entry paths that would leave the target folder
 //! (absolute paths, `..`, drive letters) are skipped, links are not created,
 //! and existing files are never overwritten (they are reported as skipped).
-//! Cancelling only stops: the file being written is finished, nothing after
-//! it is extracted, and nothing already written is removed. An error stops
-//! there too, and leaves the file it broke off in as far as it got: this
-//! never deletes anything.
+//! Cancelling, or an error, only stops: nothing after it is extracted, and
+//! what is written whole stays. The one file it broke off in – made just
+//! then by this call – is removed, so no cut-off file stays under a real
+//! name. Nothing else is ever deleted.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -252,23 +252,20 @@ impl Output<'_> {
         }
         self.make_parents(&path, false)?;
         self.progress.set_current(name.to_string());
-        let io_err = |e: io::Error| ArchiveError::Io(path.clone(), e);
-        let mut file = File::create_new(&path).map_err(io_err)?;
+        let mut file = File::create_new(&path).map_err(|e| ArchiveError::Io(path.clone(), e))?;
         self.note_created(&path, false);
-        let mut buffer = vec![0u8; 256 * 1024];
-        let mut written = 0u64;
-        // No cancel check in here: a file once begun is finished, so a
-        // cancel never leaves a cut-off file behind.
-        loop {
-            let n = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(ArchiveError::Archive(format!("{name}: {err}"))),
-            };
-            file.write_all(&buffer[..n]).map_err(io_err)?;
-            written += n as u64;
-        }
+        let written = match write_entry(&mut file, reader, name, &path, self.progress) {
+            Ok(written) => written,
+            Err(err) => {
+                // Cut off (cancelled, or the archive or the disk failed): this
+                // one file, made just now by `create_new`, goes again – the
+                // only thing extracting ever removes.
+                drop(file);
+                let _ = fs::remove_file(&path);
+                self.done.created.retain(|p| p != &path);
+                return Err(err);
+            }
+        };
         if let Some(modified) = modified {
             let _ = file.set_modified(modified);
         }
@@ -279,6 +276,24 @@ impl Output<'_> {
 
     fn link(&mut self, name: &str) {
         self.done.skipped.push((PathBuf::from(name), "link".into()));
+    }
+}
+
+/// Copies the entry `name` from `reader` into `file` (at `path`), checking
+/// for a cancel between chunks. The bytes written.
+fn write_entry(file: &mut File, reader: &mut dyn Read, name: &str, path: &Path, progress: &Progress) -> Result<u64, ArchiveError> {
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut written = 0u64;
+    loop {
+        progress.check_cancel()?;
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(written),
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(ArchiveError::Archive(format!("{name}: {err}"))),
+        };
+        file.write_all(&buffer[..n]).map_err(|e| ArchiveError::Io(path.to_path_buf(), e))?;
+        written += n as u64;
     }
 }
 
@@ -568,6 +583,55 @@ mod tests {
         assert!(matches!(extract(&archive, &dest, &progress), Err(crate::ArchiveError::Cancelled)));
         assert_eq!(fs::read_to_string(dest.join("vorher.txt")).unwrap(), "bleibt");
         assert!(!dest.join("a.txt").exists());
+    }
+
+    /// Gives a chunk, then cancels (`cancel`) or fails.
+    struct Breaking<'a> {
+        chunks: u32,
+        cancel: Option<&'a Progress>,
+    }
+
+    impl std::io::Read for Breaking<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.chunks == 0 {
+                return match self.cancel {
+                    Some(progress) => {
+                        progress.cancel();
+                        buf[0] = b'x';
+                        Ok(1)
+                    }
+                    None => Err(std::io::Error::other("kaputt")),
+                };
+            }
+            self.chunks -= 1;
+            buf[..4].copy_from_slice(b"halb");
+            Ok(4)
+        }
+    }
+
+    /// Cancelled or failed in the middle of a file: that file, cut off,
+    /// goes (and out of `created`); the folder made for it and the file
+    /// before it stay.
+    #[test]
+    fn a_cut_off_file_goes_and_nothing_else() {
+        use super::Output;
+        use std::collections::HashSet;
+        let dir = tempfile::tempdir().unwrap();
+        for cancel in [true, false] {
+            let progress = Progress::new();
+            let dest = dir.path().join(if cancel { "abgebrochen" } else { "kaputt" });
+            fs::create_dir(&dest).unwrap();
+            let mut out = Output { dest: dest.clone(), progress: &progress, done: Default::default(), new_dirs: HashSet::new() };
+            out.file("ganz.txt", &mut "fertig".as_bytes(), None).unwrap();
+            let mut reader = Breaking { chunks: 2, cancel: cancel.then_some(&progress) };
+            let result = out.file("neu/halb.txt", &mut reader, None);
+            assert_eq!(matches!(result, Err(crate::ArchiveError::Cancelled)), cancel, "{result:?}");
+            assert!(result.is_err());
+            assert!(!dest.join("neu/halb.txt").exists(), "the cut-off file is gone");
+            assert_eq!(fs::read_to_string(dest.join("ganz.txt")).unwrap(), "fertig", "what is whole stays");
+            assert!(dest.join("neu").is_dir(), "its folder stays");
+            assert_eq!(out.done.created, [dest.join("ganz.txt"), dest.join("neu")]);
+        }
     }
 
     /// Into a folder that has some of the archive's folders already: only
