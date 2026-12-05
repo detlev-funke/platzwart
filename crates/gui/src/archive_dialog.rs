@@ -416,21 +416,28 @@ impl Render for ArchiveForm {
                         }))
                 }),
             )))
-            .child(v_flex().gap_1().child(label(tr!("Destination file"))).child({
-                let now = chrono::Local::now().naive_local();
-                h_flex().gap_1().child(div().flex_1().min_w_0().child(Input::new(&self.output).small())).children(
-                    STAMPS.iter().enumerate().map(|(ix, &(stamp, icon))| {
-                        div().debug_selector(move || format!("stamp-{ix}")).child(
-                            Button::new(("stamp", ix))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(icon))
-                                .tooltip(stamp.tooltip(now))
-                                .on_click(cx.listener(move |this, _, window, cx| this.put_stamp(stamp, window, cx))),
+            // The buttons for the name right beside the field's label.
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child({
+                        let now = chrono::Local::now().naive_local();
+                        let title = label(tr!("Destination file")).debug_selector(|| "destination-label".into());
+                        h_flex().gap_1().items_center().child(title).children(
+                            STAMPS.iter().enumerate().map(|(ix, &(stamp, icon))| {
+                                div().debug_selector(move || format!("stamp-{ix}")).child(
+                                    Button::new(("stamp", ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(icon))
+                                        .tooltip(stamp.tooltip(now))
+                                        .on_click(cx.listener(move |this, _, window, cx| this.put_stamp(stamp, window, cx))),
+                                )
+                            }),
                         )
-                    }),
-                )
-            }))
+                    })
+                    .child(div().debug_selector(|| "destination".into()).child(Input::new(&self.output).small())),
+            )
             .child(v_flex().gap_1().child(label(tr!("Paths in the archive relative to"))).child(Input::new(&self.base).small()))
             .child(self.render_encryption(cx))
             .when(!self.exclusions.is_empty(), |this| {
@@ -779,6 +786,19 @@ mod stamp_tests {
         };
         let plain = dir.join("notiz.zip").display().to_string();
         assert_eq!(output(cx), plain);
+
+        // The buttons stand right beside the label, above the field.
+        let title = cx.debug_bounds("destination-label").expect("the label is drawn");
+        let field = cx.debug_bounds("destination").expect("the field is drawn");
+        let buttons: Vec<_> = (0..3).map(|ix| cx.debug_bounds(format!("stamp-{ix}").leak()).expect("the button is drawn")).collect();
+        assert!(buttons[0].left() >= title.right() && buttons[0].left() - title.right() < gpui_kit::px(12.), "{title:?} {:?}", buttons[0]);
+        for pair in buttons.windows(2) {
+            assert!(pair[1].left() >= pair[0].right(), "side by side: {pair:?}");
+        }
+        for button in &buttons {
+            assert!(button.bottom() <= field.top(), "above the field: {button:?} {field:?}");
+            assert!(button.center().y > title.top() && button.center().y < title.bottom(), "on the label's line: {button:?} {title:?}");
+        }
 
         click(2, cx);
         assert_eq!(output(cx), dir.join("notiz-4.zip").display().to_string(), "after 3, sealed as 7z");
