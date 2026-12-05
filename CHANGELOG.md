@@ -10,41 +10,7 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
-### Added
-
-- **Lines in the folder tree:** As in Explorer's navigation pane, thin lines
-  set the groups apart: Quick access, the recent folders,
-  "This PC" with the network, the remote hosts with LocalSend. The arrow keys
-  pass over them and over the section headings.
-- **Recent folders can be dragged:** Into Quick access to pin them, or like
-  any folder into another folder or out of the window.
-- **Date, time and a counter in the archive's name:** Three buttons right of the
-  "Destination file" label put today's date (2026-12-05), the time (1523 for 15:23)
-  or the next free number into the name – where the caret is in it, otherwise
-  before the extension, set off with "-". The counter looks into the
-  destination folder: next to `Projekt-1.zip` and `Projekt-3.7z.gpg` it
-  takes 4. Ctrl+Z takes it out again.
-
-### Changed
-
-- **[Esc] calls a drag off:** Files, folders and panels being dragged go back
-  where they came from; letting go then drops nothing. Esc does nothing else
-  meanwhile (it doesn't put the search aside).
-
-### Fixed
-
-- **The box of a drag sits at the pointer:** Dragged from the folder tree, it
-  was drawn at the start of the row, far from the pointer when the row was
-  grabbed further right; now it sits right below the pointer, from the tree as
-  from the file lists.
-
-### Removed
-
-- **"Frequent folders":** The section is gone from the folder tree and the
-  View menu, and Platzwart no longer counts how often a folder is opened.
-  "Recent folders" stays; what older versions remembered is still read.
-
-## [2026.1205.1523] – 2026-12-05
+## [2026.1205.2332] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,
 macOS) that knows from the start where the space went: at startup it reads all
@@ -96,9 +62,15 @@ built-in console.
 ### Works like Explorer
 
 - **Folder tree:**
-  - Quick access with pinned folders; just drag folders into it.
-  - "Frequent folders" and "Recent folders"; the sections can be collapsed
-    or hidden.
+  - Quick access with pinned folders; just drag folders into it – also from
+    "Recent folders".
+  - "Recent folders"; like the other sections it can be collapsed or hidden.
+    Its folders can be dragged like any other: into another folder or out of
+    the window.
+  - As in Explorer's navigation pane, thin lines set the groups apart: Quick
+    access, the recent folders, "This PC" with the network, the remote hosts
+    with LocalSend. The arrow keys pass over them and over the section
+    headings.
   - Git repositories appear in a calm turquoise with a branch icon.
   - Sortable by name, size, files, date modified or date created, ascending
     or descending, via the button in the panel bar. While searching, what the
@@ -146,6 +118,9 @@ built-in console.
     drag and drop, as from Explorer: drop them in Explorer, on the desktop or
     in any program, with copy, move or link as the keys held and the target
     decide. Results of a search from several folders go together.
+  - The box of a drag sits right below the pointer. [Esc] calls the drag off:
+    files, folders and panels go back where they came from, and letting go
+    then drops nothing.
   - A field in the command bar shows what is on the clipboard: files with
     count and size (with a note when only what is visible goes along) or
     other content with MIME type and size. A click unfolds a card, as with
@@ -299,7 +274,13 @@ built-in console.
 
 - **Packing:**
   - as ZIP, 7z, tar.gz or tar.zst, with progress and cancel;
-  - the main window's filters apply to the archive too.
+  - the main window's filters apply to the archive too;
+  - three buttons right of the "Destination file" label put today's date
+    (2026-12-05), the time (1523 for 15:23) or the next free number into the
+    name – where the caret is in it, otherwise before the extension, set off
+    with "-". The counter looks into the destination folder: next to
+    `Projekt-1.zip` and `Projekt-3.7z.gpg` it takes 4. Ctrl+Z takes it out
+    again.
 - **Extracting:**
   - "Extract here" or "Extract to …", also for ZIP containers such as docx,
     epub, jar or apk;

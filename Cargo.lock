@@ -6208,7 +6208,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platzwart"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6233,7 +6233,7 @@ dependencies = [
 
 [[package]]
 name = "platzwart-archive"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "chrono",
  "flate2",
@@ -6247,7 +6247,7 @@ dependencies = [
 
 [[package]]
 name = "platzwart-core"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "kamadak-exif",
  "notify",
@@ -6260,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "platzwart-localsend"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "async-channel",
  "bytes",
@@ -6282,11 +6282,11 @@ dependencies = [
 
 [[package]]
 name = "platzwart-names"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 
 [[package]]
 name = "platzwart-remote"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "russh",
  "russh-sftp",
@@ -6296,7 +6296,7 @@ dependencies = [
 
 [[package]]
 name = "platzwart-shell"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 dependencies = [
  "windows 0.62.2",
  "windows-sys 0.61.2",
@@ -6304,7 +6304,7 @@ dependencies = [
 
 [[package]]
 name = "platzwart-win-e"
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 
 [[package]]
 name = "plotters"

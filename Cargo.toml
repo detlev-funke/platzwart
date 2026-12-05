@@ -5,7 +5,7 @@ exclude = ["tools/make-icon", "tools/notices"]
 
 [workspace.package]
 # The date and time this version was made: YYYY.MMDD.HHMM (see CHANGELOG.md).
-version = "2026.1205.1523"
+version = "2026.1205.2332"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
