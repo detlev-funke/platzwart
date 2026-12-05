@@ -8,7 +8,7 @@ use gpui_kit::{
     App, DispatchPhase, Global, IntoElement, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, Window, canvas,
     px,
 };
-use platzwart_core::browse;
+use platzwart_core::settings;
 
 const BASE_FONT: f32 = 16.0;
 const BASE_MONO: f32 = 13.0;
@@ -43,13 +43,7 @@ pub fn set(factor: f32, window: &mut Window, cx: &mut App) {
     cx.set_global(Zoom(factor));
     reapply(cx);
     window.refresh();
-    // Tests must not touch the real settings.
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, format!("{factor}\n"));
-    }
+    let _ = settings::write(FILE, &format!("{factor}\n"));
 }
 
 /// Sets the theme's font sizes for the zoom (also after a theme change).
@@ -62,15 +56,13 @@ pub fn reapply(cx: &mut App) {
 
 /// Apply the remembered zoom (at startup).
 pub fn restore(window: &mut Window, cx: &mut App) {
-    let saved = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse::<f32>().ok());
+    let saved = settings::read(FILE).and_then(|t| t.trim().parse::<f32>().ok());
     if let Some(factor) = saved.filter(|f| (MIN..=MAX).contains(f)) {
         set(factor, window, cx);
     }
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("zoom.txt"))
-}
+const FILE: &str = "zoom.txt";
 
 /// An invisible element that turns Ctrl + mouse wheel and touchpad pinches
 /// into zoom steps, wherever the pointer is. Paint it before everything

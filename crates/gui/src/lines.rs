@@ -4,7 +4,7 @@
 //! stay.
 
 use gpui_kit::{App, Global};
-use platzwart_core::browse;
+use platzwart_core::settings;
 
 struct Lines(bool);
 
@@ -17,24 +17,16 @@ pub fn enabled(cx: &App) -> bool {
 /// Shows or hides the lines and remembers the choice.
 pub fn set(on: bool, cx: &mut App) {
     cx.set_global(Lines(on));
-    // Tests must not touch the real settings.
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, if on { "an\n" } else { "aus\n" });
-    }
+    let _ = settings::write(FILE, if on { "an\n" } else { "aus\n" });
 }
 
 /// Applies the remembered choice (at startup).
 pub fn restore(cx: &mut App) {
-    let on = file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| t.trim() == "an");
+    let on = settings::read(FILE).is_some_and(|t| t.trim() == "an");
     cx.set_global(Lines(on));
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("trennlinien.txt"))
-}
+const FILE: &str = "trennlinien.txt";
 
 #[cfg(test)]
 mod tests {

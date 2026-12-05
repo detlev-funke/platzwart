@@ -5,7 +5,7 @@
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, Window};
-use platzwart_core::browse;
+use platzwart_core::settings;
 
 use crate::zoom;
 
@@ -51,18 +51,12 @@ pub fn design(cx: &App) -> Design {
 pub fn set(design: Design, window: &mut Window, cx: &mut App) {
     cx.set_global(Chosen(design));
     apply(window, cx);
-    // Tests must not touch the real settings.
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, format!("{}\n", design.key()));
-    }
+    let _ = settings::write(FILE, &format!("{}\n", design.key()));
 }
 
 /// Applies the remembered design (at startup).
 pub fn restore(window: &mut Window, cx: &mut App) {
-    let saved = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let saved = settings::read(FILE).unwrap_or_default();
     let design = Design::ALL.into_iter().find(|d| d.key() == saved.trim()).unwrap_or_default();
     cx.set_global(Chosen(design));
     apply(window, cx);
@@ -92,9 +86,7 @@ fn apply(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("design.txt"))
-}
+const FILE: &str = "design.txt";
 
 #[cfg(test)]
 mod tests {

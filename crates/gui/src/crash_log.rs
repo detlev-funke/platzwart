@@ -10,7 +10,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 /// From now on every panic is written down, too (and still printed).
 pub fn install() {
-    let Some(file) = platzwart_core::browse::config_dir().map(|d| d.join("absturz.txt")) else { return };
+    let Some(file) = platzwart_core::settings::path("absturz.txt") else { return };
     let elevated = cfg!(windows) && !crate::shell::can_elevate();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::*;
-use platzwart_core::format;
+use platzwart_core::{format, settings};
 use platzwart_localsend::{Config, Device, Event, Identity, Node, Offer};
 
 pub enum NearbyEvent {
@@ -165,13 +165,16 @@ impl Nearby {
 /// The certificate (kept, so the fingerprint stays), this computer's name,
 /// the Downloads folder.
 fn config() -> std::io::Result<Config> {
-    let dir = platzwart_core::browse::config_dir().ok_or_else(|| std::io::Error::other("no settings folder"))?;
-    let (cert, key) = (dir.join("localsend-zertifikat.pem"), dir.join("localsend-schluessel.pem"));
+    let (Some(cert), Some(key)) = (settings::path("localsend-zertifikat.pem"), settings::path("localsend-schluessel.pem")) else {
+        return Err(std::io::Error::other("no settings folder"));
+    };
     let identity = match (std::fs::read_to_string(&cert), std::fs::read_to_string(&key)) {
         (Ok(cert_pem), Ok(key_pem)) => Identity { cert_pem, key_pem },
         _ => {
             let identity = Identity::generate()?;
-            std::fs::create_dir_all(&dir)?;
+            if let Some(dir) = cert.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
             std::fs::write(&cert, &identity.cert_pem)?;
             std::fs::write(&key, &identity.key_pem)?;
             identity

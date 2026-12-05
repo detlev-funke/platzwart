@@ -36,6 +36,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_core::settings;
 
 impl EventEmitter<gpui_kit::component::dock::PanelEvent> for ConsolePanel {}
 
@@ -138,22 +139,16 @@ fn detect() -> Vec<Shell> {
 
 /// The shell new consoles start with: the one chosen last, else the first.
 fn default_shell() -> Option<&'static Shell> {
-    let chosen = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let chosen = settings::read(FILE).unwrap_or_default();
     let chosen = chosen.lines().find_map(|line| line.strip_prefix("shell=")).map(str::trim).unwrap_or_default();
     shells().iter().find(|s| s.name == chosen).or_else(|| shells().first())
 }
 
 fn remember_shell(shell: &Shell) {
-    let Some(file) = settings_file().filter(|_| !cfg!(test)) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, format!("shell={}\n", shell.name));
+    let _ = settings::write(FILE, &format!("shell={}\n", shell.name));
 }
 
-fn settings_file() -> Option<PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("konsole.txt"))
-}
+const FILE: &str = "konsole.txt";
 
 /// Opens a terminal window of the system at `dir`: Windows Terminal where
 /// installed, else the usual shell in a console window of its own; on macOS

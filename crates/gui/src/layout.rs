@@ -2,7 +2,7 @@
 //! docks and the split of the right dock were. Saved whenever it changes,
 //! applied at startup.
 
-use platzwart_core::browse;
+use platzwart_core::settings;
 
 /// Raised when the meaning of the saved values changes; older files keep
 /// only what still means the same. 2: Details above the treemap (before:
@@ -33,19 +33,12 @@ impl Default for Layout {
 impl Layout {
     /// The saved layout, or `None` the first time.
     pub fn load() -> Option<Self> {
-        // Tests start with the default layout.
-        let text = std::fs::read_to_string(file().filter(|_| !cfg!(test))?).ok()?;
+        let text = settings::read(FILE)?;
         Some(Self::parse(&text))
     }
 
     pub fn save(&self) {
-        // Tests must not touch the real settings.
-        if let Some(file) = file().filter(|_| !cfg!(test)) {
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(file, self.to_text());
-        }
+        let _ = settings::write(FILE, &self.to_text());
     }
 
     pub fn to_text(&self) -> String {
@@ -96,9 +89,7 @@ impl Layout {
     }
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("layout.txt"))
-}
+const FILE: &str = "layout.txt";
 
 #[cfg(test)]
 mod tests {

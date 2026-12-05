@@ -43,6 +43,8 @@ windows-sys = { version = "0.61", features = [
 embed-resource = "3"
 
 [dev-dependencies]
+# Its tests never touch the settings of whoever runs them (see core::settings).
+platzwart-core = { workspace = true, features = ["no-settings"] }
 regex = "1"
 platzwart-remote = { path = "../remote", features = ["test-server"] }
 # Headless windows for UI tests (no window ever appears on screen).

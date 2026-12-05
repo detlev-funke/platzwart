@@ -22,6 +22,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_core::settings;
 
 use crate::dialog_choices::{Choice, Choices, WithChoices as _};
 
@@ -181,25 +182,18 @@ impl Custom {
     }
 
     fn load() -> Self {
-        settings_file().and_then(|file| std::fs::read_to_string(file).ok()).map(|text| Self::parse(&text)).unwrap_or_default()
+        settings::read(FILE).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
     fn save(&self) {
-        let Some(file) = settings_file().filter(|_| !cfg!(test)) else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, self.text());
+        let _ = settings::write(FILE, &self.text());
     }
 }
 
-fn settings_file() -> Option<PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("kontextmenue.txt"))
-}
+const FILE: &str = "kontextmenue.txt";
 
 thread_local! {
-    /// Tests start with nothing hidden or added.
-    static CUSTOM: RefCell<Custom> = RefCell::new(if cfg!(test) { Custom::default() } else { Custom::load() });
+    static CUSTOM: RefCell<Custom> = RefCell::new(Custom::load());
     /// The pictures of the programs added, once read.
     static PICTURES: RefCell<HashMap<PathBuf, Arc<RenderImage>>> = RefCell::new(HashMap::new());
     /// The menu about an entry, while it is open.

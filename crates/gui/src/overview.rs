@@ -11,7 +11,6 @@
 mod scenes;
 
 use std::ops::Range;
-use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
@@ -20,7 +19,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::{browse, format};
+use platzwart_core::{format, settings};
 
 use crate::chip_help::Look;
 use crate::dialog_choices::{Choice, Choices, WithChoices as _};
@@ -257,10 +256,10 @@ pub fn open(window: &mut Window, cx: &mut App) {
 
 /// At the start: the overview, if it is due – at the first start only.
 pub fn open_if_due(window: &mut Window, cx: &mut App) {
-    if !due(read().as_deref()) {
+    if !due(settings::read(FILE).as_deref()) {
         return;
     }
-    write(SHOWN);
+    let _ = settings::write(FILE, &format!("{SHOWN}\n"));
     open(window, cx);
 }
 
@@ -545,22 +544,7 @@ fn columns(width: Pixels) -> usize {
     (((room + GAP) / (TILE + GAP)).floor().max(1.) as usize).min(MAX_COLUMNS)
 }
 
-fn file() -> Option<PathBuf> {
-    browse::config_dir().map(|d| d.join("uebersicht.txt"))
-}
-
-fn read() -> Option<String> {
-    file().and_then(|f| std::fs::read_to_string(f).ok())
-}
-
-fn write(text: &str) {
-    // Tests must not touch the real settings.
-    let Some(file) = file().filter(|_| !cfg!(test)) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, format!("{text}\n"));
-}
+const FILE: &str = "uebersicht.txt";
 
 /// One tile: title on top, the glimpse, two lines. `chosen`: its
 /// instructions are shown.

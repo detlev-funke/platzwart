@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::Matched;
-use platzwart_core::{DirState, NodeId, TreeView, format};
+use platzwart_core::{DirState, NodeId, TreeView, format, settings};
 
 use crate::entry_menu;
 use crate::explorer_menu;
@@ -164,7 +164,7 @@ struct Sections {
 
 impl Sections {
     fn load() -> Self {
-        Self::parse(&sections_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+        Self::parse(&settings::read(SECTIONS_FILE).unwrap_or_default())
     }
 
     fn parse(text: &str) -> Self {
@@ -190,11 +190,7 @@ impl Sections {
     }
 
     fn save(&self) {
-        let Some(file) = sections_file().filter(|_| !cfg!(test)) else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, self.text());
+        let _ = settings::write(SECTIONS_FILE, &self.text());
     }
 
     fn text(&self) -> String {
@@ -204,9 +200,7 @@ impl Sections {
     }
 }
 
-fn sections_file() -> Option<std::path::PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("ordnerbaum.txt"))
-}
+const SECTIONS_FILE: &str = "ordnerbaum.txt";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
@@ -282,7 +276,8 @@ pub struct FolderTree {
 
 impl FolderTree {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // Tests start without the user's favorites, visits and sections.
+        // Tests start without favorites: without a settings file `load`
+        // would seed the user's standard folders.
         let favorites = if cfg!(test) { Vec::new() } else { favorites::load() };
         // The sort button in the panel's tab row.
         let weak = cx.entity().downgrade();
@@ -297,8 +292,8 @@ impl FolderTree {
             tree: None,
             resolved: vec![None; favorites.len()],
             favorites,
-            visits: if cfg!(test) { Visits::default() } else { Visits::load() },
-            sections: if cfg!(test) { Sections::default() } else { Sections::load() },
+            visits: Visits::load(),
+            sections: Sections::load(),
             hosts: Vec::new(),
             nearby: None,
             device_list: Vec::new(),

@@ -3,16 +3,15 @@
 
 use std::sync::{LazyLock, Mutex};
 
+use platzwart_core::settings;
 use platzwart_remote::{Profile, profile};
 
+const FILE: &str = "hosts.txt";
+
 static HOSTS: LazyLock<Mutex<Vec<Profile>>> = LazyLock::new(|| {
-    let hosts = if cfg!(test) { Vec::new() } else { file().map(|f| profile::load(&f)).unwrap_or_default() };
+    let hosts = settings::path(FILE).map(|f| profile::load(&f)).unwrap_or_default();
     Mutex::new(hosts)
 });
-
-fn file() -> Option<std::path::PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("hosts.txt"))
-}
 
 pub fn all() -> Vec<Profile> {
     HOSTS.lock().map(|h| h.clone()).unwrap_or_default()
@@ -31,7 +30,7 @@ pub fn set(hosts: Vec<Profile>) {
             current.push(host);
         }
     }
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
+    if let Some(file) = settings::path(FILE) {
         let _ = profile::save(&file, &current);
     }
 }

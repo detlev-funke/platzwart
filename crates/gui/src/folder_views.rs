@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::sync::{LazyLock, Mutex};
 
+use platzwart_core::settings;
+
 /// Folders remembered at most; the one changed longest ago goes first.
 const MAX_FOLDERS: usize = 5000;
 
@@ -115,7 +117,7 @@ impl Store {
 #[cfg(not(test))]
 fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
     static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
-        let text = settings_file().and_then(|f| std::fs::read_to_string(f).ok());
+        let text = settings::read(FILE);
         Mutex::new(text.map(|t| Store::parse(&t)).unwrap_or_default())
     });
     STORE.lock().ok().map(|mut store| f(&mut store))
@@ -129,9 +131,7 @@ fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> Option<R> {
     STORE.with_borrow_mut(|store| Some(f(store)))
 }
 
-fn settings_file() -> Option<PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("ordneransichten.txt"))
-}
+const FILE: &str = "ordneransichten.txt";
 
 /// What was set in the folder at `path` (nothing: as a folder starts).
 pub fn get(path: &Path) -> FolderView {
@@ -147,15 +147,7 @@ pub fn update(path: &Path, change: impl FnOnce(&mut FolderView)) {
     }) else {
         return;
     };
-    let Some(file) = settings_file().filter(|_| !cfg!(test)) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // Written whole and then put in place: a crash never leaves half a file.
-    let new = file.with_extension("neu");
-    if std::fs::write(&new, text).is_ok() {
-        let _ = std::fs::rename(&new, &file);
-    }
+    let _ = settings::write(FILE, &text);
 }
 
 #[cfg(test)]

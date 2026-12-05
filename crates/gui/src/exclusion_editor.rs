@@ -25,7 +25,7 @@ use platzwart_core::search::{ExclusionKind, Exclusions, type_group};
 
 use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
 use crate::search_chips::{self, ChipKind};
-use platzwart_core::{browse, format};
+use platzwart_core::{format, settings};
 
 pub enum ExclusionEditorEvent {
     Changed,
@@ -101,17 +101,14 @@ struct Saved {
 }
 
 impl Saved {
-    fn file() -> Option<std::path::PathBuf> {
-        browse::config_dir().map(|d| d.join("ausschluesse.txt"))
-    }
+    const FILE: &str = "ausschluesse.txt";
 
     /// `kind<TAB>an|aus<TAB>value` lines (kind `ordner`, `datei` or
     /// `endung`), plus `groesse<TAB>min<TAB>max`. The German words are the
     /// file format, not UI texts.
     fn load() -> Self {
         let mut saved = Self::default();
-        // Tests start without the user's exclusions.
-        let Some(text) = Self::file().filter(|_| !cfg!(test)).and_then(|f| std::fs::read_to_string(f).ok()) else { return saved };
+        let Some(text) = settings::read(Self::FILE) else { return saved };
         for line in text.lines() {
             let mut parts = line.splitn(3, '\t');
             let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else { continue };
@@ -134,11 +131,6 @@ impl Saved {
     }
 
     fn save(&self) {
-        // Tests must not touch the real settings.
-        let Some(file) = Self::file().filter(|_| !cfg!(test)) else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let mut text = String::new();
         for chip in &self.chips {
             let kind = match chip.kind {
@@ -153,7 +145,7 @@ impl Saved {
         }
         let size = |s: Option<u64>| s.map(|s| s.to_string()).unwrap_or_default();
         text.push_str(&format!("groesse\t{}\t{}\n", size(self.min_size), size(self.max_size)));
-        let _ = std::fs::write(file, text);
+        let _ = settings::write(Self::FILE, &text);
     }
 }
 

@@ -3,7 +3,7 @@
 //! says that only the start is shown.
 
 use gpui_kit::{App, Global};
-use platzwart_core::{browse, format};
+use platzwart_core::{format, settings};
 
 /// The sizes the setting offers, in MB.
 pub const STEPS_MB: &[u64] = &[1, 4, 16, 64, 100, 256, 512, 1024];
@@ -27,19 +27,12 @@ pub fn bytes(cx: &App) -> u64 {
 /// Changes the size and remembers it.
 pub fn set_mb(mb: u64, cx: &mut App) {
     cx.set_global(Limit(mb));
-    // Tests must not touch the real settings.
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, format!("{mb}\n"));
-    }
+    let _ = settings::write(FILE, &format!("{mb}\n"));
 }
 
 /// Applies the remembered size (at startup).
 pub fn restore(cx: &mut App) {
-    let mb = file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
+    let mb = settings::read(FILE)
         .and_then(|t| t.trim().parse::<u64>().ok())
         .filter(|&mb| mb > 0)
         .unwrap_or(DEFAULT_MB);
@@ -56,9 +49,7 @@ pub fn step_of(mb: u64) -> usize {
     STEPS_MB.iter().rposition(|&step| step <= mb).unwrap_or(0)
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("vorschau.txt"))
-}
+const FILE: &str = "vorschau.txt";
 
 #[cfg(test)]
 mod tests {

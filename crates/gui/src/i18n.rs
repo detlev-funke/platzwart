@@ -19,6 +19,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use platzwart_core::settings;
+
 /// The languages offered (the same as Klangwelt's); English is the source.
 pub const LANGUAGES: [&str; 7] = ["en", "de", "es", "fr", "it", "nl", "pl"];
 
@@ -156,29 +158,25 @@ pub const LANGUAGE_NAMES: [(&str, &str); 7] = [
 /// The language chosen in the settings, `None`: the system's. Read when
 /// the app starts, so a change applies from the next start.
 pub fn chosen() -> Option<&'static str> {
-    let text = if cfg!(test) { None } else { language_file().and_then(|f| std::fs::read_to_string(f).ok()) }?;
+    let text = settings::read(FILE)?;
     let code = text.trim().to_lowercase();
     LANGUAGES.into_iter().find(|l| *l == code)
 }
 
 pub fn set_chosen(language: Option<&str>) {
-    let Some(file) = language_file().filter(|_| !cfg!(test)) else { return };
     match language {
         Some(code) => {
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(file, format!("{code}\n"));
+            let _ = settings::write(FILE, &format!("{code}\n"));
         }
         None => {
-            let _ = std::fs::remove_file(file);
+            if let Some(file) = settings::path(FILE) {
+                let _ = std::fs::remove_file(file);
+            }
         }
     }
 }
 
-fn language_file() -> Option<std::path::PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("sprache.txt"))
-}
+const FILE: &str = "sprache.txt";
 
 /// The system's language, as far as Platzwart has it (else English).
 pub fn system_language() -> &'static str {

@@ -21,7 +21,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use platzwart_core::browse;
+use platzwart_core::settings;
 use platzwart_core::search::{type_group, type_group_code};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,7 +252,7 @@ pub struct OwnGroup {
 
 /// The saved groups, loaded once; tests start without any and never save.
 static OWN_GROUPS: LazyLock<Mutex<Vec<OwnGroup>>> = LazyLock::new(|| {
-    let text = if cfg!(test) { None } else { groups_file().and_then(|f| std::fs::read_to_string(f).ok()) };
+    let text = settings::read(GROUPS_FILE);
     Mutex::new(text.map(|t| parse_groups(&t)).unwrap_or_default())
 });
 
@@ -313,16 +313,10 @@ pub fn parse_members(text: &str) -> (Vec<ChipKind>, Vec<String>) {
 }
 
 fn store(groups: &[OwnGroup]) {
-    let Some(file) = groups_file().filter(|_| !cfg!(test)) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, groups_text(groups));
+    let _ = settings::write(GROUPS_FILE, &groups_text(groups));
 }
 
-fn groups_file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("suchgruppen.txt"))
-}
+const GROUPS_FILE: &str = "suchgruppen.txt";
 
 /// One group per line: the name, a tab, the chips as typed.
 fn groups_text(groups: &[OwnGroup]) -> String {

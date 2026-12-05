@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EntityId, RenderImage, Task};
+use platzwart_core::settings;
 
 /// The smallest share of the width a tile takes, in percent.
 pub const MIN_SHARE: f32 = 3.0;
@@ -59,7 +60,7 @@ impl View {
 }
 
 static VIEW: LazyLock<Mutex<View>> = LazyLock::new(|| {
-    let text = if cfg!(test) { None } else { settings_file().and_then(|f| std::fs::read_to_string(f).ok()) };
+    let text = settings::read(FILE);
     Mutex::new(text.map(|t| parse(&t)).unwrap_or_default())
 });
 
@@ -73,16 +74,10 @@ pub fn set_view(view: View) {
     if let Ok(mut current) = VIEW.lock() {
         *current = view;
     }
-    let Some(file) = settings_file().filter(|_| !cfg!(test)) else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(file, text(view));
+    let _ = settings::write(FILE, &text(view));
 }
 
-fn settings_file() -> Option<PathBuf> {
-    platzwart_core::browse::config_dir().map(|d| d.join("ansicht.txt"))
-}
+const FILE: &str = "ansicht.txt";
 
 fn text(view: View) -> String {
     format!("kachelanteil={:.1}\n", view.share)

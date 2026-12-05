@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use gpui_kit::{App, Global};
-use platzwart_core::browse;
 use platzwart_core::content_cache::ContentCache;
-use platzwart_core::format;
+use platzwart_core::{format, settings};
 
 /// The sizes the setting offers, in MB (0: off).
 pub const STEPS_MB: &[u64] = &[0, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
@@ -42,19 +41,12 @@ pub fn set_size_mb(mb: u64, cx: &mut App) {
     let cache = cache(cx);
     cache.set_budget(mb * MB);
     cx.set_global(Memory { cache, mb });
-    // Tests must not touch the real settings.
-    if let Some(file) = file().filter(|_| !cfg!(test)) {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, format!("{mb}\n"));
-    }
+    let _ = settings::write(FILE, &format!("{mb}\n"));
 }
 
 /// Applies the remembered size (at startup).
 pub fn restore(cx: &mut App) {
-    let mb = file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
+    let mb = settings::read(FILE)
         .and_then(|t| t.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MB);
     cx.set_global(Memory { cache: Arc::new(ContentCache::new(mb * MB)), mb });
@@ -97,9 +89,7 @@ pub fn status_line(last_search: Option<(u64, u64)>, cx: &mut App) -> String {
     line
 }
 
-fn file() -> Option<std::path::PathBuf> {
-    browse::config_dir().map(|d| d.join("inhaltscache.txt"))
-}
+const FILE: &str = "inhaltscache.txt";
 
 #[cfg(test)]
 mod tests {

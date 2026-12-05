@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use platzwart_core::browse;
+use platzwart_core::settings;
 
 /// How many folders are remembered.
 const KEEP: usize = 300;
@@ -24,7 +24,7 @@ pub struct Visits {
 impl Visits {
     /// The remembered visits (empty if there are none).
     pub fn load() -> Self {
-        let text = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let text = settings::read(FILE).unwrap_or_default();
         Self::parse(&text)
     }
 
@@ -63,13 +63,7 @@ impl Visits {
     }
 
     pub fn save(&self) {
-        // Tests must not touch the real settings.
-        if let Some(file) = file().filter(|_| !cfg!(test)) {
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(file, self.to_text());
-        }
+        let _ = settings::write(FILE, &self.to_text());
     }
 
     fn parse(text: &str) -> Self {
@@ -95,9 +89,7 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn file() -> Option<PathBuf> {
-    browse::config_dir().map(|d| d.join("besucht.txt"))
-}
+const FILE: &str = "besucht.txt";
 
 #[cfg(test)]
 mod tests {

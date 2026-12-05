@@ -3,7 +3,8 @@
 //! - [`scan`] walks directories in parallel and streams them into an [`FsTree`].
 //! - [`tree`] is the compact index the scan fills, live while it runs. It backs the
 //!   whole UI.
-//! - [`browse`] decides what to scan (all local drives).
+//! - [`browse`] decides what to scan (all local drives); [`settings`] reads
+//!   and writes the settings files in its settings folder.
 //! - [`network`] takes UNC paths apart: the network, its computers and shares.
 //! - [`search`] finds entries by name or by content; [`content_cache`] keeps
 //!   what it read, compressed, for the next search; [`text`] decides what is
@@ -23,6 +24,7 @@ pub mod photo;
 pub mod rename;
 pub mod scan;
 pub mod search;
+pub mod settings;
 pub mod text;
 pub mod tree;
 pub mod treemap;

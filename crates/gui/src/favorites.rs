@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use platzwart_core::browse;
+use platzwart_core::{browse, settings};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Favorite {
@@ -12,12 +12,10 @@ pub struct Favorite {
     pub path: PathBuf,
 }
 
-fn file() -> Option<PathBuf> {
-    browse::config_dir().map(|d| d.join("schnellzugriff.txt"))
-}
+const FILE: &str = "schnellzugriff.txt";
 
 pub fn load() -> Vec<Favorite> {
-    let stored = file().and_then(|f| std::fs::read_to_string(f).ok());
+    let stored = settings::read(FILE);
     match stored {
         Some(text) => text
             .lines()
@@ -51,15 +49,11 @@ fn known_folder_name(label: &str) -> &str {
 }
 
 pub fn save(favorites: &[Favorite]) {
-    let Some(file) = file() else { return };
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let text: String = favorites
         .iter()
         .map(|f| format!("{}\t{}\n", f.label, f.path.display()))
         .collect();
-    let _ = std::fs::write(file, text);
+    let _ = settings::write(FILE, &text);
 }
 
 /// A favorite for `path`, labelled with its folder name.
