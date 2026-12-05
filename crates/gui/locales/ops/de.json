@@ -82,6 +82,8 @@
   "Extracting {name}: {percent}%": "Entpacke {name}: {percent} %",
   "{name} extracted: {n} files, {size}": "{name} entpackt: {n} Dateien, {size}",
   "{name} extracted: {n} files, {size}|one": "{name} entpackt: {n} Datei, {size}",
+  "{n} files stay (Ctrl+Z removes them)": "{n} Dateien bleiben (Strg+Z entfernt sie)",
+  "{n} files stay (Ctrl+Z removes them)|one": "{n} Datei bleibt (Strg+Z entfernt sie)",
   "{n} skipped (exist already, links or unsafe paths)": "{n} übersprungen (schon vorhanden, Verknüpfungen oder unsichere Pfade)",
   "{n} skipped (exist already, links or unsafe paths)|one": "{n} übersprungen (schon vorhanden, Verknüpfung oder unsicherer Pfad)",
   "Extract {name}": "{name} entpacken",

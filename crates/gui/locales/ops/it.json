@@ -82,6 +82,8 @@
   "Extracting {name}: {percent}%": "Estrazione di {name}: {percent}%",
   "{name} extracted: {n} files, {size}": "{name} estratto: {n} file, {size}",
   "{name} extracted: {n} files, {size}|one": "{name} estratto: {n} file, {size}",
+  "{n} files stay (Ctrl+Z removes them)": "restano {n} file (Ctrl+Z li rimuove)",
+  "{n} files stay (Ctrl+Z removes them)|one": "resta {n} file (Ctrl+Z lo rimuove)",
   "{n} skipped (exist already, links or unsafe paths)": "{n} saltati (già esistenti, collegamenti o percorsi non sicuri)",
   "{n} skipped (exist already, links or unsafe paths)|one": "{n} saltato (già esistente, collegamento o percorso non sicuro)",
   "Extract {name}": "Estrai {name}",

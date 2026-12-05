@@ -114,15 +114,26 @@ pub struct Extracted {
     pub skipped: Vec<(PathBuf, String)>,
 }
 
+/// An [`extract`] that stopped – cancelled ([`ArchiveError::Cancelled`]) or
+/// failed – with what it had written whole until then, which stays.
+#[derive(Debug)]
+pub struct Stopped {
+    pub error: ArchiveError,
+    /// What stays, as far as it got (for undo, like [`Extracted::created`]).
+    pub done: Extracted,
+}
+
 /// Extracts `archive` into the folder `dest` (created if missing).
 ///
 /// Blocking; run it on a background thread and watch `progress`: its bytes
 /// are those read from the archive file, against the archive's size.
-pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, ArchiveError> {
-    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
+pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, Stopped> {
+    let stopped = |error: ArchiveError| Stopped { error, done: Extracted::default() };
+    let kind = Kind::of(archive)
+        .ok_or_else(|| stopped(ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display()))))?;
     let io_err = |path: &Path| {
         let path = path.to_path_buf();
-        move |err: io::Error| ArchiveError::Io(path, err)
+        move |err: io::Error| stopped(ArchiveError::Io(path, err))
     };
     let file = File::open(archive).map_err(io_err(archive))?;
     let size = file.metadata().map_err(io_err(archive))?.len();
@@ -143,15 +154,20 @@ pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extra
             Err(err) => Err(ArchiveError::Io(archive.to_path_buf(), err)),
         },
     };
-    // Cancelled or failed: what is written stays, as it is.
-    result?;
     progress.set_current(String::new());
-    progress.set_phase(Phase::Finished);
     let mut done = out.done;
+    // A new target folder holds only what this call made: it stands for it.
     if !dest_existed {
         done.created = vec![dest.to_path_buf()];
     }
-    Ok(done)
+    match result {
+        Ok(()) => {
+            progress.set_phase(Phase::Finished);
+            Ok(done)
+        }
+        // Cancelled or failed: what is written whole stays, as it is.
+        Err(error) => Err(Stopped { error, done }),
+    }
 }
 
 /// Counts what is read from the archive file into the progress.
@@ -580,9 +596,18 @@ mod tests {
         fs::write(dest.join("vorher.txt"), "bleibt").unwrap();
         let progress = Progress::new();
         progress.cancel();
-        assert!(matches!(extract(&archive, &dest, &progress), Err(crate::ArchiveError::Cancelled)));
+        let stopped = extract(&archive, &dest, &progress).unwrap_err();
+        assert!(matches!(stopped.error, crate::ArchiveError::Cancelled));
+        assert!(stopped.done.created.is_empty(), "nothing new to undo");
         assert_eq!(fs::read_to_string(dest.join("vorher.txt")).unwrap(), "bleibt");
         assert!(!dest.join("a.txt").exists());
+
+        // Into a folder of its own: stopped, the folder made is what undo takes.
+        let fresh = dir.path().join("neu");
+        let stopped = extract(&archive, &fresh, &progress).unwrap_err();
+        assert!(matches!(stopped.error, crate::ArchiveError::Cancelled));
+        assert_eq!(stopped.done.created, [fresh.clone()]);
+        assert!(fresh.is_dir());
     }
 
     /// Gives a chunk, then cancels (`cancel`) or fails.

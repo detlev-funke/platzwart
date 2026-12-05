@@ -39,7 +39,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 pub use document::{Block, Document, is_document, read_document};
-pub use extract::{ArchiveEntry, Contents, Extracted, Kind as ExtractKind, extract, list};
+pub use extract::{ArchiveEntry, Contents, Extracted, Kind as ExtractKind, Stopped, extract, list};
 pub use paths::common_base;
 pub use progress::{Phase, Progress};
 

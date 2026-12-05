@@ -82,6 +82,8 @@
   "Extracting {name}: {percent}%": "{name} uitpakken: {percent}%",
   "{name} extracted: {n} files, {size}": "{name} uitgepakt: {n} bestanden, {size}",
   "{name} extracted: {n} files, {size}|one": "{name} uitgepakt: {n} bestand, {size}",
+  "{n} files stay (Ctrl+Z removes them)": "{n} bestanden blijven staan (Ctrl+Z verwijdert ze)",
+  "{n} files stay (Ctrl+Z removes them)|one": "{n} bestand blijft staan (Ctrl+Z verwijdert het)",
   "{n} skipped (exist already, links or unsafe paths)": "{n} overgeslagen (bestaan al, koppelingen of onveilige paden)",
   "{n} skipped (exist already, links or unsafe paths)|one": "{n} overgeslagen (bestaat al, koppeling of onveilig pad)",
   "Extract {name}": "{name} uitpakken",

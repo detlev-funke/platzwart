@@ -95,11 +95,20 @@ impl Platzwart {
         archive: &std::path::Path,
         dest: &std::path::Path,
         into_folder: bool,
-        result: Result<platzwart_archive::Extracted, platzwart_archive::ArchiveError>,
+        result: Result<platzwart_archive::Extracted, platzwart_archive::Stopped>,
         cx: &mut Context<Self>,
     ) {
         self.archive_jobs.retain(|job| job.extracting.as_deref() != Some(archive));
         let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Done or stopped: what it made can be undone – also what stays of
+        // an extraction cancelled or failed.
+        let created = match &result {
+            Ok(done) => &done.created,
+            Err(stopped) => &stopped.done.created,
+        };
+        if !created.is_empty() {
+            self.history.push(tr!("Extract {name}", name = name), undo::Entry::Created(created.clone()));
+        }
         self.message = Some(match result {
             Ok(done) => {
                 let mut text = trn!(
@@ -117,17 +126,27 @@ impl Platzwart {
                         "{n} skipped (exist already, links or unsafe paths)"
                     ));
                 }
-                if !done.created.is_empty() {
-                    self.history.push(tr!("Extract {name}", name = name), undo::Entry::Created(done.created.clone()));
-                }
                 // The new folder is what one wants to see next.
                 if into_folder {
                     self.pending_select = Some(dest.to_path_buf());
                 }
                 text
             }
-            Err(platzwart_archive::ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
-            Err(err) => format!("{name}: {err}"),
+            Err(stopped) => {
+                let mut text = match stopped.error {
+                    platzwart_archive::ArchiveError::Cancelled => tr!("{name}: cancelled", name = name),
+                    err => format!("{name}: {err}"),
+                };
+                if stopped.done.files > 0 {
+                    text.push_str(" · ");
+                    text.push_str(&trn!(
+                        stopped.done.files,
+                        "{n} file stays (Ctrl+Z removes it)",
+                        "{n} files stay (Ctrl+Z removes them)"
+                    ));
+                }
+                text
+            }
         }
         .into());
         let parent = if into_folder { dest.parent() } else { Some(dest) };
