@@ -30,17 +30,17 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::ops::Range;
 
 use platzwart_archive::{Block, Contents, Document};
 use platzwart_core::format;
 use platzwart_shell::{PreviewPane, PreviewStatus};
 
 use crate::explorer_menu;
+use crate::archive_table::ArchiveTable;
 
 pub enum PreviewEvent {
     /// In full screen an arrow key: the next (1) or previous (-1) file of the list.
@@ -168,52 +168,6 @@ impl Form {
     }
 }
 
-/// What an archive holds, as a table.
-struct Archive {
-    contents: Contents,
-    /// The entries in the order shown.
-    order: Rc<Vec<usize>>,
-    sort: SortBy,
-    descending: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SortBy {
-    Path,
-    Kind,
-    Size,
-}
-
-impl Archive {
-    fn new(contents: Contents) -> Self {
-        let mut archive = Self { contents, order: Rc::default(), sort: SortBy::Path, descending: false };
-        archive.sort_by(SortBy::Path, false);
-        archive
-    }
-
-    fn sort_by(&mut self, sort: SortBy, descending: bool) {
-        let entries = &self.contents.entries;
-        let mut order: Vec<usize> = (0..entries.len()).collect();
-        match sort {
-            SortBy::Path => order.sort_by_cached_key(|&ix| entries[ix].path.to_lowercase()),
-            SortBy::Kind => order.sort_by_cached_key(|&ix| (!entries[ix].is_dir, kind_of(&entries[ix].path), entries[ix].path.to_lowercase())),
-            SortBy::Size => order.sort_by_key(|&ix| (entries[ix].size, entries[ix].is_dir)),
-        }
-        if descending {
-            order.reverse();
-        }
-        self.order = Rc::new(order);
-        self.sort = sort;
-        self.descending = descending;
-    }
-}
-
-/// An entry's ending, as its type.
-fn kind_of(path: &str) -> String {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, ext)| ext.to_lowercase()).unwrap_or_default()
-}
-
 enum Content {
     /// Nothing selected, or a folder.
     Hint(&'static str),
@@ -237,8 +191,8 @@ enum Content {
     },
     /// Drawn by the installed preview handler in a native window.
     Native(PathBuf),
-    /// What an archive holds.
-    Archive(Archive),
+    /// What an archive holds (shown in `archive_table`).
+    Archive(Rc<Contents>),
     /// No preview for this kind of file.
     Other(PathBuf),
 }
@@ -271,7 +225,10 @@ pub struct PreviewPanel {
     as_source: HashSet<Form>,
     /// When the native pane was given its file.
     native_since: Option<Instant>,
-    archive_scroll: UniformListScrollHandle,
+    /// The table archives show in, made when first needed (it needs the
+    /// window) and kept for the next one, with its column widths.
+    archive_table: Option<Entity<TableState<ArchiveTable>>>,
+    _archive_widths: Option<Subscription>,
     /// The decoded images: the one shown and its neighbours in the list.
     images: Entity<RetainAllImageCache>,
     /// The images in `images`, the one used last at the back.
@@ -313,7 +270,8 @@ impl PreviewPanel {
             placed: None,
             as_source: HashSet::new(),
             native_since: None,
-            archive_scroll: UniformListScrollHandle::new(),
+            archive_table: None,
+            _archive_widths: None,
             images: RetainAllImageCache::new(cx),
             images_kept: VecDeque::new(),
             ahead: Vec::new(),
@@ -667,7 +625,7 @@ impl PreviewPanel {
                         this.start_native = true;
                         Content::Native(path)
                     }
-                    Found::Archive(contents) => Content::Archive(Archive::new(contents)),
+                    Found::Archive(contents) => Content::Archive(Rc::new(contents)),
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -692,15 +650,6 @@ impl PreviewPanel {
             } else {
                 self.as_source.remove(&form);
             }
-            cx.notify();
-        }
-    }
-
-    /// An archive's table sorted by this column (again: the other way).
-    fn sort_archive(&mut self, by: SortBy, cx: &mut Context<Self>) {
-        if let Content::Archive(archive) = &mut self.content {
-            let descending = archive.sort == by && !archive.descending;
-            archive.sort_by(by, descending);
             cx.notify();
         }
     }
@@ -1007,145 +956,53 @@ fn decode(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// A row of the archive table: name, folder, type, size, is a folder.
-type ArchiveRow = (SharedString, SharedString, SharedString, SharedString, bool);
-
 /// Height of a row of the archive table at 100 % zoom.
 const ARCHIVE_ROW: f32 = 22.0;
 
-/// An archive's entries as a table – name (with its folder), type, size –
-/// sorted by a click on a column's head, with a scrollbar; above it a line
-/// with what it holds.
-fn render_archive(archive: &Archive, scroll: &UniformListScrollHandle, cx: &mut Context<PreviewPanel>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let entries = &archive.contents.entries;
-    let files = entries.iter().filter(|e| !e.is_dir).count();
-    let bytes: u64 = entries.iter().map(|e| e.size).sum();
-    let summary = trn!(files, "{n} file, {size} unpacked", "{n} files, {size} unpacked", size = format::bytes(bytes));
-    let summary = if archive.contents.truncated {
-        format!("{summary} · {}", tr!("only the first {n} entries", n = format::count(MAX_ENTRIES as u64)))
-    } else {
-        summary
-    };
-    // Name, folder, type, size, is a folder – made once per frame for the rows shown.
-    let rows: Rc<Vec<ArchiveRow>> = Rc::new(
-        archive
-            .order
-            .iter()
-            .map(|&ix| {
-                let e = &entries[ix];
-                let path = e.path.trim_end_matches('/');
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-                let kind = if e.is_dir { tr!("Folder").to_string() } else { kind_of(path).to_uppercase() };
-                let size = if e.is_dir { String::new() } else { format::bytes(e.size) };
-                (name.to_string().into(), folder.to_string().into(), kind.into(), size.into(), e.is_dir)
-            })
-            .collect(),
-    );
-    let (muted, fg, border, head_bg) = (theme.muted_foreground, theme.foreground, theme.border, theme.secondary);
-    let lines = crate::lines::enabled(cx);
-    let row_height = crate::zoom::scaled(ARCHIVE_ROW, cx);
-    let (kind_width, size_width) = (crate::zoom::scaled(72., cx), crate::zoom::scaled(84., cx));
-    // Head and rows leave the same room on the right, where the scrollbar
-    // lies over the rows, so the columns line up.
-    let scrollbar_room = crate::zoom::scaled(12., cx);
-    let hover = theme.list_hover;
-    let head = |id: &'static str, label: &'static str, by: SortBy, cx: &mut Context<PreviewPanel>| {
-        let arrow = (archive.sort == by).then_some(if archive.descending { "▼" } else { "▲" });
-        h_flex()
-            .id(id)
-            .h_full()
-            .px_2()
-            .gap_1()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(label)
-            .children(arrow.map(|a| div().text_color(fg).child(a)))
-            .on_click(cx.listener(move |this, _, _, cx| this.sort_archive(by, cx)))
-    };
-    let header = h_flex()
-        .w_full()
-        .h(row_height)
-        .pr(scrollbar_room)
-        .flex_shrink_0()
-        .text_xs()
-        .text_color(muted)
-        .bg(head_bg)
-        .border_b_1()
-        .border_color(border)
-        .child(head("archive-head-name", tr!("Name"), SortBy::Path, cx).flex_1().min_w(px(0.)))
-        .child(
-            head("archive-head-type", tr!("Type"), SortBy::Kind, cx)
-                .debug_selector(|| "archive-head-type".into())
-                .w(kind_width)
-                .flex_shrink_0(),
-        )
-        .child(
-            head("archive-head-size", tr!("Size"), SortBy::Size, cx)
-                .debug_selector(|| "archive-head-size".into())
-                .w(size_width)
-                .flex_shrink_0()
-                .justify_end(),
-        );
-    let count = rows.len();
-    let list = uniform_list("archive-entries", count, move |range: Range<usize>, _, _| {
-        range
-            .filter_map(|ix| rows.get(ix).cloned().map(|row| (ix, row)))
-            .map(|(ix, (name, folder, kind, size, is_dir))| {
-                // Full width: a row only as wide as its text would shift the columns.
-                h_flex()
-                    .id(("archive-row", ix))
-                    .debug_selector(move || format!("archive-row-{ix}"))
-                    .w_full()
-                    .h(row_height)
-                    .pr(scrollbar_room)
-                    .text_xs()
-                    .when(lines, |this| this.border_b_1().border_color(border.opacity(0.5)))
-                    .when(!lines && ix % 2 == 1, |this| this.bg(head_bg.opacity(0.35)))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .px_2()
-                            .gap_1p5()
-                            .child(Icon::new(if is_dir { IconName::Folder } else { IconName::File }).xsmall().text_color(muted))
-                            .child(div().flex_shrink_0().max_w(relative(0.7)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if is_dir { muted } else { fg }).child(name))
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(folder)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("archive-type-{ix}"))
-                            .w(kind_width)
-                            .flex_shrink_0()
-                            .px_2()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(muted)
-                            .child(kind),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("archive-size-{ix}"))
-                            .w(size_width)
-                            .flex_shrink_0()
-                            .px_2()
-                            .text_right()
-                            .text_color(muted)
-                            .child(size),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    })
-    .track_scroll(scroll)
-    .size_full();
-    v_flex()
-        .size_full()
-        .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
-        .child(header)
-        .child(div().id("archive-table").relative().flex_1().min_h_0().child(list).vertical_scrollbar(scroll))
-        .into_any_element()
+impl PreviewPanel {
+    /// An archive's entries as a table like the file list's; above it a
+    /// line with what it holds.
+    fn render_archive(&mut self, contents: Rc<Contents>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let table = match &self.archive_table {
+            Some(table) => table.clone(),
+            None => {
+                let table = cx.new(|cx| {
+                    TableState::new(ArchiveTable::default(), window, cx).row_selectable(false).col_selectable(false).col_movable(false)
+                });
+                // Widths dragged stay when the table reads its columns anew.
+                self._archive_widths = Some(cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
+                    if let TableEvent::ColumnWidthsChanged(widths) = event {
+                        table.update(cx, |t, _| t.delegate_mut().widths = widths.clone());
+                    }
+                }));
+                self.archive_table = Some(table.clone());
+                table
+            }
+        };
+        if !table.read(cx).delegate().shows(&contents) {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().set_contents(contents.clone());
+                t.refresh(cx);
+            });
+        }
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let entries = &contents.entries;
+        let files = entries.iter().filter(|e| !e.is_dir).count();
+        let bytes: u64 = entries.iter().map(|e| e.size).sum();
+        let summary = trn!(files, "{n} file, {size} unpacked", "{n} files, {size} unpacked", size = format::bytes(bytes));
+        let summary = if contents.truncated {
+            format!("{summary} · {}", tr!("only the first {n} entries", n = format::count(MAX_ENTRIES as u64)))
+        } else {
+            summary
+        };
+        let row = crate::zoom::scaled(ARCHIVE_ROW, cx);
+        v_flex()
+            .size_full()
+            .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
+            .child(div().id("archive-table").flex_1().min_h_0().text_xs().child(DataTable::new(&table).with_size(Size::Size(row))))
+            .into_any_element()
+    }
 }
 
 impl Focusable for PreviewPanel {
@@ -1176,6 +1033,11 @@ impl Render for PreviewPanel {
             _ => None,
         };
         let picture = picture.map(|path| self.render_picture(&path, &images, window, cx));
+        let archive = match &self.content {
+            Content::Archive(contents) => Some(contents.clone()),
+            _ => None,
+        };
+        let mut archive = archive.map(|contents| self.render_archive(contents, window, cx));
         let controls = self.render_controls(cx);
         // The lists the file shown is marked for, at the top left.
         let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_of(path), cx));
@@ -1293,7 +1155,7 @@ impl Render for PreviewPanel {
                     .child(canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .into_any_element()
             }
-            Content::Archive(archive) => render_archive(archive, &self.archive_scroll, cx),
+            Content::Archive(_) => archive.take().unwrap_or_else(|| div().into_any_element()),
             Content::Other(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let open = path.clone();
@@ -1408,7 +1270,7 @@ fn modified_of(path: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Form, Found, PreviewPanel, SETTLE, SortBy, decode, document_markdown, find, language_of, percent_decoded};
+    use super::{Content, Form, Found, PreviewPanel, SETTLE, decode, document_markdown, find, language_of, percent_decoded};
 
     /// What the preview reads at most, in these tests.
     const LIMIT: u64 = 4 * 1024 * 1024;
@@ -1666,10 +1528,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// An archive shows what it holds, as a table: sorted by name, a click
-    /// on a column's head sorts by it, another the other way.
+    /// An archive shows what it holds in a table like the file list's:
+    /// sorted by folder, a click on a title sorts by it (sizes largest
+    /// first), the cells line up under their titles, and a double-click on
+    /// a border fits the column (in a window never shown).
     #[gpui_kit::test]
     fn archives_list_their_entries(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point, px, size};
         let dir = std::env::temp_dir().join(format!("platzwart-preview-zip-{}", std::process::id()));
         let source = dir.join("inhalt");
         std::fs::create_dir_all(&source).unwrap();
@@ -1691,31 +1556,52 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(size(px(900.), px(500.)));
         panel.update(cx, |p, cx| p.show(Some(zip.clone()), false, cx));
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
-        let names = |p: &PreviewPanel| match &p.content {
-            Content::Archive(archive) => archive.order.iter().map(|&ix| archive.contents.entries[ix].path.clone()).collect::<Vec<_>>(),
-            _ => panic!("not an archive"),
+        assert!(panel.read_with(cx, |p, _| matches!(p.content, Content::Archive(_))), "an archive");
+        let names = |cx: &mut gpui_kit::VisualTestContext| {
+            panel.read_with(cx, |p, cx| p.archive_table.as_ref().expect("the table made").read(cx).delegate().paths())
         };
-        let first = panel.read_with(cx, |p, _| names(p));
+        let first = names(cx);
         assert!(first.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "{first:?}");
-        panel.update(cx, |p, cx| p.sort_archive(SortBy::Size, cx));
-        panel.update(cx, |p, cx| p.sort_archive(SortBy::Size, cx));
-        let by_size = panel.read_with(cx, |p, _| names(p));
-        assert_eq!(by_size[0], "inhalt/gross.bin", "largest first");
-        // Drawn: the head and the rows, in columns – whatever the names' lengths.
-        panel.update(cx, |_, cx| cx.notify());
+        let head = |cx: &mut gpui_kit::VisualTestContext, col: usize| {
+            let selector: &'static str = Box::leak(format!("archive-head-{col}").into_boxed_str());
+            cx.debug_bounds(selector).expect("title drawn")
+        };
+        let size_head = head(cx, 3);
+        cx.simulate_click(size_head.center(), Modifiers::none());
         cx.run_until_parked();
-        let row = cx.debug_bounds("archive-row-0").expect("rows drawn");
-        let (head_type, head_size) = (cx.debug_bounds("archive-head-type").unwrap(), cx.debug_bounds("archive-head-size").unwrap());
-        assert!(row.size.width > gpui_kit::px(300.), "a row spans the table: {row:?}");
-        let cells = [("archive-type-0", "archive-size-0"), ("archive-type-1", "archive-size-1"), ("archive-type-2", "archive-size-2")];
-        for (kind, size) in cells.into_iter().take(by_size.len()) {
-            let (kind_at, size_at) = (cx.debug_bounds(kind).unwrap(), cx.debug_bounds(size).unwrap());
-            assert_eq!(kind_at.origin.x, head_type.origin.x, "{kind}");
-            assert_eq!(size_at.right(), head_size.right(), "{size}");
+        let by_size = names(cx);
+        assert_eq!(by_size[0], "inhalt/gross.bin", "largest first");
+
+        // The cells line up under their titles, whatever the names' lengths.
+        for row in 0..by_size.len() {
+            let cell = |cx: &mut gpui_kit::VisualTestContext, col: usize| {
+                let selector: &'static str = Box::leak(format!("archive-cell-{row}-{col}").into_boxed_str());
+                cx.debug_bounds(selector).expect("cell drawn")
+            };
+            assert_eq!(cell(cx, 2).origin.x, head(cx, 2).origin.x, "type, row {row}");
+            // (The sorted title shares its cell with the arrow: the left edges.)
+            assert_eq!(cell(cx, 3).origin.x, head(cx, 3).origin.x, "size, row {row}");
         }
+
+        // A double-click on the border after "Name": as wide as the longest
+        // name needs – narrower here, and so again.
+        let fit = |cx: &mut gpui_kit::VisualTestContext| {
+            let border = point(head(cx, 1).left() - px(8.), head(cx, 1).center().y);
+            for click_count in 1..=2 {
+                cx.simulate_event(MouseDownEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false });
+                cx.simulate_event(MouseUpEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count });
+            }
+            cx.run_until_parked();
+            cx.debug_bounds("archive-cell-0-0").unwrap().size.width
+        };
+        let before = cx.debug_bounds("archive-cell-0-0").unwrap().size.width;
+        let fitted = fit(cx);
+        assert!(fitted < before, "narrower for short names: {before:?} → {fitted:?}");
+        assert_eq!(fit(cx), fitted, "fitted already");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

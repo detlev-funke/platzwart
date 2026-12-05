@@ -32,7 +32,7 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   search from several folders go together.
 - **Fitting a column:** A double-click on the border after a column's title
   makes the column just as wide as its widest entry and its title, as in
-  Explorer – in the file lists and in the rename preview.
+  Explorer – in the file lists, the rename preview and the archive preview.
 
 ### Changed
 
@@ -41,6 +41,10 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   was left, a folder without settings of its own shows details sorted by
   name. A flat list starts from its folder's view; what is chosen there
   stays there. The tile size still applies to all lists.
+- **Archive preview:** What an archive holds is shown in the same kind of
+  table as the file list: name, folder, type and size in columns of their
+  own; a click on a title sorts, the borders drag and double-click as there,
+  and the widths stay for the next archive.
 
 ### Fixed
 
