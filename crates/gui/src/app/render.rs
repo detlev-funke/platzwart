@@ -279,52 +279,13 @@ impl Platzwart {
 
     /// A chip in the search field: a click switches it off (and on), × removes it.
     pub(super) fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
-        let (color, icon) = match chip.kind {
-            ChipKind::Extension(_) => (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText),
-            ChipKind::Folder(_) => (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder),
-            ChipKind::Group(_) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType),
-            ChipKind::Own(_) => (hsla(0.38, 0.55, 0.42, 1.), IconName::Star),
-            ChipKind::List(_) => (chip_help::Look::List.color(), chip_help::Look::List.icon()),
-        };
-        let muted = cx.theme().muted_foreground;
-        let (on, explain) = (chip.on, chip.kind.explain());
-        h_flex()
-            .id(("search-chip", ix))
-            .flex_shrink_0()
-            .gap_1()
-            .pl_1()
-            .pr_0p5()
-            .rounded_md()
-            .border_1()
-            .text_xs()
-            .cursor_pointer()
-            .map(|this| {
-                if on {
-                    this.border_color(color.opacity(0.45)).bg(color.opacity(0.12))
-                } else {
-                    this.border_color(muted.opacity(0.3)).text_color(muted).line_through()
-                }
-            })
-            .tooltip(move |window, cx| {
-                let state = if on { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
-                gpui_kit::component::tooltip::Tooltip::new(format!("{explain}
-{state}")).build(window, cx)
-            })
+        let look = chip_help::Look::of(&chip.kind);
+        crate::chip::chip(("search-chip", ix), look, chip.kind.label(), chip.on, Some(chip.kind.explain().into()), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.search_bar.update(cx, |bar, cx| bar.toggle_chip(ix, cx))))
-            .child(Icon::new(icon).xsmall().text_color(if on { color } else { muted }))
-            .child(chip.kind.label())
-            .child(
-                div()
-                    .id(("search-chip-remove", ix))
-                    .px_0p5()
-                    .text_color(muted)
-                    .hover(|s| s.text_color(color))
-                    .child("×")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.search_bar.update(cx, |bar, cx| bar.remove_chip(ix, cx));
-                    })),
-            )
+            .child(crate::chip::remove_button(("search-chip-remove", ix), look.color(), cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.search_bar.update(cx, |bar, cx| bar.remove_chip(ix, cx));
+            })))
             .into_any_element()
     }
 

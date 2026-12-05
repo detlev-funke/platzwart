@@ -10,10 +10,10 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::chip::{self, Paint};
 use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
 use crate::search_chips::{self, Chip, ChipKind, ChipText as _};
 
@@ -196,20 +196,13 @@ impl SearchTerms {
     }
 
     fn render_term(&self, ix: usize, term: &Term, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (color, muted) = (theme.foreground, theme.muted_foreground);
-        let on = term.on;
-        chip_frame(("term", ix), on, color, muted)
+        // A term is of no kind: in the text's color, its symbol muted.
+        let color = cx.theme().foreground;
+        let what = Some(tr!("Search term – one of them is enough").into());
+        chip::chip(("term", ix), Paint::new(color, IconName::Search).muted_symbol(), term.text.clone(), term.on, what, cx)
             .debug_selector(move || format!("term-{ix}"))
-            .tooltip(move |window, cx| {
-                let state = if on { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
-                let text = format!("{}\n{state}", tr!("Search term – one of them is enough"));
-                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
-            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
-            .child(Icon::new(IconName::Search).xsmall().text_color(muted))
-            .child(term.text.clone())
-            .child(remove_button(("term-remove", ix), muted, color).on_click(cx.listener(move |this, _, _, cx| {
+            .child(chip::remove_button(("term-remove", ix), color, cx).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.remove(ix, cx);
             })))
@@ -219,18 +212,10 @@ impl SearchTerms {
     /// The search field's chip `ix`, as it looks there.
     fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
         let look = chip_help::Look::of(&chip.kind);
-        let (color, muted) = (look.color(), cx.theme().muted_foreground);
-        let (on, explain) = (chip.on, chip.kind.explain());
-        chip_frame(("term-chip", ix), on, color, muted)
+        chip::chip(("term-chip", ix), look, chip.kind.label(), chip.on, Some(chip.kind.explain().into()), cx)
             .debug_selector(move || format!("term-chip-{ix}"))
-            .tooltip(move |window, cx| {
-                let state = if on { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
-                gpui_kit::component::tooltip::Tooltip::new(format!("{explain}\n{state}")).build(window, cx)
-            })
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchTermsEvent::ToggleChip(ix))))
-            .child(Icon::new(look.icon()).xsmall().text_color(if on { color } else { muted }))
-            .child(chip.kind.label())
-            .child(remove_button(("term-chip-remove", ix), muted, color).on_click(cx.listener(move |_, _, _, cx| {
+            .child(chip::remove_button(("term-chip-remove", ix), look.color(), cx).on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 cx.emit(SearchTermsEvent::RemoveChip(ix));
             })))
@@ -241,31 +226,6 @@ impl SearchTerms {
     fn terms(&self) -> Vec<(String, bool)> {
         self.terms.iter().map(|t| (t.text.clone(), t.on)).collect()
     }
-}
-
-/// A chip's frame: colored when on, struck through when off.
-fn chip_frame(id: impl Into<ElementId>, on: bool, color: Hsla, muted: Hsla) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_shrink_0()
-        .gap_1()
-        .pl_1()
-        .pr_0p5()
-        .rounded_md()
-        .border_1()
-        .text_xs()
-        .cursor_pointer()
-        .map(|this| {
-            if on {
-                this.border_color(color.opacity(0.45)).bg(color.opacity(0.08))
-            } else {
-                this.border_color(muted.opacity(0.3)).text_color(muted).line_through()
-            }
-        })
-}
-
-fn remove_button(id: impl Into<ElementId>, muted: Hsla, color: Hsla) -> Stateful<Div> {
-    div().id(id).px_0p5().text_color(muted).hover(move |s| s.text_color(color)).child("×")
 }
 
 impl Render for SearchTerms {

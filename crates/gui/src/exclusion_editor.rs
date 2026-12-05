@@ -13,7 +13,6 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -23,7 +22,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::{ExclusionKind, Exclusions};
 
-use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
+use crate::chip::{self, Paint};
+use crate::chip_help::{self, ChipHelp, ChipHelpEvent, Look};
 use crate::search_chips::{self, ChipKind, ChipText as _};
 use platzwart_core::{format, settings};
 
@@ -443,71 +443,44 @@ impl ExclusionEditor {
     }
 
     fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
-        let (color, icon, label, what) = match &chip.kind {
-            Kind::Plain(ExclusionKind::Folder, value) => {
-                (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{value}/"), tr!("{kind} – click to change the type", kind = tr!("Folder")))
+        // Colors and symbols as in the search field (see `Look`).
+        let (paint, label, what): (Paint, String, String) = match &chip.kind {
+            Kind::Plain(kind, value) => {
+                let (look, label, name) = match kind {
+                    ExclusionKind::Folder => (Look::Folder, format!("{value}/"), tr!("Folder")),
+                    ExclusionKind::File => (Look::File, value.clone(), tr!("File")),
+                    ExclusionKind::Extension => (Look::Extension, format!("*.{value}"), tr!("Extension")),
+                };
+                (look.into(), label, tr!("{kind} – click to change the type", kind = name))
             }
-            Kind::Plain(ExclusionKind::File, value) => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, value.clone(), tr!("{kind} – click to change the type", kind = tr!("File"))),
-            Kind::Plain(ExclusionKind::Extension, value) => {
-                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{value}"), tr!("{kind} – click to change the type", kind = tr!("Extension")))
-            }
-            Kind::Search(list @ ChipKind::List(_)) => (chip_help::Look::List.color(), chip_help::Look::List.icon(), list.label(), list.explain()),
+            // A group of one's own that is gone: red, as a warning.
             Kind::Search(ChipKind::Own(name)) if !search_chips::own_group_exists(name) => (
-                hsla(0.0, 0.6, 0.5, 1.),
-                IconName::FileType,
+                Paint::new(hsla(0.0, 0.6, 0.5, 1.), Look::Own.icon()),
                 format!("@{name}"),
                 tr!("No search group of this name (any more)").to_string(),
             ),
-            Kind::Search(group) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType, group.label(), group.explain()),
+            Kind::Search(kind) => (Look::of(kind).into(), kind.label(), kind.explain()),
         };
-        let muted = cx.theme().muted_foreground;
-        let enabled = chip.enabled;
-        h_flex()
-            .id(("chip", ix))
-            .gap_1()
-            .pl_1()
-            .pr_0p5()
-            .rounded_md()
-            .border_1()
-            .text_xs()
-            .cursor_pointer()
-            .map(|this| {
-                if enabled {
-                    this.border_color(color.opacity(0.45)).bg(color.opacity(0.12))
-                } else {
-                    this.border_color(muted.opacity(0.3)).text_color(muted).line_through()
-                }
-            })
-            .tooltip(move |window, cx| {
-                let text = if enabled { tr!("On – click to switch off") } else { tr!("Off – click to switch on") };
-                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
-            })
+        let color = paint.color;
+        // The symbol switches the kind.
+        let cycle = cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.cycle(ix, cx);
+        });
+        let symbol = move |icon: Icon| {
+            div()
+                .id(("chip-kind", ix))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(what.clone()).build(window, cx))
+                .child(icon)
+                .on_click(cycle)
+                .into_any_element()
+        };
+        chip::chip_with_symbol(("chip", ix), paint, label, chip.enabled, None, symbol, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
-            .child(
-                div()
-                    .id(("chip-kind", ix))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(what.clone()).build(window, cx)
-                    })
-                    .child(Icon::new(icon).xsmall().text_color(if enabled { color } else { muted }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.cycle(ix, cx);
-                    })),
-            )
-            .child(label)
-            .child(
-                div()
-                    .id(("chip-remove", ix))
-                    .px_0p5()
-                    .text_color(muted)
-                    .hover(|s| s.text_color(color))
-                    .child("×")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove(ix, cx);
-                    })),
-            )
+            .child(chip::remove_button(("chip-remove", ix), color, cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.remove(ix, cx);
+            })))
             .into_any_element()
     }
 }
