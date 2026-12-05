@@ -193,7 +193,9 @@ pub type DropHandler = Rc<dyn Fn(DropTarget, Vec<PathBuf>, &mut Window, &mut App
 /// The name to show for an entry: the tree's display name, with the
 /// virtual root ("This PC") in the UI language.
 pub fn display_name<'a>(tree: &'a TreeView, id: NodeId) -> &'a str {
-    if id != tree.root() {
+    if Some(id) == tree.network() {
+        tr!("Network")
+    } else if id != tree.root() {
         tree.display_name(id)
     } else if cfg!(windows) {
         tr!("This PC")
@@ -207,6 +209,12 @@ pub fn type_name(tree: &TreeView, id: NodeId) -> String {
     let node = tree.node(id);
     if id == tree.root() {
         return String::new();
+    }
+    match tree.network_depth(id) {
+        Some(0) => return tr!("Network").into(),
+        Some(1) => return tr!("Computer").into(),
+        Some(2) => return tr!("Shared folder").into(),
+        _ => {}
     }
     if node.parent == tree.root() {
         return tr!("Drive").into();
@@ -260,6 +268,12 @@ pub fn icon_for(tree: &TreeView, id: NodeId, expanded: bool) -> IconName {
     let node = tree.node(id);
     if id == tree.root() {
         return IconName::Monitor;
+    }
+    match tree.network_depth(id) {
+        Some(0) => return IconName::Network,
+        Some(1) => return IconName::Server,
+        Some(2) => return IconName::FolderRoot,
+        _ => {}
     }
     if node.parent == tree.root() {
         return IconName::HardDrive;

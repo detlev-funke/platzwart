@@ -378,9 +378,9 @@ impl FilesPanel {
                 tr!("Points to {path}", path = target.display())
             } else if let Some(same) = &drive.same_volume_as {
                 tr!("Same drive as {drive}", drive = same.display())
-            } else if drive.kind == DriveKind::Network {
-                tr!("Network drive – not scanned").to_string()
-            } else if let Some(node) = node.filter(|_| drive.scanned()) {
+            } else if drive.kind == DriveKind::Network && node.is_none_or(|n| tree.node(n).on_demand) {
+                tr!("Network drive – read when opened").to_string()
+            } else if let Some(node) = node.filter(|&n| drive.scanned() || drive.kind == DriveKind::Network && !tree.node(n).on_demand) {
                 let scanned = tree.node(node);
                 trn!(
                     scanned.files,
@@ -445,6 +445,40 @@ impl FilesPanel {
                 })
         });
 
+        // The network: its computers and their shares, read when opened.
+        let network = tree.network().map(|node| {
+            h_flex()
+                .id("network")
+                .debug_selector(|| "network".into())
+                .w(px(300.))
+                .p_2()
+                .gap_3()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .when(list.is_selected(node), |this| this.bg(theme.list_active))
+                .child(Icon::new(IconName::Network).size(px(36.)).text_color(theme.muted_foreground))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap_1()
+                        .child(div().text_sm().child(tr!("Network")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("Computers and shared folders nearby"))),
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        this.run(Command::Open, node, window, cx);
+                        return;
+                    }
+                    this.table.update(cx, |t, cx| {
+                        t.focus_handle(cx).focus(window, cx);
+                        t.delegate_mut().click(node, event.modifiers());
+                        cx.notify();
+                    });
+                }))
+        });
+
         v_flex()
             .id("this-pc")
             .size_full()
@@ -458,6 +492,9 @@ impl FilesPanel {
                     .child(tr!("Devices and drives ({n})", n = self.drives.len())),
             )
             .child(h_flex().flex_wrap().gap_3().children(tiles))
+            .when_some(network, |this, network| {
+                this.child(div().text_sm().text_color(theme.primary).child(tr!("Network"))).child(h_flex().flex_wrap().gap_3().child(network))
+            })
             .into_any_element()
     }
 }

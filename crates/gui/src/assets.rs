@@ -44,6 +44,7 @@ gpui_kit::assets::icon_assets!(
         FolderInput,
         GitBranch,
         FolderOpen,
+        FolderRoot,
         FolderSearch,
         Funnel,
         Grip,

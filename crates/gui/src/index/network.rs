@@ -1,0 +1,485 @@
+//! The network in the index (see `platzwart_core::network`): finds the
+//! computers and their shares on threads of their own and puts them into
+//! the tree, reads the folders there one level at a time when they are
+//! opened, and follows a typed UNC path step by step until its folder is in
+//! the tree – or says why it cannot be reached.
+//!
+//! What asks the network and what reads a folder can be swapped (tests do
+//! that: they never touch the network).
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use platzwart_core::network::{self, UncPath};
+use platzwart_core::{DirState, FsTree, NodeId, Scanner, scan};
+
+/// A question to the network, answered on a thread of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ask {
+    /// The computers in the network.
+    Computers,
+    /// The shares of a computer.
+    Shares(String),
+    /// Whether `\\server\share` is there (one not listed: hidden, or typed).
+    Share(String, String),
+}
+
+/// The answer to an [`Ask`].
+#[derive(Debug)]
+pub enum Found {
+    Computers(Vec<String>),
+    Shares(String, Result<Vec<String>, String>),
+    Share(String, String, Result<(), String>),
+}
+
+/// A place in the network that could not be reached: why (the system's
+/// words), or `None` if it is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    pub path: PathBuf,
+    pub error: Option<String>,
+}
+
+/// Asks the network (on a thread of its own), answers through the sender.
+pub type Asker = Box<dyn Fn(Ask, Sender<Found>)>;
+/// Reads a folder that waits to be opened (see `scan::list_on_demand`).
+pub type Lister = Box<dyn Fn(&mut FsTree, NodeId) -> Option<Scanner>>;
+
+/// How far the search for computers is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    NotYet,
+    Running,
+    Done,
+}
+
+pub struct Network {
+    tx: Sender<Found>,
+    rx: Receiver<Found>,
+    ask: Asker,
+    list: Lister,
+    /// Questions asked and not answered yet (names in lower case).
+    open: HashSet<Ask>,
+    /// The computers were looked for (once; F5 looks again).
+    searched: bool,
+    /// Computers whose shares were listed (lower case).
+    listed: HashSet<String>,
+    /// Paths to go to, not in the tree yet.
+    wanted: Vec<UncPath>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Network {
+    /// Asks the real network – except in tests, where nothing is asked.
+    pub fn new() -> Self {
+        if cfg!(test) {
+            Self::with(Box::new(|_, _| {}), Box::new(|_, _| None))
+        } else {
+            Self::with(Box::new(ask_in_background), Box::new(|tree, node| scan::list_on_demand(tree, &[node])))
+        }
+    }
+
+    pub fn with(ask: Asker, list: Lister) -> Self {
+        let (tx, rx) = channel();
+        Self { tx, rx, ask, list, open: HashSet::new(), searched: false, listed: HashSet::new(), wanted: Vec::new() }
+    }
+
+    pub fn search(&self) -> Search {
+        if self.open.contains(&Ask::Computers) {
+            Search::Running
+        } else if self.searched {
+            Search::Done
+        } else {
+            Search::NotYet
+        }
+    }
+
+    /// Whether a question is still out (or a path still looked for).
+    pub fn busy(&self) -> bool {
+        !self.open.is_empty() || !self.wanted.is_empty()
+    }
+
+    fn ask(&mut self, question: Ask) {
+        let key = match &question {
+            Ask::Computers => Ask::Computers,
+            Ask::Shares(server) => Ask::Shares(server.to_lowercase()),
+            Ask::Share(server, share) => Ask::Share(server.to_lowercase(), share.to_lowercase()),
+        };
+        if self.open.insert(key) {
+            (self.ask)(question, self.tx.clone());
+        }
+    }
+
+    /// `node` was opened or unfolded: the network looks for its computers
+    /// (the first time), a computer for its shares, a folder waiting to be
+    /// read is read – with the scanner returned.
+    pub fn open(&mut self, tree: &mut FsTree, node: NodeId) -> Option<Scanner> {
+        match tree.network_depth(node) {
+            Some(0) => {
+                if !self.searched {
+                    self.searched = true;
+                    self.ask(Ask::Computers);
+                }
+                None
+            }
+            Some(1) => {
+                let server = tree.name(node).to_string();
+                if !self.listed.contains(&server.to_lowercase()) {
+                    self.ask(Ask::Shares(server));
+                }
+                None
+            }
+            _ if tree.node(node).on_demand => (self.list)(tree, node),
+            _ => None,
+        }
+    }
+
+    /// F5 on `node`: the network looks for computers again, a computer for
+    /// its shares. `false` for anything else (read again like any folder).
+    pub fn refresh(&mut self, tree: &FsTree, node: NodeId) -> bool {
+        match tree.network_depth(node) {
+            Some(0) => {
+                self.searched = true;
+                self.ask(Ask::Computers);
+                true
+            }
+            Some(1) => {
+                self.ask(Ask::Shares(tree.name(node).to_string()));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Go to `path`: what is missing on the way is looked for, step by
+    /// step (see [`Network::apply`]).
+    pub fn reach(&mut self, tree: &mut FsTree, path: UncPath) -> (Vec<Scanner>, Vec<Trouble>) {
+        if !self.wanted.contains(&path) {
+            self.wanted.push(path);
+        }
+        self.advance(tree)
+    }
+
+    /// Puts what the network answered into `tree` and goes on towards the
+    /// paths wanted. Returns the scanners started and what cannot be reached.
+    pub fn apply(&mut self, tree: &mut FsTree) -> (Vec<Scanner>, Vec<Trouble>) {
+        let mut troubles = Vec::new();
+        while let Ok(found) = self.rx.try_recv() {
+            match found {
+                Found::Computers(names) => {
+                    self.open.remove(&Ask::Computers);
+                    if let Some(network) = tree.network() {
+                        tree.add_on_demand(network, &names);
+                        respell(tree, network, &names);
+                    }
+                }
+                Found::Shares(server, result) => {
+                    self.open.remove(&Ask::Shares(server.to_lowercase()));
+                    match result {
+                        Ok(shares) => {
+                            self.listed.insert(server.to_lowercase());
+                            if let Some(computer) = computer(tree, &server) {
+                                tree.add_on_demand(computer, &shares);
+                                respell(tree, computer, &shares);
+                            }
+                        }
+                        Err(error) => troubles.push(Trouble { path: PathBuf::from(format!(r"\\{server}")), error: Some(error) }),
+                    }
+                }
+                Found::Share(server, share, result) => {
+                    self.open.remove(&Ask::Share(server.to_lowercase(), share.to_lowercase()));
+                    match result {
+                        Ok(()) => {
+                            if let Some(computer) = computer(tree, &server) {
+                                tree.add_on_demand(computer, &[share]);
+                            }
+                        }
+                        Err(error) => {
+                            troubles.push(Trouble { path: PathBuf::from(format!(r"\\{server}\{share}")), error: Some(error) })
+                        }
+                    }
+                }
+            }
+        }
+        // What lies below a place that cannot be reached is not looked for.
+        self.wanted.retain(|w| !troubles.iter().any(|t| below(w, &t.path)));
+        let (scanners, more) = self.advance(tree);
+        troubles.extend(more);
+        (scanners, troubles)
+    }
+
+    fn advance(&mut self, tree: &mut FsTree) -> (Vec<Scanner>, Vec<Trouble>) {
+        let (mut scanners, mut troubles) = (Vec::new(), Vec::new());
+        for path in std::mem::take(&mut self.wanted) {
+            loop {
+                match self.step(tree, &path) {
+                    Step::Again => continue,
+                    Step::Wait(scanner) => {
+                        scanners.extend(scanner);
+                        self.wanted.push(path);
+                    }
+                    Step::There => {}
+                    Step::Missing => troubles.push(Trouble { path: path.path(), error: None }),
+                }
+                break;
+            }
+        }
+        (scanners, troubles)
+    }
+
+    /// One step towards `path`: what is missing first is looked for.
+    fn step(&mut self, tree: &mut FsTree, path: &UncPath) -> Step {
+        let Some(mut id) = tree.network() else { return Step::Missing };
+        for (depth, part) in path.parts().iter().enumerate() {
+            let key = part.to_lowercase();
+            if let Some(child) = tree.live_children(id).find(|&c| tree.name(c).to_lowercase() == key) {
+                id = child;
+                continue;
+            }
+            let node = tree.node(id);
+            return match depth {
+                // The computer: whether the share is there tells it, too (a
+                // computer may not list its shares to everyone).
+                0 => {
+                    match path.share() {
+                        Some(share) => self.ask(Ask::Share(part.clone(), share.to_string())),
+                        None => self.ask(Ask::Shares(part.clone())),
+                    }
+                    Step::Wait(None)
+                }
+                // A share it does not list (hidden, or not listed yet).
+                1 => {
+                    self.ask(Ask::Share(tree.name(id).to_string(), part.clone()));
+                    Step::Wait(None)
+                }
+                // A folder: the one above it is read first.
+                _ if node.on_demand => {
+                    let scanner = (self.list)(tree, id);
+                    let id = tree.moved(id).unwrap_or(id);
+                    match scanner {
+                        Some(scanner) => Step::Wait(Some(scanner)),
+                        // Read at once: on to the next folder.
+                        None if !tree.node(id).on_demand && tree.node(id).state != DirState::Pending => Step::Again,
+                        // Cannot be read (gone meanwhile).
+                        None if tree.node(id).on_demand => Step::Missing,
+                        None => Step::Wait(None),
+                    }
+                }
+                _ if node.state == DirState::Pending => Step::Wait(None),
+                _ => Step::Missing,
+            };
+        }
+        Step::There
+    }
+}
+
+enum Step {
+    /// Something on the way is looked for (maybe read by this scanner).
+    Wait(Option<Scanner>),
+    /// Something on the way was read at once: the next step can follow.
+    Again,
+    There,
+    Missing,
+}
+
+/// The computer `server` in the tree – put there if it is not yet.
+fn computer(tree: &mut FsTree, server: &str) -> Option<NodeId> {
+    let network = tree.network()?;
+    tree.add_on_demand(network, &[server.to_string()]).first().copied()
+}
+
+/// Names as the network spells them: a typed `nas` becomes `NAS` once the
+/// network lists it so.
+fn respell(tree: &mut FsTree, parent: NodeId, names: &[String]) {
+    let children: Vec<NodeId> = tree.live_children(parent).collect();
+    for name in names {
+        let key = name.to_lowercase();
+        if let Some(&child) = children.iter().find(|&&c| tree.name(c).to_lowercase() == key && tree.name(c) != name) {
+            tree.rename(child, name);
+        }
+    }
+}
+
+/// Whether `path` is `place` or lies below it (case does not count).
+pub fn below(path: &UncPath, place: &std::path::Path) -> bool {
+    let Some(place) = UncPath::parse(&place.to_string_lossy()) else { return false };
+    place.parts().len() <= path.parts().len()
+        && place.parts().iter().zip(path.parts()).all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+}
+
+/// The real network, on a thread of its own per question.
+fn ask_in_background(question: Ask, tx: Sender<Found>) {
+    let _ = std::thread::Builder::new().name("platzwart-network".into()).spawn(move || {
+        let found = match question {
+            Ask::Computers => {
+                Found::Computers(network::computer_names(platzwart_shell::network_entries().unwrap_or_default()))
+            }
+            Ask::Shares(server) => {
+                let shares = platzwart_shell::network_shares(&server).map(network::tidy_names).map_err(|e| e.to_string());
+                Found::Shares(server, shares)
+            }
+            Ask::Share(server, share) => {
+                let there = match std::fs::metadata(format!(r"\\{server}\{share}")) {
+                    Ok(meta) if meta.is_dir() => Ok(()),
+                    Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::NotADirectory).to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                Found::Share(server, share, there)
+            }
+        };
+        let _ = tx.send(found);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use platzwart_core::network::NETWORK;
+    use platzwart_core::scan::{Entry, Listing};
+    use platzwart_core::NodeKind;
+
+    use super::*;
+
+    /// A network of one computer, NAS, with the shares Daten and Fotos
+    /// (and a hidden one, Admin$), answering at once; every question is
+    /// noted. Folders are "read" from a fixed list.
+    fn fake(asked: Rc<RefCell<Vec<Ask>>>) -> Network {
+        let ask: Asker = Box::new(move |question, tx| {
+            asked.borrow_mut().push(question.clone());
+            let nas = |s: &str| s.eq_ignore_ascii_case("NAS");
+            let found = match question {
+                Ask::Computers => Found::Computers(vec!["NAS".into(), "PC".into()]),
+                Ask::Shares(s) if nas(&s) => Found::Shares(s, Ok(vec!["Daten".into(), "Fotos".into()])),
+                Ask::Shares(s) => Found::Shares(s, Err("Der Netzwerkpfad wurde nicht gefunden.".into())),
+                Ask::Share(s, share) if nas(&s) && ["daten", "fotos", "admin$"].contains(&share.to_lowercase().as_str()) => {
+                    Found::Share(s, share, Ok(()))
+                }
+                Ask::Share(s, share) => Found::Share(s, share, Err("Zugriff verweigert".into())),
+            };
+            tx.send(found).unwrap();
+        });
+        let list: Lister = Box::new(|tree, node| {
+            let token = tree.list_on_demand(node)?;
+            let dir = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None };
+            let entries = match tree.name(node).to_lowercase().as_str() {
+                "daten" => vec![dir("Projekte"), dir("Archiv")],
+                "projekte" => vec![dir("2024")],
+                _ => Vec::new(),
+            };
+            tree.apply(Listing { token, entries, errors: 0, relist: false });
+            None
+        });
+        Network::with(ask, list)
+    }
+
+    fn tree() -> FsTree {
+        FsTree::with_on_demand([], [(Path::new(NETWORK), "Network", true)])
+    }
+
+    fn unc(text: &str) -> UncPath {
+        UncPath::parse(text).unwrap()
+    }
+
+    /// A typed path is followed step by step: the share asked for by name,
+    /// then each folder read in turn, until it is in the tree.
+    #[test]
+    fn a_typed_path_is_followed_into_the_tree() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone());
+        let mut tree = tree();
+        let (_, troubles) = network.reach(&mut tree, unc(r"\\nas\daten\projekte\2024"));
+        assert!(troubles.is_empty());
+        assert_eq!(*asked.borrow(), [Ask::Share("nas".into(), "daten".into())]);
+        assert!(network.busy());
+        // The answer: the computer and the share come; the folders are read.
+        let (_, troubles) = network.apply(&mut tree);
+        assert!(troubles.is_empty(), "{troubles:?}");
+        let found = tree.find_path(Path::new(r"\\NAS\Daten\Projekte\2024")).expect("in the tree");
+        assert!(tree.node(found).on_demand, "opened, it is read in turn");
+        assert!(!network.busy());
+        // The computer's other shares were not asked for: opening it does
+        // (and the share typed in lower case is now spelled as listed).
+        let nas = tree.find_path(Path::new(r"\\nas")).unwrap();
+        network.open(&mut tree, nas);
+        network.apply(&mut tree);
+        let nas = tree.find_path(Path::new(r"\\nas")).unwrap();
+        assert_eq!(tree.live_children(nas).map(|c| tree.name(c).to_string()).collect::<Vec<_>>(), ["Daten", "Fotos"]);
+        // Once listed, they are not asked for again.
+        let nas = tree.find_path(Path::new(r"\\nas")).unwrap();
+        network.open(&mut tree, nas);
+        assert_eq!(asked.borrow().iter().filter(|a| matches!(a, Ask::Shares(_))).count(), 1);
+        // A hidden share, by name.
+        network.reach(&mut tree, unc(r"\\NAS\Admin$"));
+        network.apply(&mut tree);
+        assert!(tree.find_path(Path::new(r"\\nas\admin$")).is_some());
+    }
+
+    /// What cannot be reached says so, with the system's words – or that it
+    /// is not there; the search for it ends.
+    #[test]
+    fn what_cannot_be_reached_says_why() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone());
+        let mut tree = tree();
+        network.reach(&mut tree, unc(r"\\Gibtsnicht"));
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\Gibtsnicht".into(), error: Some("Der Netzwerkpfad wurde nicht gefunden.".into()) }]);
+        assert!(tree.find_path(Path::new(r"\\Gibtsnicht")).is_none(), "no computer that is not there");
+        network.reach(&mut tree, unc(r"\\NAS\Geheim\x"));
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Zugriff verweigert".into()) }]);
+        // The share is there, the folder not.
+        network.reach(&mut tree, unc(r"\\NAS\Daten\Nix"));
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Daten\Nix".into(), error: None }]);
+        assert!(!network.busy());
+    }
+
+    /// The network looks for its computers once when opened, again on F5;
+    /// a computer for its shares.
+    #[test]
+    fn computers_and_shares_when_opened() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone());
+        let mut tree = tree();
+        let net = tree.network().unwrap();
+        assert_eq!(network.search(), Search::NotYet);
+        network.open(&mut tree, net);
+        assert_eq!(network.search(), Search::Running);
+        network.open(&mut tree, net);
+        assert_eq!(*asked.borrow(), [Ask::Computers], "asked once");
+        network.apply(&mut tree);
+        assert_eq!(network.search(), Search::Done);
+        assert_eq!(tree.live_children(net).map(|c| tree.name(c).to_string()).collect::<Vec<_>>(), ["NAS", "PC"]);
+        network.open(&mut tree, net);
+        assert_eq!(asked.borrow().len(), 1, "not again when opened");
+        assert!(network.refresh(&tree, net), "F5 looks again");
+        assert_eq!(asked.borrow().len(), 2);
+        network.apply(&mut tree);
+        // A computer that does not answer: its shares cannot be listed.
+        let pc = tree.find_path(Path::new(r"\\PC")).unwrap();
+        network.open(&mut tree, pc);
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles.len(), 1);
+        assert_eq!(troubles[0].path, Path::new(r"\\PC"));
+        // A share opened: its folders, one level.
+        let nas = tree.find_path(Path::new(r"\\NAS")).unwrap();
+        network.open(&mut tree, nas);
+        network.apply(&mut tree);
+        let daten = tree.find_path(Path::new(r"\\NAS\Daten")).unwrap();
+        assert!(!network.refresh(&tree, daten), "a share is read again like a folder");
+        network.open(&mut tree, daten);
+        let projekte = tree.find_path(Path::new(r"\\NAS\Daten\Projekte")).unwrap();
+        assert!(tree.node(projekte).on_demand);
+        assert!(tree.live_children(projekte).next().is_none());
+    }
+}

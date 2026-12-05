@@ -1,6 +1,11 @@
 //! The index of all drives: one per process, shared by all its windows.
 //! It holds the tree and the scans filling it; each window sees the tree
 //! through a lens of its own (what its exclusions leave out).
+//!
+//! Network drives and the network are read only when opened (see
+//! [`Index::open`] and [`network`]).
+
+pub mod network;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,9 +13,11 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use platzwart_core::browse::{self, DriveInfo};
+use platzwart_core::network::UncPath;
 use platzwart_core::{ALL, FsTree, LensId, NodeId, Scanner, scan};
 
 use crate::model::SharedTree;
+use network::{Network, Search, Trouble};
 
 /// How often scan results are put into the tree.
 const TICK: Duration = Duration::from_millis(150);
@@ -31,6 +38,8 @@ pub struct Index {
     scan_cancelled: bool,
     /// The last lens handed out.
     last_lens: LensId,
+    /// The computers and shares of the network, found in the background.
+    network: Network,
     _ticker: Task<()>,
 }
 
@@ -38,6 +47,10 @@ pub struct Index {
 pub struct NewTree;
 
 impl EventEmitter<NewTree> for Index {}
+
+/// A place in the network that cannot be reached (see
+/// [`Index::reach`]); the windows that wanted it say so.
+impl EventEmitter<Trouble> for Index {}
 
 struct Shared(Entity<Index>);
 
@@ -59,7 +72,7 @@ impl Index {
         let ticker = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |this, _| this.drain()).is_err() {
+                if this.update(cx, |this, cx| this.drain(cx)).is_err() {
                     break;
                 }
             }
@@ -73,6 +86,7 @@ impl Index {
             scan_time: None,
             scan_cancelled: false,
             last_lens: ALL,
+            network: Network::new(),
             _ticker: ticker,
         };
         // Tests give a tree of their own (see `replace`).
@@ -111,7 +125,9 @@ impl Index {
         self.drives = browse::drives();
         let (roots, excluded) = browse::scan_roots();
         self.scanned_drives = roots.len();
-        let (tree, scanner) = scan::start(roots, excluded);
+        // Network drives and the network: read when opened.
+        let on_demand = browse::on_demand_roots(&self.drives);
+        let (tree, scanner) = scan::start_with(roots, on_demand, excluded);
         self.replace(tree, cx);
         self.main_scan = Some(scanner);
     }
@@ -119,6 +135,7 @@ impl Index {
     /// Takes `tree` instead of the one there was; the windows follow.
     pub fn replace(&mut self, tree: FsTree, cx: &mut Context<Self>) {
         self.tree = Rc::new(RefCell::new(tree));
+        self.network = Network::new();
         self.rescans.clear();
         self.scan_time = None;
         self.scan_cancelled = false;
@@ -136,13 +153,54 @@ impl Index {
         }
     }
 
-    /// Reads these folders of `tree` again – if it still is the tree.
+    /// Reads these folders of `tree` again – if it still is the tree. In the
+    /// network, the network itself looks for computers again and a
+    /// computer for its shares; a folder not read yet is read now.
     pub fn rescan(&mut self, tree: &SharedTree, dirs: &[NodeId]) {
-        if self.holds(tree)
-            && let Some(scanner) = scan::rescan(&mut self.tree.borrow_mut(), dirs)
-        {
-            self.rescans.push(scanner);
+        if !self.holds(tree) {
+            return;
         }
+        let mut whole = self.tree.borrow_mut();
+        let mut rest = Vec::new();
+        for &dir in dirs {
+            if self.network.refresh(&whole, dir) {
+                continue;
+            }
+            if whole.node(dir).on_demand {
+                self.rescans.extend(self.network.open(&mut whole, dir));
+            } else {
+                rest.push(dir);
+            }
+        }
+        self.rescans.extend(scan::rescan(&mut whole, &rest));
+    }
+
+    /// `node` of `tree` was opened (or unfolded): a network drive or a
+    /// folder in the network is read now if it waits for that, the network
+    /// looks for its computers, a computer for its shares.
+    pub fn open(&mut self, tree: &SharedTree, node: NodeId) {
+        if self.holds(tree) {
+            let scanner = self.network.open(&mut self.tree.borrow_mut(), node);
+            self.rescans.extend(scanner);
+        }
+    }
+
+    /// Goes to `path` in the network: what is missing on the way is looked
+    /// for (a window waits for the folder to show up in the tree). What
+    /// cannot be reached comes as a [`Trouble`].
+    pub fn reach(&mut self, tree: &SharedTree, path: UncPath, cx: &mut Context<Self>) {
+        if self.holds(tree) {
+            let (scanners, troubles) = self.network.reach(&mut self.tree.borrow_mut(), path);
+            self.rescans.extend(scanners);
+            for trouble in troubles {
+                cx.emit(trouble);
+            }
+        }
+    }
+
+    /// How far the search for the network's computers is (in this process).
+    pub fn network_search(cx: &App) -> Search {
+        cx.try_global::<Shared>().map_or(Search::NotYet, |shared| shared.0.read(cx).network.search())
     }
 
     /// Lists `dirs` again, their own entries only: something changed there
@@ -155,9 +213,14 @@ impl Index {
         }
     }
 
-    /// Puts what the scans found meanwhile into the tree.
-    fn drain(&mut self) {
+    /// Puts what the scans and the network found meanwhile into the tree.
+    fn drain(&mut self, cx: &mut Context<Self>) {
         let tree = self.tree.clone();
+        let (scanners, troubles) = self.network.apply(&mut tree.borrow_mut());
+        self.rescans.extend(scanners);
+        for trouble in troubles {
+            cx.emit(trouble);
+        }
         if let Some(scanner) = &mut self.main_scan
             && scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET)
         {
@@ -171,7 +234,7 @@ impl Index {
 
     /// Scans running (also of single folders).
     pub fn busy(&self) -> bool {
-        self.main_scan.is_some() || !self.rescans.is_empty()
+        self.main_scan.is_some() || !self.rescans.is_empty() || self.network.busy()
     }
 
     /// How long the scan of all drives has been running, while it does.

@@ -24,6 +24,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_archive::{ArchiveSpec, Progress as ArchiveProgress};
 use platzwart_core::browse::{self, DriveInfo};
+use platzwart_core::network::UncPath;
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
 use platzwart_core::watch::{Change, Watcher};
@@ -45,6 +46,7 @@ use crate::file_list::{FileList, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};
+use crate::index::network::Trouble;
 use crate::index::{Index, NewTree};
 use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
@@ -207,6 +209,8 @@ pub struct Platzwart {
     last_version: u64,
     /// The tree's structure version the lists were last rebuilt for.
     last_structure: u64,
+    /// How far the search for the network's computers was at the last tick.
+    network_search: crate::index::network::Search,
 
     icons: SharedIcons,
     thumbs: tiles::SharedThumbs,
@@ -464,6 +468,11 @@ impl Platzwart {
                     FolderEvent::NewHost => this.manage_hosts(None, true, window, cx),
                     FolderEvent::StartNearby => this.nearby.update(cx, |n, cx| n.start(cx)),
                     FolderEvent::SendTo { device, paths } => this.send_nearby(device.clone(), paths.clone(), window.window_handle(), cx),
+                    FolderEvent::Unfolded(node) => {
+                        if let Some(tree) = this.tree.clone() {
+                            this.index.update(cx, |index, _| index.open(&tree, *node));
+                        }
+                    }
                 }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -585,6 +594,7 @@ impl Platzwart {
         let index = Index::shared(cx);
         let lens = index.update(cx, |index, _| index.new_lens());
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
+        subscriptions.push(cx.subscribe(&index, |this, _, trouble: &Trouble, cx| this.network_trouble(trouble, cx)));
         // A window gone: so is its lens.
         subscriptions.push(cx.on_release(|this: &mut Self, cx| {
             let lens = this.lens;
@@ -598,6 +608,7 @@ impl Platzwart {
             drives: Vec::new(),
             last_version: 0,
             last_structure: 0,
+            network_search: crate::index::network::Search::NotYet,
             icons,
             thumbs: tiles::ThumbCache::shared(),
             tile_slider,
@@ -935,6 +946,9 @@ impl Platzwart {
                     ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some((tree.path(self.current), false)),
                     _ => None,
                 })
+                // Not the network: watching asks it on this thread, again and
+                // again while it does not answer (F5 reads it again).
+                .filter(|(dir, _)| !in_network(dir, &self.drives))
                 .collect()
         };
         let Some(watcher) = self.watcher.as_mut() else { return };
@@ -1054,6 +1068,10 @@ impl Platzwart {
             && let Some(node) = tree.borrow().find_path(&path)
         {
             self.start_path = None;
+            // Found in the network: no more "looking for".
+            if self.message.as_ref() == Some(&looking_for(&path)) {
+                self.message = None;
+            }
             self.open_soon = Some(node);
             cx.notify();
         }
@@ -1067,6 +1085,13 @@ impl Platzwart {
             })
         {
             self.refresh_list(self.active, cx);
+        }
+        // The folder tree says whether the network is being searched – also
+        // when the search found no computer at all.
+        let search = Index::network_search(cx);
+        if search != self.network_search {
+            self.network_search = search;
+            self.folders.update(cx, |f, cx| f.refresh(cx));
         }
         let version = tree.borrow().version();
         if version != self.last_version {
@@ -1307,6 +1332,9 @@ impl Platzwart {
             self.clear_search(cx);
         }
         self.current = node;
+        // A network drive or a folder in the network is read now if it
+        // waits for that; the network looks for its computers.
+        self.index.update(cx, |index, _| index.open(&tree, node));
         self.refresh_list(ix, cx);
         self.views[ix].table.update(cx, |t, cx| {
             t.scroll_to_row(0, cx);
@@ -1322,8 +1350,14 @@ impl Platzwart {
         self.update_details(cx);
         // A folder that may not be read: offer to open it with administrator
         // rights (only when opened, never while scanning; once per folder).
+        // Not in the network: it may not answer for long, and administrator
+        // rights do not help there.
         let path = tree.borrow().path(node);
-        if node != tree.borrow().root() && shell::is_locked(&path) && self.access_asked.insert(path.clone()) {
+        if node != tree.borrow().root()
+            && !in_network(&path, &self.drives)
+            && shell::is_locked(&path)
+            && self.access_asked.insert(path.clone())
+        {
             self.offer_elevation(path, window, cx);
         }
         cx.notify();
@@ -1607,7 +1641,11 @@ impl Platzwart {
         let Some(tree) = &self.tree else { return };
         let text = {
             let tree = tree.borrow();
-            if node == tree.root() { crate::model::display_name(&tree, node).to_string() } else { tree.path(node).display().to_string() }
+            if node == tree.root() || Some(node) == tree.network() {
+                crate::model::display_name(&tree, node).to_string()
+            } else {
+                tree.path(node).display().to_string()
+            }
         };
         // The whole path in the window title too.
         window.set_window_title(&format!("{text} – Platzwart"));
@@ -1621,12 +1659,22 @@ impl Platzwart {
         let text = self.address.read(cx).value().trim().to_string();
         let found = {
             let tree = tree.borrow();
+            let network = tree.network();
             if text.is_empty() || text == crate::model::display_name(&tree, tree.root()) || text == tree.display_name(tree.root()) {
                 Some(tree.root())
+            } else if network.is_some_and(|n| text == crate::model::display_name(&tree, n) || text == tree.display_name(n)) {
+                network
             } else {
                 tree.find_path(&PathBuf::from(&text))
             }
         };
+        // In the network: what is missing on the way is looked for first.
+        if found.is_none()
+            && let Some(unc) = UncPath::parse(&text)
+        {
+            self.go_to_network(unc, cx);
+            return;
+        }
         match found {
             Some(node) if tree.borrow().node(node).is_dir() => self.open_folder(node, Origin::Other, window, cx),
             Some(node) => {
@@ -1640,6 +1688,45 @@ impl Platzwart {
                 cx.notify();
             }
         }
+    }
+
+    /// Goes to `path` in the network once it is in the tree: the index looks
+    /// for what is missing on the way (see `Index::reach`); what cannot be
+    /// reached comes back as a message (see `network_trouble`).
+    fn go_to_network(&mut self, path: UncPath, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let target = path.path();
+        self.message = Some(looking_for(&target));
+        self.start_path = Some(target);
+        self.index.update(cx, |index, cx| index.reach(&tree, path, cx));
+        cx.notify();
+    }
+
+    /// A place in the network cannot be reached: the window that wanted to
+    /// go there (or shows it) says why.
+    fn network_trouble(&mut self, trouble: &Trouble, cx: &mut Context<Self>) {
+        let below = |path: &std::path::Path| {
+            UncPath::parse(&path.to_string_lossy()).is_some_and(|p| crate::index::network::below(&p, &trouble.path))
+        };
+        let wanted = self.start_path.as_deref().is_some_and(below);
+        let shown = self
+            .current_folder_path()
+            .is_some_and(|p| p.to_string_lossy().to_lowercase() == trouble.path.to_string_lossy().to_lowercase());
+        if !wanted && !shown {
+            return;
+        }
+        if wanted {
+            self.start_path = None;
+        }
+        let path = trouble.path.display();
+        self.message = Some(
+            match &trouble.error {
+                Some(error) => tr!("“{path}” cannot be reached: {error}", path = path, error = error),
+                None => tr!("“{path}” not found", path = path),
+            }
+            .into(),
+        );
+        cx.notify();
     }
 
     /// `nodes` (from the details panel: the files of a type …) as a filter
@@ -3108,7 +3195,12 @@ impl Platzwart {
             let weak = cx.entity().downgrade();
             let chain: Vec<NodeId> = {
                 let tree = tree.borrow();
-                tree.ancestors_and_self(self.current).collect::<Vec<_>>().into_iter().rev().collect()
+                let mut chain: Vec<NodeId> = tree.ancestors_and_self(self.current).collect::<Vec<_>>().into_iter().rev().collect();
+                // The network stands beside "This PC", as in Explorer.
+                if chain.get(1).is_some_and(|&n| Some(n) == tree.network()) {
+                    chain.remove(0);
+                }
+                chain
             };
             let mut crumbs = h_flex().gap_0p5().min_w(px(0.)).overflow_hidden();
             for &node in &chain {
@@ -3161,6 +3253,9 @@ impl Platzwart {
         }
         places.extend(crate::favorites::known_folders().into_iter().map(|(label, path)| (label, path, IconName::Folder)));
         places.extend(self.drives.iter().filter(|d| d.scanned()).map(|d| (d.label.clone(), d.root.clone(), IconName::HardDrive)));
+        if tree.borrow().network().is_some() {
+            places.push((tr!("Network").to_string(), PathBuf::from(platzwart_core::network::NETWORK), IconName::Network));
+        }
 
         let list = places.into_iter().enumerate().map(|(ix, (label, path, icon))| {
             h_flex()
@@ -3216,6 +3311,7 @@ impl Platzwart {
         let found = self.tree.as_ref().and_then(|t| t.borrow().find_path(path));
         match found {
             Some(node) => self.open_folder(node, Origin::Other, window, cx),
+            None if let Some(unc) = UncPath::parse(&path.to_string_lossy()) => self.go_to_network(unc, cx),
             None => {
                 self.message = Some(tr!("“{path}” not found (not scanned yet?)", path = path.display()).into());
                 cx.notify();
@@ -4102,7 +4198,13 @@ impl Platzwart {
 
         let grouped = self.table().is_some_and(|t| t.read(cx).delegate().is_grouped());
         let panels = PanelKind::ALL.map(|kind| (kind, self.panel_open(kind, cx)));
-        let sections = Section::VISITS.map(|section| (section, self.folders.read(cx).shows(section)));
+        // The network has a section where it is in the tree (Windows).
+        let network = self.tree.as_ref().is_some_and(|tree| tree.borrow().network().is_some());
+        let sections: Vec<_> = Section::VISITS
+            .into_iter()
+            .filter(|&section| section != Section::Network || network)
+            .map(|section| (section, self.folders.read(cx).shows(section)))
+            .collect();
         let folders = self.folders.clone();
         let view = Button::new("view")
             .ghost()
@@ -4311,6 +4413,18 @@ impl Platzwart {
             .child(self.render_settings(window, cx))
             .into_any_element()
     }
+}
+
+/// What the window says while it looks for `path` in the network.
+fn looking_for(path: &std::path::Path) -> SharedString {
+    tr!("Looking for “{path}” …", path = path.display()).into()
+}
+
+/// Whether `path` lies in the network: a UNC path, or on a network drive.
+/// It may not answer for long: no watching, no checks on this thread.
+fn in_network(path: &std::path::Path, drives: &[DriveInfo]) -> bool {
+    UncPath::parse(&path.to_string_lossy()).is_some()
+        || drives.iter().any(|d| d.kind == browse::DriveKind::Network && path.starts_with(&d.root))
 }
 
 /// The look the address and the search field share, like Explorer: filled

@@ -26,6 +26,7 @@ use crate::entry_menu;
 use crate::explorer_menu;
 use crate::favorites::{self, Favorite};
 use crate::icons::{self, IconCache, SharedIcons};
+use crate::index::network::Search;
 use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
@@ -51,6 +52,9 @@ pub enum FolderEvent {
     /// Send files to a LocalSend device (by fingerprint); no paths: the
     /// selection of the file list.
     SendTo { device: String, paths: Vec<std::path::PathBuf> },
+    /// A folder was unfolded: in the network it is read now, if it waits
+    /// for that (see `Index::open`).
+    Unfolded(NodeId),
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
@@ -67,13 +71,16 @@ pub enum Section {
     Recent,
     /// The remote hosts (SSH profiles).
     Remote,
+    /// The computers in the local network and their shares, read only
+    /// when opened (Windows).
+    Network,
     /// LocalSend: devices nearby.
     Nearby,
 }
 
 impl Section {
     /// The sections that can be folded and hidden.
-    pub const VISITS: [Section; 4] = [Section::Frequent, Section::Recent, Section::Remote, Section::Nearby];
+    pub const VISITS: [Section; 5] = [Section::Frequent, Section::Recent, Section::Network, Section::Remote, Section::Nearby];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -81,6 +88,7 @@ impl Section {
             Section::Frequent => tr!("Frequent folders"),
             Section::Recent => tr!("Recent folders"),
             Section::Remote => tr!("Remote hosts"),
+            Section::Network => tr!("Network"),
             Section::Nearby => "LocalSend",
         }
     }
@@ -91,6 +99,7 @@ impl Section {
             Section::Frequent => "haeufig",
             Section::Recent => "zuletzt",
             Section::Remote => "fern",
+            Section::Network => "netzwerk",
             Section::Nearby => "localsend",
         }
     }
@@ -215,6 +224,9 @@ enum Row {
     StartNearby,
     /// A LocalSend device (index into the devices).
     Device(usize),
+    /// Below the computers of the network: look for them (or that it does,
+    /// or found none).
+    FindComputers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -455,8 +467,8 @@ impl FolderTree {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         self.rows.push(Row::Heading(Section::Favorites));
-        if let Some(tree) = &self.tree {
-            let tree = tree.borrow();
+        if let Some(shared) = self.tree.clone() {
+            let tree = shared.borrow();
             // Folders that moved when the folder above them was listed again
             // stay open and selected.
             if self.expanded.iter().any(|&n| tree.moved(n).is_some()) {
@@ -496,12 +508,22 @@ impl FolderTree {
                 }
             }
 
-            let mut stack = vec![(tree.root(), 0u16)];
-            while let Some((node, depth)) = stack.pop() {
-                self.rows.push(Row::Node { node, depth });
-                if self.expanded.contains(&node) {
-                    let children = subfolders(&tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
-                    stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+            self.push_nodes(&tree, vec![tree.root()]);
+
+            // Beside "This PC", as in Explorer: the network, its computers
+            // and what of them is opened.
+            if let Some(network) = tree.network()
+                && !self.sections.hidden.contains(&Section::Network)
+            {
+                self.rows.push(Row::Heading(Section::Network));
+                if !self.sections.folded.contains(&Section::Network) {
+                    let computers = subfolders(&tree, network, self.filter.as_deref(), self.matched.as_deref(), Order::default());
+                    let found = !computers.is_empty();
+                    self.push_nodes(&tree, computers);
+                    // While searching for files: only the computers with hits.
+                    if self.filter.is_none() && (!found || crate::index::Index::network_search(cx) != Search::Done) {
+                        self.rows.push(Row::FindComputers);
+                    }
                 }
             }
         }
@@ -509,6 +531,19 @@ impl FolderTree {
         // LocalSend. They need no scan, so they are there before it.
         self.push_places(cx);
         cx.notify();
+    }
+
+    /// Rows for `top` (at the left edge) and, where unfolded, the folders
+    /// below them.
+    fn push_nodes(&mut self, tree: &TreeView, top: Vec<NodeId>) {
+        let mut stack: Vec<(NodeId, u16)> = top.into_iter().rev().map(|n| (n, 0)).collect();
+        while let Some((node, depth)) = stack.pop() {
+            self.rows.push(Row::Node { node, depth });
+            if self.expanded.contains(&node) {
+                let children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
+                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+            }
+        }
     }
 
     /// The rows of the remote hosts (and one to add another) and of
@@ -557,7 +592,7 @@ impl FolderTree {
                 Row::Visit(node) => (2, tree.display_name(node)),
                 Row::Node { node, .. } => (3, tree.display_name(node)),
                 Row::Host(ix) => (4, self.hosts.get(ix).map_or("", |h| h.name.as_str())),
-                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) => (0, ""),
+                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers => (0, ""),
             })
             .collect();
         let current = self.selected_row();
@@ -578,6 +613,7 @@ impl FolderTree {
     fn toggle(&mut self, node: NodeId, cx: &mut Context<Self>) {
         if !self.expanded.remove(&node) {
             self.expanded.insert(node);
+            cx.emit(FolderEvent::Unfolded(node));
         }
         self.refresh(cx);
     }
@@ -595,6 +631,14 @@ impl FolderTree {
             Row::AddHost => cx.emit(FolderEvent::NewHost),
             Row::StartNearby => cx.emit(FolderEvent::StartNearby),
             Row::Device(_) => {}
+            // Opened, the network looks for its computers.
+            Row::FindComputers => {
+                if let Some(network) = self.tree.as_ref().and_then(|t| t.borrow().network()) {
+                    self.selected = Some(Selection::Node(network));
+                    cx.emit(FolderEvent::Selected(network));
+                    cx.notify();
+                }
+            }
             Row::Visit(node) => {
                 self.selected = Some(Selection::Visit(node));
                 cx.emit(FolderEvent::Shortcut(node));
@@ -623,6 +667,10 @@ impl FolderTree {
             let tree = tree.borrow();
             let parents: Vec<_> = tree.ancestors_and_self(node).skip(1).collect();
             self.expanded.extend(parents);
+            // In the network: its section unfolded.
+            if tree.network_depth(node).is_some_and(|depth| depth > 0) && self.sections.folded.remove(&Section::Network) {
+                self.sections.save();
+            }
         }
         self.selected = Some(Selection::Node(node));
         self.refresh(cx);
@@ -744,6 +792,7 @@ impl FolderTree {
                 (Row::AddHost, _) => self.render_add_host(ix, cx),
                 (Row::StartNearby, _) => self.render_start_nearby(ix, cx),
                 (Row::Device(device), _) => self.render_device(ix, device, cx),
+                (Row::FindComputers, _) => self.render_find_computers(ix, cx),
             })
             .collect()
     }
@@ -796,6 +845,7 @@ impl FolderTree {
             Section::Frequent => IconName::TrendingUp,
             Section::Remote => IconName::Server,
             Section::Nearby => IconName::Wifi,
+            Section::Network => IconName::Network,
             _ => IconName::Clock,
         };
         let folded = self.sections.folded.contains(&section);
@@ -873,6 +923,25 @@ impl FolderTree {
             .child(Icon::new(if running { IconName::RefreshCw } else { IconName::Wifi }).xsmall())
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_row(Row::StartNearby, cx)))
+            .into_any_element()
+    }
+
+    fn render_find_computers(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let search = crate::index::Index::network_search(cx);
+        let text = match search {
+            Search::NotYet => tr!("Search the network for computers …").to_string(),
+            Search::Running => tr!("Searching the network …").to_string(),
+            Search::Done => tr!("No computers found – type a name like {example} into the address bar", example = r"\\NAS"),
+        };
+        self.row_base(ix, false, cx)
+            .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .text_xs()
+            .text_color(muted)
+            .cursor_pointer()
+            .child(Icon::new(if search == Search::Running { IconName::RefreshCw } else { IconName::Search }).xsmall())
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_row(Row::FindComputers, cx)))
             .into_any_element()
     }
 
@@ -1022,7 +1091,8 @@ impl FolderTree {
         let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
         // While searching sizes and file counts are those of the matches: in
         // the search's color.
-        let value = self.value_shown(tree, node_id);
+        // In the network only what is opened is read: no sizes there.
+        let value = if tree.network_depth(node_id).is_some() { String::new() } else { self.value_shown(tree, node_id) };
         let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::Files);
         let value_color = if of_matches { theme.primary } else { muted };
         let icon_color = if node_id == tree.root() || node.parent == tree.root() { muted } else { theme.primary };
@@ -1196,6 +1266,14 @@ impl FolderTree {
                     this.update(cx, |tree, cx| tree.forget_visit(node, cx)).ok();
                 }),
             ),
+            // The network and its computers: open, or look again.
+            Some(Row::Node { node, .. }) if self.tree.as_ref().is_some_and(|t| t.borrow().network_depth(node).is_some_and(|d| d <= 1)) => {
+                let again = handler.clone();
+                menu.item(PopupMenuItem::new(tr!("Open")).on_click(move |_, window, cx| handler(Command::Open, node, window, cx)))
+                    .item(PopupMenuItem::new(tr!("Search again")).icon(Icon::new(IconName::RefreshCw)).on_click(move |_, window, cx| {
+                        again(Command::Rescan, node, window, cx)
+                    }))
+            }
             Some(Row::Node { node, .. }) if node != 0 => {
                 let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
                 folder_menu(menu, node, handler, !is_drive, new_item, explorer)
@@ -1250,6 +1328,8 @@ fn subfolders(
         .filter(|&c| tree.node(c).is_dir() && filter.is_none_or(|f| f.contains(&c)))
         .collect();
     if id == tree.root() {
+        // The network has a section of its own.
+        dirs.retain(|&c| Some(c) != tree.network());
         return dirs;
     }
     let found = |c: NodeId| matched.and_then(|m| m.get(&c)).copied().unwrap_or(Matched { files: 0, bytes: 0 });
@@ -1445,6 +1525,60 @@ mod place_tests {
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
             assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
         });
+    }
+
+    /// The network has a section of its own below "This PC" (not among its
+    /// drives): its computers, and a row that looks for them – a click
+    /// opens the network. Unfolding a computer asks for its shares (here
+    /// nothing is asked: the tree is only told what was found).
+    #[gpui_kit::test]
+    fn the_network_below_this_pc(cx: &mut TestAppContext) {
+        use platzwart_core::network::NETWORK;
+        use std::path::Path;
+        cx.update(gpui_kit::init);
+        let drive = std::env::temp_dir();
+        let whole = platzwart_core::FsTree::with_on_demand([(drive.as_path(), "Laufwerk")], [(Path::new(NETWORK), "Network", true)]);
+        let network = whole.network().expect("the network is in the tree");
+        let shared = crate::model::SharedTree::new(whole, platzwart_core::ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            tree
+        });
+        let nodes = |t: &FolderTree| t.rows.iter().filter_map(|r| if let Row::Node { node, depth } = r { Some((*node, *depth)) } else { None }).collect::<Vec<_>>();
+        let position = |t: &FolderTree, row: Row| t.rows.iter().position(|r| *r == row);
+        tree.update(cx, |t, _| {
+            let heading = position(t, Row::Heading(Section::Network)).expect("a section for the network");
+            assert_eq!(t.rows.get(heading + 1), Some(&Row::FindComputers), "no computers yet: look for them");
+            assert!(heading < position(t, Row::Heading(Section::Remote)).unwrap());
+            assert!(nodes(t).iter().all(|&(n, _)| n != network), "not a drive of “This PC”: {:?}", t.rows);
+        });
+
+        let selected = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = selected.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| match event {
+                FolderEvent::Selected(node) => record.borrow_mut().push(("Selected", *node)),
+                FolderEvent::Unfolded(node) => record.borrow_mut().push(("Unfolded", *node)),
+                _ => {}
+            })
+            .detach();
+        });
+        tree.update(cx, |t, cx| t.activate_row(Row::FindComputers, cx));
+        cx.run_until_parked();
+        assert_eq!(selected.borrow().last().map(|s| s.1), Some(network), "the row opens the network");
+
+        // Computers found: they follow the heading, at the left edge; one
+        // unfolded asks for its shares.
+        let nas = shared.borrow_mut().add_on_demand(network, &["NAS".into(), "PC".into()])[0];
+        tree.update(cx, |t, cx| {
+            t.refresh(cx);
+            let heading = position(t, Row::Heading(Section::Network)).unwrap();
+            assert_eq!(t.rows.get(heading + 1), Some(&Row::Node { node: nas, depth: 0 }));
+            t.toggle(nas, cx);
+        });
+        cx.run_until_parked();
+        assert!(selected.borrow().iter().any(|(event, node)| *event == "Unfolded" && *node == nas), "{:?}", selected.borrow());
     }
 
     /// Ctrl+C, X and V, Del, Shift+Del and F2 in the tree go to the folder

@@ -92,7 +92,8 @@ impl IconCache {
         cx: &mut Context<T>,
     ) -> Option<Arc<RenderImage>> {
         let node = tree.node(id);
-        if id == tree.root() {
+        // The network, its computers and shares: Platzwart's own icons.
+        if id == tree.root() || tree.network_depth(id).is_some_and(|depth| depth <= 2) {
             return None;
         }
         if node.parent == tree.root() {
