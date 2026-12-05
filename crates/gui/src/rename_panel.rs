@@ -201,7 +201,7 @@ impl RenamePanel {
     }
 
     /// "Apply …": into the last step, if every new name is still free.
-    fn to_apply(&mut self, cx: &mut Context<Self>) {
+    fn enter_apply(&mut self, cx: &mut Context<Self>) {
         if self.recheck(cx) {
             self.set_stage(Stage::Apply, cx);
         }
@@ -524,7 +524,7 @@ impl Render for RenamePanel {
                     .primary()
                     .label(tr!("Apply …"))
                     .disabled(renamed == 0 || problems > 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.to_apply(cx)));
+                    .on_click(cx.listener(|this, _, _, cx| this.enter_apply(cx)));
                 (summary, color, vec![apply.into_any_element()])
             }
             Stage::Apply => {
@@ -772,11 +772,11 @@ mod tests {
         assert_eq!(state(cx), (false, Some(Status::Rename)), "neu.md is free while typing");
 
         std::fs::write(dir.join("neu.md"), "fremd").unwrap();
-        panel.update(cx, |panel, cx| panel.to_apply(cx));
+        panel.update(cx, |panel, cx| panel.enter_apply(cx));
         assert_eq!(state(cx), (false, Some(Status::Conflict)), "taken meanwhile: red, still the preview");
 
         std::fs::remove_file(dir.join("neu.md")).unwrap();
-        panel.update(cx, |panel, cx| panel.to_apply(cx));
+        panel.update(cx, |panel, cx| panel.enter_apply(cx));
         assert_eq!(state(cx), (true, Some(Status::Rename)), "free again: on to Apply");
 
         std::fs::write(dir.join("neu.md"), "fremd").unwrap();
