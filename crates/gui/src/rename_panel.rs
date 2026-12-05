@@ -8,7 +8,9 @@
 //!   as the rule is typed; nothing happens on disk.
 //! - **Apply**: only the entries that change, with a summary; "Rename now"
 //!   carries it out (moving entries between folders where the path
-//!   changes, removing folders left empty).
+//!   changes, removing folders left empty). Only while no row is red: the
+//!   new names are checked against the disk again on the way in and right
+//!   before renaming, and a name taken meanwhile sends it back.
 //! - **Done**: what happened to each entry; "Next rule" goes on with the
 //!   new names.
 //!
@@ -185,7 +187,30 @@ impl RenamePanel {
         self.replan(cx);
     }
 
+    /// Plans again from what is on disk now – a name may have been taken
+    /// since the rule was typed. `true` if no row is red (taken, twice or
+    /// not valid); else the preview shows them, and "Apply" stays off.
+    fn recheck(&mut self, cx: &mut Context<Self>) -> bool {
+        let options = Options { rule: self.rule(cx), with_path: self.with_path };
+        self.plan = rename::plan(&self.entries, &options);
+        let clear = matches!(&self.plan, Ok(plan) if !plan.iter().any(|p| matches!(p.status, Status::Conflict | Status::Invalid)));
+        if !clear {
+            self.set_stage(Stage::Preview, cx);
+        }
+        clear
+    }
+
+    /// "Apply …": into the last step, if every new name is still free.
+    fn to_apply(&mut self, cx: &mut Context<Self>) {
+        if self.recheck(cx) {
+            self.set_stage(Stage::Apply, cx);
+        }
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
+        if !self.recheck(cx) {
+            return;
+        }
         let Ok(plan) = &self.plan else { return };
         let applied = rename::apply(plan);
         cx.emit(RenameEvent::Applied(applied.clone()));
@@ -494,11 +519,12 @@ impl Render for RenamePanel {
                     None => tr!("{renamed} of {total} will be renamed", renamed = renamed, total = total),
                 };
                 let color = if error.is_some() || problems > 0 { theme.danger } else { theme.muted_foreground };
+                // A red row (name taken, twice, not valid) holds it all back.
                 let apply = Button::new("rename-to-apply")
                     .primary()
                     .label(tr!("Apply …"))
-                    .disabled(renamed == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_stage(Stage::Apply, cx)));
+                    .disabled(renamed == 0 || problems > 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.to_apply(cx)));
                 (summary, color, vec![apply.into_any_element()])
             }
             Stage::Apply => {
@@ -716,6 +742,49 @@ mod tests {
         let after = cx.debug_bounds("rename-cell-0-0").unwrap().size.width;
         assert!(after > before, "wider: {before:?} → {after:?}");
         assert!((after - needed).abs() <= px(1.), "as wide as the long name: {after:?} for {needed:?}");
+    }
+
+    /// A new name taken after the rule was typed is found on the way to
+    /// "Apply" and again right before renaming: the row turns red, the
+    /// panel stays in the preview and nothing is renamed or replaced.
+    #[gpui_kit::test]
+    fn a_name_taken_meanwhile_holds_it_back(cx: &mut TestAppContext) {
+        use super::Stage;
+        use platzwart_core::rename::Status;
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("alt.md"), "alt").unwrap();
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_entries(vec![dir.join("alt.md")], window, cx);
+            panel.find.update(cx, |input, cx| input.set_value("alt", window, cx));
+            panel.with.update(cx, |input, cx| input.set_value("neu", window, cx));
+            panel.replan(cx);
+        });
+        let state = |cx: &mut gpui_kit::VisualTestContext| {
+            panel.read_with(cx, |p, _| {
+                let status = p.plan.as_ref().ok().and_then(|plan| plan.first()).map(|p| p.status.clone());
+                (matches!(p.stage, Stage::Apply), status)
+            })
+        };
+        assert_eq!(state(cx), (false, Some(Status::Rename)), "neu.md is free while typing");
+
+        std::fs::write(dir.join("neu.md"), "fremd").unwrap();
+        panel.update(cx, |panel, cx| panel.to_apply(cx));
+        assert_eq!(state(cx), (false, Some(Status::Conflict)), "taken meanwhile: red, still the preview");
+
+        std::fs::remove_file(dir.join("neu.md")).unwrap();
+        panel.update(cx, |panel, cx| panel.to_apply(cx));
+        assert_eq!(state(cx), (true, Some(Status::Rename)), "free again: on to Apply");
+
+        std::fs::write(dir.join("neu.md"), "fremd").unwrap();
+        panel.update(cx, |panel, cx| panel.apply(cx));
+        assert_eq!(state(cx), (false, Some(Status::Conflict)), "taken right before renaming");
+        assert_eq!(std::fs::read_to_string(dir.join("neu.md")).unwrap(), "fremd", "nothing replaced");
+        assert!(dir.join("alt.md").exists(), "nothing renamed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The small button left of the search field puts the beginning all

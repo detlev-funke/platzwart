@@ -2016,13 +2016,17 @@ impl Platzwart {
             .into(),
         );
 
-        // Where the entries end up, for undo (Explorer may pick other names
-        // on a conflict; those are skipped then). Copies: what is new there.
+        // What undo may take back, decided before anything happens: only
+        // what lands where nothing was. A name taken already (Explorer asks,
+        // replaces or picks another name) is left out, so undo never touches
+        // what was there before. Moves: the pairs whose target is free;
+        // copies: what is new there, whole.
         let results: Vec<(PathBuf, PathBuf)> = match &shown {
             Some(pairs) => pairs.clone(),
             None => sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect(),
         };
-        let copies = crate::clip_plan::copies(&sources, &results, &dest_path);
+        let results: Vec<(PathBuf, PathBuf)> = results.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_err()).collect();
+        let copies = crate::clip_plan::copies(&sources, &dest_path);
         let only_shown = shown.is_some();
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
@@ -2042,12 +2046,12 @@ impl Platzwart {
                         if clear_clipboard {
                             let _ = platzwart_shell::clear_file_clipboard();
                         }
-                        let entry = if op == FileOp::Move {
-                            (trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results))
-                        } else {
-                            (trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies))
-                        };
-                        this.history.push(entry.0, entry.1);
+                        // Nothing landed where nothing was: nothing to undo.
+                        if op == FileOp::Move && !results.is_empty() {
+                            this.history.push(trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results));
+                        } else if op != FileOp::Move && !copies.is_empty() {
+                            this.history.push(trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies));
+                        }
                         let done = if op == FileOp::Move {
                             trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
                         } else {

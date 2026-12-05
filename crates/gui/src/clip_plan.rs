@@ -84,14 +84,12 @@ pub fn note(tree: &TreeView, targets: &[NodeId], hits: Option<&HashSet<NodeId>>,
     Noted::Shown(Clip { sources: tops, entries, files: plan.files, bytes: plan.bytes, kept_files: plan.kept_files, kept_bytes: plan.kept_bytes })
 }
 
-/// Where the copies of `sources` (the entries on the clipboard) land in
-/// `dest`, as far as they are new there: undoing removes these. A folder
-/// that is new goes whole; into one there already only `pairs` went.
-pub fn copies(sources: &[PathBuf], pairs: &[(PathBuf, PathBuf)], dest: &Path) -> Vec<PathBuf> {
-    let new_tops: Vec<PathBuf> =
-        sources.iter().filter_map(|s| s.file_name()).map(|name| dest.join(name)).filter(|top| !top.exists()).collect();
-    let inside = pairs.iter().map(|(_, to)| to).filter(|to| !new_tops.iter().any(|top| to.starts_with(top))).cloned();
-    new_tops.iter().cloned().chain(inside).collect()
+/// What undoing a copy of `sources` (the entries on the clipboard) into
+/// `dest` may take away: the folders and files new there, whole – checked
+/// before copying. What goes into a folder there already is left out: a
+/// name in it may have been taken before, and undo must not remove that.
+pub fn copies(sources: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
+    sources.iter().filter_map(|s| s.file_name()).map(|name| dest.join(name)).filter(|top| !top.exists()).collect()
 }
 
 #[cfg(test)]
@@ -148,18 +146,15 @@ mod tests {
         assert_eq!(clip.entries.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>(), [Path::new("a").join("sub")]);
     }
 
-    /// A folder new in the destination is undone whole; into one that was
-    /// there already, only what went in.
+    /// A folder or file new in the destination is undone whole; one that
+    /// was there already is left alone, with all in it.
     #[test]
     fn what_undo_removes() {
         let dest = std::env::temp_dir().join(format!("platzwart-copies-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(dest.join("old")).unwrap();
-        let sources = [PathBuf::from("Q:/quelle/neu"), PathBuf::from("Q:/quelle/old")];
-        let pairs = [
-            (PathBuf::from("Q:/quelle/neu/a.txt"), dest.join("neu").join("a.txt")),
-            (PathBuf::from("Q:/quelle/old/b.txt"), dest.join("old").join("b.txt")),
-        ];
-        assert_eq!(copies(&sources, &pairs, &dest), [dest.join("neu"), dest.join("old").join("b.txt")]);
+        std::fs::write(dest.join("da.txt"), "").unwrap();
+        let sources = [PathBuf::from("Q:/quelle/neu"), PathBuf::from("Q:/quelle/old"), PathBuf::from("Q:/quelle/da.txt"), PathBuf::from("Q:/quelle/frei.txt")];
+        assert_eq!(copies(&sources, &dest), [dest.join("neu"), dest.join("frei.txt")]);
         std::fs::remove_dir_all(&dest).unwrap();
     }
 }
