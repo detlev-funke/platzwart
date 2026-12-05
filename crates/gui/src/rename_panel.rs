@@ -15,14 +15,14 @@
 //! Without a selection the panel takes the files the list shows (the
 //! matches of a search, say) and follows them while in the preview.
 
-use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::rename::{self, Applied, Options, Planned, Rule, RuleError, Status};
@@ -65,7 +65,7 @@ pub struct RenamePanel {
     plan: Result<Vec<Planned>, RuleError>,
     stage: Stage,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    table: Entity<TableState<Preview>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,7 +78,14 @@ impl RenamePanel {
                 this.replan(cx);
             }
         };
-        let subscriptions = vec![cx.subscribe_in(&find, window, replan), cx.subscribe_in(&with, window, replan)];
+        let table = cx.new(|cx| TableState::new(Preview::default(), window, cx).row_selectable(false).col_selectable(false).col_movable(false));
+        // Widths dragged stay when the sort order is changed (which reads the columns anew).
+        let widths = cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
+            if let TableEvent::ColumnWidthsChanged(widths) = event {
+                table.update(cx, |t, _| t.delegate_mut().widths = widths.clone());
+            }
+        });
+        let subscriptions = vec![cx.subscribe_in(&find, window, replan), cx.subscribe_in(&with, window, replan), widths];
         let panel = Self {
             entries: Vec::new(),
             find,
@@ -90,7 +97,7 @@ impl RenamePanel {
             plan: Ok(Vec::new()),
             stage: Stage::Preview,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
+            table,
             _subscriptions: subscriptions,
         };
         panel.set_placeholders(window, cx);
@@ -152,7 +159,17 @@ impl RenamePanel {
         let options = Options { rule: self.rule(cx), with_path: self.with_path };
         self.plan = rename::plan(&self.entries, &options);
         self.prefix = rename::common_prefix(&rename::texts(&self.entries, self.with_path), self.case_sensitive);
-        self.stage = Stage::Preview;
+        self.set_stage(Stage::Preview, cx);
+    }
+
+    /// Into a step: the table shows its rows.
+    fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        self.stage = stage;
+        let rows = self.preview_rows();
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(rows);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -172,8 +189,7 @@ impl RenamePanel {
         let Ok(plan) = &self.plan else { return };
         let applied = rename::apply(plan);
         cx.emit(RenameEvent::Applied(applied.clone()));
-        self.stage = Stage::Done(applied);
-        cx.notify();
+        self.set_stage(Stage::Done(applied), cx);
     }
 
     /// After renaming: go on with the new names.
@@ -188,75 +204,219 @@ impl RenamePanel {
         self.replan(cx);
     }
 
-    /// The rows the table shows in this step (indexes into the plan).
-    fn rows(&self) -> Vec<usize> {
+    /// The rows the table shows in this step, in the entries' order: all in
+    /// the preview, then only what changes.
+    fn preview_rows(&self) -> Vec<PreviewRow> {
         let Ok(plan) = &self.plan else { return Vec::new() };
-        match self.stage {
-            Stage::Preview => (0..plan.len()).collect(),
-            Stage::Apply | Stage::Done(_) => (0..plan.len()).filter(|&ix| plan[ix].status == Status::Rename).collect(),
+        let root = rename::common_root(&self.entries);
+        let shown = |item: &&Planned| matches!(self.stage, Stage::Preview) || item.status == Status::Rename;
+        plan.iter()
+            .filter(shown)
+            .map(|item| {
+                let status = match (&self.stage, &item.status) {
+                    (Stage::Done(applied), _) => match applied.errors.iter().find(|(from, _)| *from == item.from) {
+                        Some((_, err)) => RowStatus::Failed(err.clone()),
+                        None => RowStatus::Renamed,
+                    },
+                    (_, Status::Unchanged) => RowStatus::Unchanged,
+                    (_, Status::Rename) => RowStatus::Rename,
+                    (_, Status::Conflict) => RowStatus::Conflict,
+                    (_, Status::Invalid) => RowStatus::Invalid,
+                };
+                let folder = item.from.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
+                PreviewRow { old: item.old_text.clone(), new: item.new_text.clone(), folder, status }
+            })
+            .collect()
+    }
+}
+
+/// What became of an entry, or will.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum RowStatus {
+    Unchanged,
+    Rename,
+    Conflict,
+    Invalid,
+    Renamed,
+    Failed(String),
+}
+
+impl RowStatus {
+    fn text(&self) -> String {
+        match self {
+            RowStatus::Unchanged => String::new(),
+            RowStatus::Rename => tr!("will be renamed").to_string(),
+            RowStatus::Conflict => tr!("exists already").to_string(),
+            RowStatus::Invalid => tr!("not a valid name").to_string(),
+            RowStatus::Renamed => tr!("renamed").to_string(),
+            RowStatus::Failed(err) => err.clone(),
         }
     }
 
-    fn render_row(&self, row: usize, ix: usize, root: &Path, cx: &App) -> AnyElement {
+    fn color(&self, cx: &App) -> Hsla {
         let theme = cx.theme();
-        let Ok(plan) = &self.plan else { return div().into_any_element() };
-        let Some(item) = plan.get(ix) else { return div().into_any_element() };
-        let (color, status) = match (&self.stage, &item.status) {
-            (Stage::Done(applied), _) => match applied.errors.iter().find(|(from, _)| *from == item.from) {
-                Some((_, err)) => (theme.danger, err.clone()),
-                None => (theme.success, tr!("renamed").to_string()),
-            },
-            (_, Status::Unchanged) => (theme.muted_foreground, String::new()),
-            (_, Status::Rename) => (theme.foreground, tr!("will be renamed").to_string()),
-            (_, Status::Conflict) => (theme.danger, tr!("exists already").to_string()),
-            (_, Status::Invalid) => (theme.danger, tr!("not a valid name").to_string()),
-        };
-        let folder = item.from.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
-        let cell = |text: String| div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
-        // As wide as the list: a row on its own only takes its content's
-        // width, and its columns would not line up with the head.
-        h_flex()
-            .id(("rename-row", row))
-            .w_full()
-            .h(crate::zoom::scaled(26., cx))
-            .px_2()
-            .gap_3()
-            .text_sm()
-            .when(crate::lines::enabled(cx), |this| this.border_b_1().border_color(theme.table_row_border))
-            .child(cell(item.old_text.clone()).text_color(theme.muted_foreground).debug_selector(|| format!("rename-cell-{row}-0")))
-            .child(cell(item.new_text.clone()).text_color(color).debug_selector(|| format!("rename-cell-{row}-1")))
-            .child(cell(folder).text_color(theme.muted_foreground).debug_selector(|| format!("rename-cell-{row}-2")))
-            .child(
-                div()
-                    .w(px(140.))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(color)
-                    .child(status)
-                    .debug_selector(|| format!("rename-cell-{row}-3")),
-            )
-            .into_any_element()
-    }
-
-    fn render_header(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let title = |text: &'static str| div().flex_1().min_w(px(0.)).child(text);
-        h_flex()
-            .h(crate::zoom::scaled(28., cx))
-            .px_2()
-            .gap_3()
-            .text_xs()
-            .text_color(theme.table_head_foreground)
-            .bg(theme.table_head)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(title(tr!("Current name")).debug_selector(|| "rename-head-0".into()))
-            .child(title(tr!("New name")).debug_selector(|| "rename-head-1".into()))
-            .child(title(tr!("Folder")).debug_selector(|| "rename-head-2".into()))
-            .child(div().w(px(140.)).flex_shrink_0().child(tr!("Status")).debug_selector(|| "rename-head-3".into()))
-            .into_any_element()
+        match self {
+            RowStatus::Unchanged => theme.muted_foreground,
+            RowStatus::Rename => theme.foreground,
+            RowStatus::Renamed => theme.success,
+            RowStatus::Conflict | RowStatus::Invalid | RowStatus::Failed(_) => theme.danger,
+        }
     }
 }
+
+struct PreviewRow {
+    old: String,
+    new: String,
+    folder: String,
+    status: RowStatus,
+}
+
+/// The table's columns: current name, new name, folder, status.
+const COLUMNS: usize = 4;
+
+/// The table under the rule: like the file list, a column's border drags
+/// it wider and a click on its title sorts by it.
+#[derive(Default)]
+struct Preview {
+    rows: Vec<PreviewRow>,
+    /// Indexes into `rows`, in the order shown.
+    order: Vec<usize>,
+    /// Sorted by this column (and whether the other way round); none: in
+    /// the entries' own order, the one [#] numbers them in.
+    sort: Option<(usize, bool)>,
+    /// What the column borders were dragged to (empty: as they start).
+    widths: Vec<Pixels>,
+}
+
+impl Preview {
+    fn set_rows(&mut self, rows: Vec<PreviewRow>) {
+        self.rows = rows;
+        self.sort_rows();
+    }
+
+    fn sort_rows(&mut self) {
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if let Some((col, descending)) = self.sort {
+            let key = |row: &PreviewRow| match col {
+                0 => (RowStatus::Unchanged, row.old.to_lowercase()),
+                1 => (RowStatus::Unchanged, row.new.to_lowercase()),
+                2 => (RowStatus::Unchanged, row.folder.to_lowercase()),
+                _ => (row.status.clone(), String::new()),
+            };
+            let keys: Vec<_> = self.rows.iter().map(key).collect();
+            // Stable both ways: equal rows keep the entries' order.
+            order.sort_by(|&a, &b| if descending { keys[b].cmp(&keys[a]) } else { keys[a].cmp(&keys[b]) });
+        }
+        self.order = order;
+    }
+
+    /// A click on a column title: sorted by it, then the other way round,
+    /// then back in the entries' own order.
+    fn sort_by(&mut self, col: usize) {
+        self.sort = match self.sort {
+            Some((sorted, false)) if sorted == col => Some((col, true)),
+            Some((sorted, true)) if sorted == col => None,
+            _ => Some((col, false)),
+        };
+        self.sort_rows();
+    }
+
+    fn row(&self, row_ix: usize) -> Option<&PreviewRow> {
+        self.order.get(row_ix).and_then(|&ix| self.rows.get(ix))
+    }
+
+    fn title(col_ix: usize) -> &'static str {
+        match col_ix {
+            0 => tr!("Current name"),
+            1 => tr!("New name"),
+            2 => tr!("Folder"),
+            _ => tr!("Status"),
+        }
+    }
+
+    fn text(&self, row_ix: usize, col_ix: usize) -> String {
+        let Some(row) = self.row(row_ix) else { return String::new() };
+        match col_ix {
+            0 => row.old.clone(),
+            1 => row.new.clone(),
+            2 => row.folder.clone(),
+            _ => row.status.text(),
+        }
+    }
+}
+
+impl TableDelegate for Preview {
+    fn columns_count(&self, _: &App) -> usize {
+        COLUMNS
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.order.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let (key, width) = [("old", 280.), ("new", 280.), ("folder", 180.), ("status", 140.)][col_ix.min(COLUMNS - 1)];
+        let width = self.widths.get(col_ix).copied().unwrap_or(px(width));
+        let column = Column::new(key, Self::title(col_ix)).width(width);
+        // Only the sorted column shows an arrow.
+        match self.sort {
+            Some((col, false)) if col == col_ix => column.ascending(),
+            Some((col, true)) if col == col_ix => column.descending(),
+            _ => column,
+        }
+    }
+
+    /// The whole title sorts on click.
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        h_flex()
+            .id(("rename-head", col_ix))
+            .debug_selector(move || format!("rename-head-{col_ix}"))
+            .size_full()
+            .cursor_pointer()
+            .child(Self::title(col_ix))
+            .on_click(cx.listener(move |table, _: &ClickEvent, _, cx| {
+                table.delegate_mut().sort_by(col_ix);
+                table.refresh(cx);
+                cx.notify();
+            }))
+    }
+
+    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        self.sort = match sort {
+            ColumnSort::Default => None,
+            ColumnSort::Ascending => Some((col_ix, false)),
+            ColumnSort::Descending => Some((col_ix, true)),
+        };
+        self.sort_rows();
+        cx.notify();
+    }
+
+    fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        // Without separator lines the rows draw theirs invisible.
+        div().id(("rename-row", row_ix)).when(!crate::lines::enabled(cx), |row| row.border_color(transparent_black()))
+    }
+
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let color = match (col_ix, self.row(row_ix)) {
+            (1 | 3, Some(row)) => row.status.color(cx),
+            _ => cx.theme().muted_foreground,
+        };
+        div()
+            .w_full()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_color(color)
+            .when(col_ix == 3, |cell| cell.text_xs())
+            .debug_selector(move || format!("rename-cell-{row_ix}-{col_ix}"))
+            .child(self.text(row_ix, col_ix))
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        Some(self.text(row_ix, col_ix).into())
+    }
+}
+
 
 impl Focusable for RenamePanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -321,10 +481,7 @@ impl Render for RenamePanel {
                     .primary()
                     .label(tr!("Apply …"))
                     .disabled(renamed == 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.stage = Stage::Apply;
-                        cx.notify();
-                    }));
+                    .on_click(cx.listener(|this, _, _, cx| this.set_stage(Stage::Apply, cx)));
                 (summary, color, vec![apply.into_any_element()])
             }
             Stage::Apply => {
@@ -337,10 +494,7 @@ impl Render for RenamePanel {
                 } else {
                     tr!("Renames {renamed} entries. Undo with Ctrl+Z.", renamed = renamed)
                 };
-                let back = Button::new("rename-back").label(tr!("Back")).on_click(cx.listener(|this, _, _, cx| {
-                    this.stage = Stage::Preview;
-                    cx.notify();
-                }));
+                let back = Button::new("rename-back").label(tr!("Back")).on_click(cx.listener(|this, _, _, cx| this.set_stage(Stage::Preview, cx)));
                 let now = Button::new("rename-now").primary().label(tr!("Rename now")).on_click(cx.listener(|this, _, _, cx| this.apply(cx)));
                 (summary, theme.foreground, vec![back.into_any_element(), now.into_any_element()])
             }
@@ -360,7 +514,6 @@ impl Render for RenamePanel {
             }
         };
 
-        let rows = self.rows();
         let editing = matches!(self.stage, Stage::Preview);
         v_flex()
             .size_full()
@@ -416,27 +569,10 @@ impl Render for RenamePanel {
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .min_h(px(0.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded_md()
-                    .overflow_hidden()
-                    .child(self.render_header(cx))
-                    .child(
-                        uniform_list(
-                            "rename-preview",
-                            rows.len(),
-                            cx.processor(move |this, range: Range<usize>, _, cx| {
-                                let rows = this.rows();
-                                let root = rename::common_root(&this.entries);
-                                range.filter_map(|row| rows.get(row).map(|&ix| this.render_row(row, ix, &root, cx))).collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.scroll)
-                        .flex_1(),
-                    ),
+                    .child(DataTable::new(&self.table).with_size(Size::Size(crate::zoom::scaled(26., cx)))),
             )
             .child(
                 h_flex()
@@ -451,7 +587,7 @@ impl Render for RenamePanel {
 #[cfg(test)]
 mod tests {
     use super::RenamePanel;
-    use gpui_kit::{Modifiers, TestAppContext, px, size};
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, point, px, size};
 
     /// The cells of every row start and end where their column's head does,
     /// however long the names are (rendered in a window that is never shown).
@@ -481,6 +617,57 @@ mod tests {
                 assert_eq!((cell.origin.x, cell.size.width), (head.origin.x, head.size.width), "row {row}, column {column}");
             }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A click on a column's title sorts by it, again the other way round,
+    /// a third time back in the entries' order; the border between two
+    /// titles drags a column wider, and the width stays (in a window never
+    /// shown).
+    #[gpui_kit::test]
+    fn the_table_sorts_and_resizes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-sort-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries = vec![dir.join("b.txt"), dir.join("a.txt"), dir.join("c.txt")];
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| panel.set_entries(entries.clone(), window, cx));
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |panel, _| panel.table.clone());
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            table.read_with(cx, |t, _| (0..t.delegate().order.len()).map(|row| t.delegate().text(row, 0)).collect::<Vec<_>>())
+        };
+        let click_head = |cx: &mut gpui_kit::VisualTestContext| {
+            let head = cx.debug_bounds("rename-head-0").expect("head drawn");
+            cx.simulate_click(head.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        assert_eq!(shown(cx), ["b.txt", "a.txt", "c.txt"], "the entries' order");
+        click_head(cx);
+        assert_eq!(shown(cx), ["a.txt", "b.txt", "c.txt"], "sorted by the current name");
+        click_head(cx);
+        assert_eq!(shown(cx), ["c.txt", "b.txt", "a.txt"], "the other way round");
+        click_head(cx);
+        assert_eq!(shown(cx), ["b.txt", "a.txt", "c.txt"], "the entries' order again");
+        assert_eq!(cx.debug_bounds("rename-cell-0-0").map(|_| ()), Some(()), "cells drawn");
+
+        let first = cx.debug_bounds("rename-head-0").unwrap();
+        let second = cx.debug_bounds("rename-head-1").unwrap();
+        let border = point((first.right() + second.left()) / 2., first.center().y);
+        cx.simulate_mouse_down(border, MouseButton::Left, Modifiers::none());
+        for step in 1..=10 {
+            cx.simulate_mouse_move(border + point(px(10. * step as f32), px(0.)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.simulate_mouse_up(border + point(px(100.), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let wider = cx.debug_bounds("rename-head-0").unwrap().size.width;
+        assert!((wider - first.size.width - px(100.)).abs() < px(2.), "dragged 100 px wider: {:?} → {wider:?}", first.size.width);
+        assert_eq!(shown(cx), ["b.txt", "a.txt", "c.txt"], "dragging the border does not sort");
+        // The cells tell the column's width (its title shares it with the sort arrow).
+        let cell = cx.debug_bounds("rename-cell-0-0").unwrap().size.width;
+        click_head(cx);
+        assert_eq!(cx.debug_bounds("rename-cell-0-0").unwrap().size.width, cell, "the width stays when sorted");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

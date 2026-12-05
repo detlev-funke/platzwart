@@ -1659,6 +1659,77 @@ mod menu_tests {
         assert!(shown(cx, "A  (2)") && shown(cx, "B  (1)"), "the values, counted");
         assert!(!shown(cx, "Loading …"));
     }
+
+    /// A click on a column's title sorts by it (again: the other way round);
+    /// the border between two titles drags the column wider, and the width
+    /// stays after the list is read again (in a window never shown).
+    #[gpui_kit::test]
+    fn the_head_sorts_and_resizes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: [("a.txt", 30), ("b.txt", 10), ("c.txt", 20)].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            cx.subscribe(&table, |_, table, event: &gpui_kit::component::table::TableEvent, cx| {
+                if let gpui_kit::component::table::TableEvent::ColumnWidthsChanged(widths) = event {
+                    table.update(cx, |t, _| t.delegate_mut().remember_widths(widths));
+                }
+            })
+            .detach();
+            Host(table)
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        let names = |cx: &mut gpui_kit::VisualTestContext| {
+            table.read_with(cx, |t, _| {
+                let tree = tree.borrow();
+                t.delegate().entries().iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(names(cx), ["a.txt", "b.txt", "c.txt"]);
+
+        // Column 3 is the size, sorted largest first.
+        let size_head = cx.debug_bounds("th-3").expect("the size column's head");
+        cx.simulate_click(size_head.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["a.txt", "c.txt", "b.txt"], "sorted by size");
+        let size_head = cx.debug_bounds("th-3").unwrap();
+        cx.simulate_click(size_head.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["b.txt", "c.txt", "a.txt"], "the other way round");
+
+        let name_head = cx.debug_bounds("th-0").unwrap();
+        let size_head = cx.debug_bounds("th-1").unwrap();
+        let border = gpui_kit::point((name_head.right() + size_head.left()) / 2., name_head.center().y);
+        cx.simulate_mouse_down(border, MouseButton::Left, Modifiers::none());
+        for step in 1..=10 {
+            cx.simulate_mouse_move(border + gpui_kit::point(px(10. * step as f32), px(0.)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.simulate_mouse_up(border + gpui_kit::point(px(100.), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let wider = cx.debug_bounds("th-0").unwrap().size.width;
+        assert!((wider - name_head.size.width - px(100.)).abs() < px(2.), "dragged 100 px wider: {:?} → {wider:?}", name_head.size.width);
+        assert_eq!(names(cx), ["b.txt", "c.txt", "a.txt"], "dragging the border does not sort");
+
+        table.update(cx, |t, cx| {
+            t.delegate_mut().rebuild();
+            t.refresh(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("th-0").unwrap().size.width, wider, "the width stays");
+    }
 }
 
 #[cfg(test)]

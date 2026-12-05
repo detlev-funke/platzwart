@@ -1153,6 +1153,62 @@ mod tests {
         assert_eq!(name(cx), before);
         assert!(!before.unwrap().contains('📌'));
     }
+
+    /// In the panel too (with its frame selection and dragging around the
+    /// table), a column title sorts on click and the border between two
+    /// titles drags a column wider (in a window never shown).
+    #[gpui_kit::test]
+    fn the_head_sorts_and_resizes_in_the_panel(cx: &mut TestAppContext) {
+        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
+        tiles::set_view(tiles::View { tiles: false, ..tiles::view() });
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: [("a.txt", 30), ("b.txt", 10), ("c.txt", 20)].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let names = |cx: &mut gpui_kit::VisualTestContext| {
+            panel.read_with(cx, |p, cx| {
+                let tree = tree.borrow();
+                p.table.read(cx).delegate().entries().iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>()
+            })
+        };
+        // Column 3 is the size, sorted largest first.
+        let size_head = cx.debug_bounds("th-3").expect("the size column's head");
+        cx.simulate_click(size_head.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["a.txt", "c.txt", "b.txt"], "sorted by size");
+
+        let name_head = cx.debug_bounds("th-0").unwrap();
+        let next_head = cx.debug_bounds("th-1").unwrap();
+        let border = point((name_head.right() + next_head.left()) / 2., name_head.center().y);
+        cx.simulate_mouse_down(border, MouseButton::Left, Modifiers::none());
+        for step in 1..=10 {
+            cx.simulate_mouse_move(border + point(px(10. * step as f32), px(0.)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.simulate_mouse_up(border + point(px(100.), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let wider = cx.debug_bounds("th-0").unwrap().size.width;
+        assert!((wider - name_head.size.width - px(100.)).abs() < px(2.), "dragged 100 px wider: {:?} → {wider:?}", name_head.size.width);
+        assert_eq!(names(cx), ["a.txt", "c.txt", "b.txt"], "dragging the border does not sort");
+        assert!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection().is_empty()), "nor select");
+    }
 }
 
 #[cfg(test)]
