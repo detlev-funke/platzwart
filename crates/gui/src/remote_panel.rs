@@ -417,7 +417,7 @@ impl RemotePanel {
             let _ = std::fs::remove_file(&local);
             session.download(&entry.path, &local, &|_| {})?;
             Ok(local)
-        }, |_, local, cx| cx.open_with_system(&local));
+        }, |_, local, cx| crate::shell::open(&local, cx));
     }
 
     fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

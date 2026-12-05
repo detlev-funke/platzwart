@@ -13,8 +13,17 @@ pub fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") { tr!("Show in Finder") } else { tr!("Show in Explorer") }
 }
 
-/// Open with the program the desktop associates with the file.
+/// Open with the program the desktop associates with the file. On Windows,
+/// as Explorer does on a double-click: with the file's default verb and
+/// in its own folder, so a batch file (`.cmd`, `.bat`) with relative paths
+/// finds what lies next to it.
 pub fn open(path: &Path, cx: &App) {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows::open(path);
+    }
+    #[cfg(not(windows))]
     cx.open_with_system(path);
 }
 
@@ -222,6 +231,52 @@ mod windows {
         }
     }
 
+    /// Opens `path` on a thread of its own (the shell may take a while to
+    /// answer), in its own folder; what fails, the shell says itself.
+    pub fn open(path: &Path) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let path = path.to_path_buf();
+        let _ = std::thread::Builder::new().name("open".into()).spawn(move || {
+            let _ = execute(&path, SW_SHOWNORMAL);
+        });
+    }
+
+    /// `path` started with its default verb (`open` where it has none), its
+    /// folder the working folder; `show` as for `ShowWindow`. The process
+    /// started, where the shell tells it (not when a running program takes
+    /// the file).
+    pub fn execute(path: &Path, show: i32) -> std::io::Result<Option<std::os::windows::io::OwnedHandle>> {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE;
+        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+        let file = wide(path);
+        let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty()).map(wide);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+            lpFile: file.as_ptr(),
+            lpDirectory: folder.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr()),
+            nShow: show,
+            ..Default::default()
+        };
+        // SAFETY: COM as ShellExecuteEx asks for it, on this thread only;
+        // `info` is filled as documented, its strings are NUL-terminated
+        // UTF-16 and outlive the call; the process handle it gives is ours
+        // to close (the `OwnedHandle` does).
+        unsafe {
+            let initialized = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0;
+            let started = ShellExecuteExW(&mut info) != 0;
+            let err = std::io::Error::last_os_error();
+            if initialized {
+                CoUninitialize();
+            }
+            if !started {
+                return Err(err);
+            }
+            Ok((!info.hProcess.is_null()).then(|| std::os::windows::io::OwnedHandle::from_raw_handle(info.hProcess)))
+        }
+    }
+
     /// The system's "Open with" chooser; it opens the file with the program
     /// picked. (The verb "openas" for ShellExecute does nothing on current
     /// Windows for files that have a program already.) The dialog is modal,
@@ -369,6 +424,31 @@ pub fn properties(path: &Path) {
 mod tests {
     use super::{is_locked, on_own_thread, program_command, quoted_argument};
     use std::path::{Path, PathBuf};
+
+    /// A batch file opened runs in its own folder, as from Explorer: a
+    /// relative path in it finds what lies next to it (started hidden and
+    /// waited for; it writes where it ran next to itself).
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_runs_in_its_folder() {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        let dir = std::env::temp_dir().join(format!("platzwart-open-in-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("where.cmd");
+        std::fs::write(&script, "@echo %CD%> \"%~dp0here.txt\"\r\n").unwrap();
+        let process = super::windows::execute(&script, SW_HIDE).unwrap().expect("cmd.exe started");
+        // SAFETY: a process handle held until the end of the test.
+        let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), 30_000) };
+        let here = std::fs::read_to_string(dir.join("here.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(waited, WAIT_OBJECT_0, "done in time");
+        let here = here.expect("it ran");
+        assert_eq!(here.trim().trim_end_matches('\\').to_lowercase(), dir.to_string_lossy().to_lowercase());
+    }
 
     /// The work runs on another thread – started at once, not when the
     /// result is first asked for – and its result, errors too, comes back.

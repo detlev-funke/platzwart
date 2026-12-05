@@ -44,6 +44,9 @@ pub(crate) struct ShellMenu {
     menu: IContextMenu,
     hmenu: HMENU,
     entries: Vec<MenuEntry>,
+    /// The entries' folder (NUL-terminated UTF-16): the working folder of
+    /// what a command starts, as in Explorer.
+    folder: Option<Vec<u16>>,
 }
 
 impl ShellMenu {
@@ -53,6 +56,7 @@ impl ShellMenu {
         // Only entries of one folder share a menu (Explorer's rule, too).
         let parent = first.parent();
         let paths: Vec<&PathBuf> = paths.iter().filter(|p| p.parent() == parent).collect();
+        let folder = parent.filter(|dir| !dir.as_os_str().is_empty()).map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
 
         let pidls = IdLists::parse(&paths)?;
         let hwnd = HWND(window as *mut _);
@@ -76,7 +80,7 @@ impl ShellMenu {
             }
             return Err(to_io(filled.into()));
         }
-        let mut this = Self { menu, hmenu, entries: Vec::new() };
+        let mut this = Self { menu, hmenu, entries: Vec::new(), folder };
         this.entries = tidy(this.read(hmenu, 0));
         Ok(this)
     }
@@ -95,10 +99,13 @@ impl ShellMenu {
             lpVerb: PCSTR(offset as usize as *const u8),
             lpVerbW: PCWSTR(offset as usize as *const u16),
             nShow: SW_SHOWNORMAL.0,
+            // With CMIC_MASK_UNICODE the handlers read the wide fields.
+            lpDirectoryW: self.folder.as_ref().map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
             ..Default::default()
         };
         // SAFETY: the menu that handed out the id is alive (`self`), `info`
-        // is fully initialized and outlives the call.
+        // is fully initialized and outlives the call, as does the folder
+        // it points to (`self`).
         unsafe { self.menu.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO).map_err(to_io) }
     }
 

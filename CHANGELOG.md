@@ -34,6 +34,14 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   name. A flat list starts from its folder's view; what is chosen there
   stays there. The tile size still applies to all lists.
 
+### Fixed
+
+- **Files start in their own folder (Windows):** Opening a file – by
+  double-click, Enter, the preview's "Open" button or from an SSH host –
+  starts it as Explorer does, with its default verb and its own folder as
+  the working folder; so do the commands of Explorer's context menu. A batch
+  file (`.cmd`, `.bat`) with relative paths now finds what lies next to it.
+
 ### Known limitations
 
 - **Network:** Folders on the network and on network drives are not

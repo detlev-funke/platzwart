@@ -1309,7 +1309,7 @@ impl Render for PreviewPanel {
                                 .small()
                                 .primary()
                                 .label(tr!("Open"))
-                                .on_click(move |_, _, cx| cx.open_with_system(&open)),
+                                .on_click(move |_, _, cx| crate::shell::open(&open, cx)),
                         )
                         .into_any_element(),
                 )
