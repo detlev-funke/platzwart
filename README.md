@@ -1,0 +1,157 @@
+<p align="center">
+  <img src="assets/platzwart-256.png" width="96" alt="Platzwart">
+</p>
+
+<h1 align="center">Platzwart</h1>
+
+<p align="center">
+  A file manager for Windows and macOS that knows where your disk space went –<br>
+  Explorer-style, with folder sizes, treemap, search, previews, archives, SSH and a console.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><b>Download</b></a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="#building">Build it yourself</a>
+</p>
+
+![Platzwart: folder tree with sizes, every file below a folder sorted by size, details and treemap](docs/screenshots/explorer.png)
+
+Platzwart scans all local drives at startup and shows how big every folder is.
+It works like Explorer – folder tree, address bar, context menu, drag and drop,
+clipboard – except that sizes, shares and file counts are right there everywhere,
+and a treemap shows what is eating the space.
+Written in Rust with [GPUI](https://gpui.rs) via [GPUI Kit](https://gpui-kit.com).
+
+## Features
+
+- **Disk space at a glance:** live scan of all drives; tree, lists and treemap
+  grow as it goes, and changes made elsewhere show up by themselves. Size, share
+  and file count per folder, details by file type, the largest files in one click.
+- **Like Explorer:** Quick access, recent and frequent folders, a context menu
+  with Explorer's own entries, drag and drop, cut/copy/paste, undo with Ctrl+Z,
+  recycle bin with confirmation. Optionally Platzwart opens folders and Win+E
+  instead of Explorer.
+- **Search:** in names or contents, with chips (`*.pdf`, `folder/`, `@code`, `&1`)
+  and exclusions that apply everywhere; while searching, sizes and treemap count
+  only the matches.
+- **Views:** details with sortable, movable columns or large tiles with
+  thumbnails, groups by date, a flat list of all files below a folder, several
+  file lists side by side, dockable panels, light/dark theme, zoom.
+- **Preview:** text and source code with syntax highlighting, images (also full
+  screen), documents through the Windows preview handlers, contents of archives.
+- **Photos:** date taken, camera and dimensions (EXIF) as columns, marks with
+  [^] [1] … [9].
+- **Rename many:** replace, template or regular expression, with a preview
+  including conflicts before anything changes on disk.
+- **Archives and encryption:** pack and extract ZIP, 7z, tar.gz and tar.zst;
+  encrypt with GnuPG.
+- **Network:** SSH hosts (SFTP/SCP) with search on the host, LocalSend to nearby
+  devices, a built-in console.
+- **Seven languages:** English, Dutch, French, German, Italian, Polish, Spanish.
+
+The [changelog](CHANGELOG.md) has the full description.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/tiles.png" alt="Tiles view with thumbnails, photo preview and the folder's treemap"></td>
+    <td><img src="docs/screenshots/search.png" alt="Search for *.jpg with exclusions: matches as a flat list, sizes and treemap count only them"></td>
+  </tr>
+  <tr>
+    <td align="center">Tiles with thumbnails, preview and treemap</td>
+    <td align="center">Search: sizes and treemap count only the matches</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/dark.png" alt="Dark theme: source preview with syntax highlighting and a console in the folder"></td>
+    <td><img src="docs/screenshots/rename.png" alt="Rename many: replace text with a preview of the new names"></td>
+  </tr>
+  <tr>
+    <td align="center">Dark theme: source preview and a console in the folder</td>
+    <td align="center">Rename many: a preview before anything changes on disk</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/menu.png" alt="Context menu with Explorer's own entries"></td>
+    <td><img src="docs/screenshots/archive.png" alt="Compress to archive dialog: format, compression, destination, encryption"></td>
+  </tr>
+  <tr>
+    <td align="center">Context menu with Explorer's own entries</td>
+    <td align="center">Compress to ZIP, 7z, tar.gz or tar.zst, optionally encrypted</td>
+  </tr>
+</table>
+
+## Installing
+
+Ready-made packages are on the [releases page](../../releases/latest):
+
+- **Windows (x64):** unpack `Platzwart-<version>-windows-x64.zip` and run
+  `platzwart.exe` – no installation needed. The file is not signed, so Windows
+  SmartScreen asks on first start ("More info" › "Run anyway").
+- **macOS (Apple Silicon and Intel):** open `Platzwart-<version>-macos-universal.dmg`
+  and drag Platzwart to "Applications". The app is not notarized; start it the
+  first time with right-click › "Open" in the Finder.
+
+Every package comes with a `.sha256` file holding its checksum.
+
+## Building
+
+Requirements:
+
+- Rust as pinned in `rust-toolchain.toml` (rustup installs it automatically)
+- Windows: Visual Studio 2022 with "Desktop development with C++", CMake on the
+  `PATH` (Visual Studio ships one in `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin`)
+- macOS: Xcode Command Line Tools
+
+```sh
+cargo run -p platzwart        # the app
+cargo test --workspace        # tests
+cargo run --release --manifest-path tools/make-icon/Cargo.toml   # re-render the icon
+```
+
+## Versions and releases
+
+The version is set once for all crates in the workspace `Cargo.toml`
+(`[workspace.package] version`). Platzwart shows it at the bottom of the
+settings, Windows in the file properties of `platzwart.exe`. A new version gets
+an entry at the top of the changelog – a test checks that both match.
+
+A release is made from a tag:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) then
+builds the Windows package and the macOS universal disk image and creates a
+**draft release** whose notes come from the version's changelog entry. Review the
+draft and publish it on GitHub. The packages can also be built locally:
+
+```sh
+pwsh packaging/windows/package.ps1    # Windows → dist/Platzwart-<version>-windows-x64.zip
+bash packaging/macos/package.sh       # macOS   → dist/Platzwart-<version>-macos-universal.dmg
+```
+
+## Layout
+
+```
+crates/core      platzwart-core: scan (live), index, search, treemap layout
+crates/archive   platzwart-archive: ZIP/7z/tar.gz/tar.zst
+crates/shell     platzwart-shell: Windows shell (icons, clipboard, copying)
+crates/remote    platzwart-remote: SSH hosts (SFTP, SCP, search on the host)
+crates/localsend platzwart-localsend: LocalSend protocol v2
+crates/win-e     platzwart-win-e: small helper for Win+E (embedded in platzwart.exe)
+crates/gui       platzwart: the user interface
+tools/make-icon  renders assets/platzwart.svg to .ico/.png
+packaging        packaging for Windows and macOS
+```
+
+## Not done yet
+
+- macOS: system icons, file clipboard, properties dialog, drive usage, preview
+  handlers, thumbnails, Explorer context menu, restoring from the trash
+- Dragging from the app into Explorer (gpui doesn't support it on Windows yet)
+
+## License
+
+Platzwart is licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option.
