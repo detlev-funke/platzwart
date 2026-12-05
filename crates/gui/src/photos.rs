@@ -1,22 +1,22 @@
 //! What photos tell about themselves (EXIF) for the lists and the preview:
 //! read on two threads of their own – the file wanted last first, so what
 //! is in view comes first –, kept by path (read again when the file
-//! changed), taken in every 25 ms while some are coming. One store per
-//! thread (the app's).
+//! changed), taken in every [`POLL`](crate::background::POLL) while some are coming (see
+//! `crate::background`). One store per thread (the app's).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EntityId, Task};
 use platzwart_core::photo::{self, Photo, Taken};
 
+use crate::background::{self, Outcome, Readers, TakenIn};
+
 /// Threads reading photos.
 const READERS: usize = 2;
-/// While some are coming, they are taken in this often.
-const POLL: Duration = Duration::from_millis(25);
 /// A file wanted again within this time keeps its place in the line.
 const AGAIN: Duration = Duration::from_millis(200);
 
@@ -29,8 +29,8 @@ struct Store {
     watchers: HashSet<EntityId>,
     /// Counts the arrivals: lists sorted by what photos tell sort anew.
     generation: u64,
-    line: Arc<(Mutex<Line>, Condvar)>,
-    results: async_channel::Receiver<(PathBuf, Option<Photo>)>,
+    readers: Readers<Line>,
+    results: async_channel::Receiver<Outcome<PathBuf, Option<Photo>>>,
     receiving: Option<Task<()>>,
 }
 
@@ -40,7 +40,6 @@ struct Line {
     stack: Vec<PathBuf>,
     /// In the line, and when last put on top.
     queued: HashMap<PathBuf, Instant>,
-    stopped: bool,
 }
 
 impl Line {
@@ -56,7 +55,7 @@ impl Line {
     }
 
     /// The next file to read (older copies further down are skipped later).
-    fn next(&mut self) -> Option<PathBuf> {
+    fn pop(&mut self) -> Option<PathBuf> {
         while let Some(path) = self.stack.pop() {
             if self.queued.remove(&path).is_some() {
                 return Some(path);
@@ -66,13 +65,12 @@ impl Line {
     }
 }
 
-impl Drop for Store {
-    fn drop(&mut self) {
-        let (lock, ready) = &*self.line;
-        if let Ok(mut line) = lock.lock() {
-            line.stopped = true;
-        }
-        ready.notify_all();
+impl background::Line for Line {
+    type Wish = PathBuf;
+
+    /// The one wanted last; none is ever given up.
+    fn next(&mut self, _: Instant) -> (Option<PathBuf>, Vec<PathBuf>) {
+        (self.pop(), Vec::new())
     }
 }
 
@@ -88,39 +86,8 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 }
 
 fn start() -> Store {
-    let line: Arc<(Mutex<Line>, Condvar)> = Arc::default();
-    let (sender, results) = async_channel::unbounded();
-    for n in 0..READERS {
-        let (line, sender) = (line.clone(), sender.clone());
-        let _ = std::thread::Builder::new().name(format!("photos-{n}")).spawn(move || read(&line, &sender));
-    }
-    Store { known: HashMap::new(), pending: HashMap::new(), watchers: HashSet::new(), generation: 0, line, results, receiving: None }
-}
-
-/// One reading thread.
-fn read(line: &(Mutex<Line>, Condvar), results: &async_channel::Sender<(PathBuf, Option<Photo>)>) {
-    let (lock, ready) = line;
-    loop {
-        let path = {
-            let Ok(mut line) = lock.lock() else { return };
-            loop {
-                if line.stopped {
-                    return;
-                }
-                if let Some(path) = line.next() {
-                    break path;
-                }
-                line = match ready.wait(line) {
-                    Ok(line) => line,
-                    Err(_) => return,
-                };
-            }
-        };
-        let photo = photo::read(&path);
-        if results.send_blocking((path, photo)).is_err() {
-            return;
-        }
-    }
+    let (readers, results) = Readers::start(READERS, "photos", |path: &PathBuf| photo::read(path));
+    Store { known: HashMap::new(), pending: HashMap::new(), watchers: HashSet::new(), generation: 0, readers, results, receiving: None }
 }
 
 /// What the photo at `path` tells, if read already (`Some(None)`: nothing).
@@ -139,11 +106,7 @@ pub fn want(path: &Path, modified: i64) {
             return;
         }
         store.pending.insert(path.to_path_buf(), modified);
-        let (lock, ready) = &*store.line;
-        if let Ok(mut line) = lock.lock() {
-            line.want(path, Instant::now());
-            ready.notify_one();
-        }
+        store.readers.want(|line, now| line.want(path, now));
     });
 }
 
@@ -165,7 +128,7 @@ pub fn watch<T: 'static>(cx: &mut Context<T>) {
         (store.receiving.is_none() && !store.pending.is_empty()).then(|| store.results.clone())
     });
     if let Some(results) = start {
-        let task = receive(results, cx);
+        let task = background::take_in(results, cx, |arrived| Some(with(|store| store.take_in(arrived))));
         with(|store| store.receiving = Some(task));
     }
 }
@@ -176,38 +139,26 @@ pub fn generation() -> u64 {
     with(|store| store.generation)
 }
 
-/// Takes what was read in, every [`POLL`], and tells the views; ends when
-/// nothing is pending any more.
-fn receive<T: 'static>(results: async_channel::Receiver<(PathBuf, Option<Photo>)>, cx: &mut Context<T>) -> Task<()> {
-    cx.spawn(async move |_, cx| {
-        loop {
-            cx.background_executor().timer(POLL).await;
-            let (watchers, done) = with(|store| {
-                let mut arrived = false;
-                while let Ok((path, photo)) = results.try_recv() {
-                    let modified = store.pending.remove(&path).unwrap_or_default();
-                    store.known.insert(path, (modified, photo.map(Arc::new)));
-                    arrived = true;
-                }
-                if arrived {
-                    store.generation += 1;
-                }
-                let done = store.pending.is_empty();
-                if done {
-                    store.receiving = None;
-                }
-                (if arrived { store.watchers.iter().copied().collect::<Vec<_>>() } else { Vec::new() }, done)
-            });
-            cx.update(|cx| {
-                for view in watchers {
-                    cx.notify(view);
-                }
-            });
-            if done {
-                return;
+impl Store {
+    /// A round of what was read: kept, and the views told; done when
+    /// nothing is pending any more.
+    fn take_in(&mut self, arrived: Vec<Outcome<PathBuf, Option<Photo>>>) -> TakenIn {
+        let any = !arrived.is_empty();
+        for outcome in arrived {
+            if let Outcome::Done(path, photo) = outcome {
+                let modified = self.pending.remove(&path).unwrap_or_default();
+                self.known.insert(path, (modified, photo.map(Arc::new)));
             }
         }
-    })
+        if any {
+            self.generation += 1;
+        }
+        let done = self.pending.is_empty();
+        if done {
+            self.receiving = None;
+        }
+        TakenIn { notify: if any { self.watchers.iter().copied().collect() } else { Vec::new() }, done }
+    }
 }
 
 /// When a photo was taken, as seconds since 1970 – read as local time here.
@@ -238,9 +189,9 @@ mod tests {
         line.want(Path::new("a.jpg"), start + Duration::from_millis(50));
         assert_eq!(line.stack.len(), 2, "a moment later: no second copy");
         line.want(Path::new("a.jpg"), start + Duration::from_secs(1));
-        assert_eq!(line.next(), Some(PathBuf::from("a.jpg")));
-        assert_eq!(line.next(), Some(PathBuf::from("b.jpg")));
-        assert_eq!(line.next(), None, "the older copy of a.jpg is skipped");
+        assert_eq!(line.pop(), Some(PathBuf::from("a.jpg")));
+        assert_eq!(line.pop(), Some(PathBuf::from("b.jpg")));
+        assert_eq!(line.pop(), None, "the older copy of a.jpg is skipped");
     }
 }
 
@@ -274,7 +225,7 @@ mod store_tests {
         let (probe, cx) = cx.add_window_view(|_, _| Probe { path: path.clone(), model: None });
         let mut model = None;
         for _ in 0..300 {
-            cx.executor().advance_clock(super::POLL);
+            cx.executor().advance_clock(crate::background::POLL);
             cx.run_until_parked();
             model = probe.read_with(cx, |p, _| p.model.clone());
             if model.is_some() {
@@ -294,5 +245,5 @@ mod store_tests {
 /// How often a test has to let the clock go on for arrivals to be taken in.
 #[cfg(test)]
 pub fn tests_poll() -> Duration {
-    POLL
+    crate::background::POLL
 }

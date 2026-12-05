@@ -42,6 +42,7 @@ mod default_explorer;
 mod app;
 mod app_window;
 mod archive_table;
+mod background;
 mod appearance;
 mod details_panel;
 mod dock_skin;

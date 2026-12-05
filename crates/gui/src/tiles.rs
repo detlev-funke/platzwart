@@ -14,12 +14,14 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::rc::{Rc, Weak};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EntityId, RenderImage, Task};
 use platzwart_core::settings;
+
+use crate::background::{self, Outcome, Readers, TakenIn};
 
 /// The smallest share of the width a tile takes, in percent.
 pub const MIN_SHARE: f32 = 3.0;
@@ -114,8 +116,10 @@ const FETCHERS: usize = 3;
 /// A file not wanted again (not drawn) for this long is not fetched any
 /// more: it scrolled out of view. Drawn again, it is wanted again.
 const STALE: Duration = Duration::from_secs(3);
-/// While pictures are coming, they are taken in this often.
-const POLL: Duration = Duration::from_millis(25);
+
+/// What the fetching threads deliver: a file's picture at a size (`None`:
+/// the file has none), or a file given up.
+type Fetched = Outcome<(PathBuf, u32), Option<platzwart_shell::Icon>>;
 
 struct Picture {
     /// The size class it was fetched for.
@@ -134,8 +138,8 @@ pub struct ThumbCache {
     order: VecDeque<PathBuf>,
     /// The views that asked: told when pictures arrive.
     watchers: HashSet<EntityId>,
-    fetcher: Option<Fetcher>,
-    results: Option<async_channel::Receiver<Done>>,
+    /// The fetching threads (started at the first wish) and what they deliver.
+    fetcher: Option<(Readers<Wishes>, async_channel::Receiver<Fetched>)>,
     /// Takes the pictures in while some are pending (then it ends).
     receiving: Option<Task<()>>,
 }
@@ -162,37 +166,51 @@ impl ThumbCache {
         let image = known.and_then(|p| p.image.clone());
         if !current {
             cache.watchers.insert(cx.entity_id());
-            if cache.fetcher.is_none() {
-                let (fetcher, results) = Fetcher::start();
-                cache.fetcher = Some(fetcher);
-                cache.results = Some(results);
-            }
             let size = cache.pending.get(path).map_or(size, |&(asked, _)| asked.max(size));
             cache.pending.insert(path.to_path_buf(), (size, modified));
-            if let Some(fetcher) = &cache.fetcher {
-                fetcher.want(path, size);
-            }
-            if cache.receiving.is_none()
-                && let Some(results) = cache.results.clone()
-            {
-                cache.receiving = Some(receive(Rc::downgrade(this), results, cx));
+            let (fetcher, results) = cache.fetcher.get_or_insert_with(|| {
+                Readers::start(FETCHERS, "thumbnails", |(path, size): &(PathBuf, u32)| platzwart_shell::thumbnail(path, *size, false))
+            });
+            fetcher.want(|wishes, now| wishes.want(path, size, now));
+            let results = results.clone();
+            if cache.receiving.is_none() {
+                let weak = Rc::downgrade(this);
+                cache.receiving = Some(background::take_in(results, cx, move |arrived| Some(weak.upgrade()?.borrow_mut().take_in(arrived))));
             }
         }
         image
     }
 
-    /// A fetch came back: stored, unless it was given up (the file was
-    /// not in view any more) – then it is just no longer pending.
-    fn arrived(&mut self, done: Done) {
-        let Some((asked, modified)) = self.pending.remove(&done.path) else { return };
-        let Some(image) = done.image else { return };
-        if done.size < asked {
-            // Wanted larger meanwhile: still coming.
-            self.pending.insert(done.path.clone(), (asked, modified));
+    /// A round of what the fetchers delivered: kept, and the views told;
+    /// done when nothing is pending any more.
+    fn take_in(&mut self, arrived: Vec<Fetched>) -> TakenIn {
+        let any = !arrived.is_empty();
+        for outcome in arrived {
+            match outcome {
+                Outcome::Done((path, size), image) => self.arrived(path, size, Some(image)),
+                Outcome::GivenUp((path, _)) => self.arrived(path, 0, None),
+            }
         }
-        let picture = Picture { size: done.size, modified, image: image.map(crate::icons::to_image) };
-        if self.pictures.insert(done.path.clone(), picture).is_none() {
-            self.order.push_back(done.path);
+        let done = self.pending.is_empty();
+        if done {
+            self.receiving = None;
+        }
+        TakenIn { notify: if any { self.watchers.iter().copied().collect() } else { Vec::new() }, done }
+    }
+
+    /// A fetch came back: stored, unless it was given up (`image` is `None`:
+    /// the file was not in view any more) – then it is just no longer
+    /// pending.
+    fn arrived(&mut self, path: PathBuf, size: u32, image: Option<Option<platzwart_shell::Icon>>) {
+        let Some((asked, modified)) = self.pending.remove(&path) else { return };
+        let Some(image) = image else { return };
+        if size < asked {
+            // Wanted larger meanwhile: still coming.
+            self.pending.insert(path.clone(), (asked, modified));
+        }
+        let picture = Picture { size, modified, image: image.map(crate::icons::to_image) };
+        if self.pictures.insert(path.clone(), picture).is_none() {
+            self.order.push_back(path);
         }
         while self.order.len() > KEEP {
             if let Some(old) = self.order.pop_front() {
@@ -202,48 +220,6 @@ impl ThumbCache {
     }
 }
 
-/// Takes the fetched pictures in as they come (looking every [`POLL`] –
-/// the fetching threads do not wake the app) and tells the views; ends
-/// when nothing is pending any more.
-fn receive<T: 'static>(cache: Weak<RefCell<ThumbCache>>, results: async_channel::Receiver<Done>, cx: &mut Context<T>) -> Task<()> {
-    cx.spawn(async move |_, cx| {
-        loop {
-            cx.background_executor().timer(POLL).await;
-            let Some(cache) = cache.upgrade() else { return };
-            let (watchers, done) = {
-                let mut cache = cache.borrow_mut();
-                let mut arrived = false;
-                while let Ok(done) = results.try_recv() {
-                    cache.arrived(done);
-                    arrived = true;
-                }
-                let done = cache.pending.is_empty();
-                if done {
-                    cache.receiving = None;
-                }
-                let watchers: Vec<EntityId> = if arrived { cache.watchers.iter().copied().collect() } else { Vec::new() };
-                (watchers, done)
-            };
-            cx.update(|cx| {
-                for view in watchers {
-                    cx.notify(view);
-                }
-            });
-            if done {
-                return;
-            }
-        }
-    })
-}
-
-/// A file's picture as fetched: `image` is `None` when it was given up
-/// (not wanted for a while), `Some(None)` when the file has none.
-struct Done {
-    path: PathBuf,
-    size: u32,
-    image: Option<Option<platzwart_shell::Icon>>,
-}
-
 /// What the fetchers are asked for: by path, the size and when it was
 /// last wanted.
 #[derive(Default)]
@@ -251,12 +227,11 @@ struct Wishes {
     by_path: HashMap<PathBuf, (u32, Instant)>,
     /// Being fetched now, at this size: not wanted again meanwhile.
     working: HashMap<PathBuf, u32>,
-    stopped: bool,
 }
 
 impl Wishes {
     /// The next file to fetch – the one wanted last – and those given up.
-    fn next(&mut self, now: Instant) -> (Option<(PathBuf, u32)>, Vec<PathBuf>) {
+    fn pick(&mut self, now: Instant) -> (Option<(PathBuf, u32)>, Vec<PathBuf>) {
         let stale: Vec<PathBuf> =
             self.by_path.iter().filter(|(_, (_, at))| now.saturating_duration_since(*at) > STALE).map(|(p, _)| p.clone()).collect();
         for path in &stale {
@@ -280,76 +255,22 @@ impl Wishes {
     }
 }
 
-/// The threads fetching pictures; they end when it is dropped.
-struct Fetcher {
-    wishes: Arc<(Mutex<Wishes>, Condvar)>,
-}
+impl background::Line for Wishes {
+    type Wish = (PathBuf, u32);
 
-impl Fetcher {
-    fn start() -> (Self, async_channel::Receiver<Done>) {
-        let wishes: Arc<(Mutex<Wishes>, Condvar)> = Arc::default();
-        let (sender, results) = async_channel::unbounded();
-        for n in 0..FETCHERS {
-            let (wishes, sender) = (wishes.clone(), sender.clone());
-            let _ = std::thread::Builder::new().name(format!("thumbnails-{n}")).spawn(move || fetch(&wishes, &sender));
-        }
-        (Self { wishes }, results)
+    fn next(&mut self, now: Instant) -> (Option<(PathBuf, u32)>, Vec<(PathBuf, u32)>) {
+        let (next, given_up) = self.pick(now);
+        (next, given_up.into_iter().map(|path| (path, 0)).collect())
     }
 
-    fn want(&self, path: &Path, size: u32) {
-        let (lock, ready) = &*self.wishes;
-        if let Ok(mut wishes) = lock.lock() {
-            wishes.want(path, size, Instant::now());
-            ready.notify_one();
-        }
+    /// Fetched: may be wanted (larger) again.
+    fn done(&mut self, (path, _): &(PathBuf, u32)) {
+        self.working.remove(path);
     }
-}
 
-impl Drop for Fetcher {
-    fn drop(&mut self) {
-        let (lock, ready) = &*self.wishes;
-        if let Ok(mut wishes) = lock.lock() {
-            wishes.stopped = true;
-        }
-        ready.notify_all();
-    }
-}
-
-/// One fetching thread: the file wanted last, again and again.
-fn fetch(wishes: &(Mutex<Wishes>, Condvar), results: &async_channel::Sender<Done>) {
-    let (lock, ready) = wishes;
-    loop {
-        let (next, given_up) = {
-            let Ok(mut wishes) = lock.lock() else { return };
-            loop {
-                if wishes.stopped {
-                    return;
-                }
-                let (next, given_up) = wishes.next(Instant::now());
-                if next.is_some() || !given_up.is_empty() {
-                    break (next, given_up);
-                }
-                // Nothing to do: wait (now and then looking for wishes gone stale).
-                wishes = match ready.wait_timeout(wishes, STALE) {
-                    Ok((wishes, _)) => wishes,
-                    Err(_) => return,
-                };
-            }
-        };
-        for path in given_up {
-            if results.send_blocking(Done { path, size: 0, image: None }).is_err() {
-                return;
-            }
-        }
-        if let Some((path, size)) = next {
-            let image = platzwart_shell::thumbnail(&path, size, false);
-            if let Ok(mut wishes) = lock.lock() {
-                wishes.working.remove(&path);
-            }
-            if results.send_blocking(Done { path, size, image: Some(image) }).is_err() {
-                return;
-            }
-        }
+    /// Now and then looking for wishes gone stale.
+    fn idle(&self) -> Option<Duration> {
+        Some(STALE)
     }
 }
 
@@ -399,7 +320,7 @@ mod tests {
         wishes.by_path.insert(PathBuf::from("alt.jpg"), (128, at(0)));
         wishes.by_path.insert(PathBuf::from("mitte.jpg"), (128, at(10)));
         wishes.by_path.insert(PathBuf::from("neu.jpg"), (256, at(20)));
-        let (next, given_up) = wishes.next(at(30));
+        let (next, given_up) = wishes.pick(at(30));
         assert_eq!(next, Some((PathBuf::from("neu.jpg"), 256)));
         assert!(given_up.is_empty());
         // Being fetched: wanted again (drawn again) it does not come twice,
@@ -410,7 +331,7 @@ mod tests {
         assert_eq!(wishes.by_path[&PathBuf::from("neu.jpg")].0, 512);
         wishes.by_path.remove(&PathBuf::from("neu.jpg"));
         // Much later: the rest has scrolled away.
-        let (next, mut given_up) = wishes.next(at(30) + STALE + Duration::from_secs(1));
+        let (next, mut given_up) = wishes.pick(at(30) + STALE + Duration::from_secs(1));
         given_up.sort();
         assert_eq!((next, given_up), (None, vec![PathBuf::from("alt.jpg"), PathBuf::from("mitte.jpg")]));
     }
@@ -467,7 +388,7 @@ mod fetch_tests {
         let (probe, cx) = cx.add_window_view(|_, _| Probe { thumbs: thumbs.clone(), path: path.clone(), got: None });
         let mut got = None;
         for _ in 0..300 {
-            cx.executor().advance_clock(super::POLL);
+            cx.executor().advance_clock(crate::background::POLL);
             cx.run_until_parked();
             got = probe.read_with(cx, |p, _| p.got);
             if got.is_some() {
