@@ -1,7 +1,7 @@
-﻿# Builds platzwart.exe (release) and packs it with README, changelog and
-# licenses into dist\Platzwart-<version>-windows-x64.zip, plus its SHA-256
-# checksum. Runs locally (Windows PowerShell 5.1 or pwsh) and in the release
-# workflow.
+﻿# Builds platzwart.exe (release) and packs it with README, changelog, licenses
+# and third-party notices into dist\Platzwart-<version>-windows-x64.zip, plus
+# its SHA-256 checksum. Runs locally (Windows PowerShell 5.1 or pwsh) and in
+# the release workflow.
 #
 #   .\packaging\windows\package.ps1                  # build and pack
 #   .\packaging\windows\package.ps1 -TargetDir D:\t  # other target directory
@@ -28,6 +28,10 @@ if (-not $NoBuild) {
 $exe = Join-Path $TargetDir 'release\platzwart.exe'
 if (-not (Test-Path $exe)) { throw "$exe is missing" }
 
+# The crates built in and their licenses, fresh from Cargo.lock.
+cargo run --quiet --locked --manifest-path (Join-Path $root 'tools\notices\Cargo.toml')
+if ($LASTEXITCODE -ne 0) { throw "tools\notices failed ($LASTEXITCODE)" }
+
 $name = "Platzwart-$version-windows-x64"
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
@@ -37,7 +41,7 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item $exe $stage
-foreach ($file in 'README.md', 'CHANGELOG.md', 'LICENSE-MIT', 'LICENSE-APACHE') {
+foreach ($file in 'README.md', 'CHANGELOG.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.txt') {
     Copy-Item (Join-Path $root $file) $stage
 }
 # Entry names are set explicitly, with "/": Compress-Archive and ZipFile write

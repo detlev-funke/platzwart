@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/archive", "crates/core", "crates/gui", "crates/localsend", "crates/remote", "crates/shell", "crates/win-e"]
-exclude = ["tools/make-icon"]
+exclude = ["tools/make-icon", "tools/notices"]
 
 [workspace.package]
 version = "0.1.0"

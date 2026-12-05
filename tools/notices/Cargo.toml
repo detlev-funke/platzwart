@@ -1,0 +1,16 @@
+[package]
+name = "notices"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Writes THIRD-PARTY-NOTICES.txt: every crate built into Platzwart for Windows
+# and macOS, with its license and the license texts it ships. Run from the
+# repository's root after changing dependencies:
+#   cargo run --manifest-path tools/notices/Cargo.toml
+# The packaging scripts run it with --check: they stop if the file is stale.
+
+[workspace]
+
+[dependencies]
+serde_json = "1"

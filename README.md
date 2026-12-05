@@ -106,6 +106,7 @@ Requirements:
 cargo run -p platzwart        # the app
 cargo test --workspace        # tests
 cargo run --release --manifest-path tools/make-icon/Cargo.toml   # re-render the icon
+cargo run --manifest-path tools/notices/Cargo.toml   # update THIRD-PARTY-NOTICES.txt
 ```
 
 ## Versions and releases
@@ -155,3 +156,8 @@ packaging        packaging for Windows and macOS
 
 Platzwart is licensed under either the [MIT license](LICENSE-MIT) or the
 [Apache License 2.0](LICENSE-APACHE), at your option.
+
+The open source crates it is built with, their licenses and license texts are
+listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which every
+package includes. `tools/notices` writes it from `Cargo.lock`; the packaging
+scripts run it, so a package always lists the crates it was built with.

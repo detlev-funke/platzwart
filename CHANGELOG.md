@@ -33,6 +33,9 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
 - **Fitting a column:** A double-click on the border after a column's title
   makes the column just as wide as its widest entry and its title, as in
   Explorer – in the file lists, the rename preview and the archive preview.
+- **Third-party notices:** The packages include `THIRD-PARTY-NOTICES.txt`:
+  every open source crate Platzwart is built with, its license, where its
+  source is, and its license texts.
 
 ### Changed
 

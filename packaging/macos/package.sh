@@ -55,7 +55,9 @@ stage="$work/dmg"
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/"
+# The crates built in and their licenses, fresh from Cargo.lock.
+cargo run --quiet --locked --manifest-path tools/notices/Cargo.toml
+cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt "$stage/"
 hdiutil create -volname "Platzwart $version" -srcfolder "$stage" -ov -format UDZO "$dist/$name.dmg" > /dev/null
 rm -rf "$work"
 
