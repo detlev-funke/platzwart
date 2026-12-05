@@ -55,9 +55,18 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Reverses `entry`. Returns the folders whose contents changed, to read
-/// them again, or what went wrong.
-pub fn reverse(entry: &Entry) -> Result<Vec<PathBuf>, String> {
+/// What [`reverse`] did.
+pub struct Reversed {
+    /// The folders whose contents changed, to read them again.
+    pub dirs: Vec<PathBuf>,
+    /// Entries that could not go back because their old name is taken now
+    /// (nothing is replaced): (where each still is, where it was to go).
+    pub taken: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Reverses `entry`: what it did, or what went wrong.
+pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
+    let done = |dirs| Ok(Reversed { dirs, taken: Vec::new() });
     let parents = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = paths.filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
         dirs.sort();
@@ -69,7 +78,7 @@ pub fn reverse(entry: &Entry) -> Result<Vec<PathBuf>, String> {
             let undone = rename::undo(applied);
             let dirs = parents(&mut applied.moved.iter().flat_map(|(from, to)| [from, to]));
             match undone.errors.first() {
-                None => Ok(dirs),
+                None => Ok(Reversed { dirs, taken: undone.taken }),
                 Some((path, err)) => Err(format!("{}: {err}", path.display())),
             }
         }
@@ -78,11 +87,11 @@ pub fn reverse(entry: &Entry) -> Result<Vec<PathBuf>, String> {
             if !existing.is_empty() {
                 trash::delete_all(&existing).map_err(|e| e.to_string())?;
             }
-            Ok(parents(&mut paths.iter()))
+            done(parents(&mut paths.iter()))
         }
         Entry::Trashed { paths, at } => {
             restore(paths, *at)?;
-            Ok(parents(&mut paths.iter()))
+            done(parents(&mut paths.iter()))
         }
     }
 }
@@ -126,7 +135,7 @@ mod tests {
         history.push("Move".into(), moved(vec![(dir.join("a.txt"), dir.join("b/a.txt"))]));
         assert_eq!(history.last_label(), Some("Move"));
         let (_, entry) = history.pop().unwrap();
-        let dirs = reverse(&entry).unwrap();
+        let dirs = reverse(&entry).unwrap().dirs;
         assert!(dir.join("a.txt").exists() && !dir.join("b/a.txt").exists());
         assert!(dirs.contains(&dir) && dirs.contains(&dir.join("b")));
         assert!(history.pop().is_none());

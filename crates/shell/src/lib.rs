@@ -518,6 +518,16 @@ pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -
     sys::file_operation_each(op, pairs, ui)
 }
 
+/// Renames (or moves, on the same drive) `from` to `to` – but never over
+/// something there: a taken name is an [`io::ErrorKind::AlreadyExists`]
+/// error and both stay as they were. On Windows in one step
+/// (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`); elsewhere checked
+/// first, then renamed. Another case of the same name (`a.txt` → `A.txt`)
+/// is the same entry and goes.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    sys::rename_no_replace(from, to)
+}
+
 // ---------------------------------------------------------------------------
 // Network
 // ---------------------------------------------------------------------------

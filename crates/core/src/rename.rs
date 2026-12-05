@@ -142,6 +142,10 @@ pub struct Applied {
     pub removed_dirs: Vec<PathBuf>,
     /// Entries that could not be renamed, with the reason.
     pub errors: Vec<(PathBuf, String)>,
+    /// Entries whose new name was taken (meanwhile – nothing is ever
+    /// replaced): (where it still is, where it was to go). See
+    /// [`unique_path`] for putting it there anyway, with a number.
+    pub taken: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Renames every entry planned as [`Status::Rename`]. Swaps and chains
@@ -195,16 +199,34 @@ pub fn unique_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// Entries whose name was taken ([`Applied::taken`]: where each is, where
+/// it was to go) put there anyway, each under the first free name with a
+/// number ([`unique_path`]), still never replacing anything. Those that
+/// went: (where each was, where it is now).
+pub fn place_numbered(taken: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    taken
+        .iter()
+        .filter_map(|(at, wanted)| {
+            let to = unique_path(wanted);
+            platzwart_shell::rename_no_replace(at, &to).ok().map(|()| (at.clone(), to))
+        })
+        .collect()
+}
+
 /// Two phases, so `a → b, b → a` works: all to temporary names, then to
-/// the targets. An entry whose second step fails goes back where it was.
+/// the targets. Nothing is ever replaced ([`platzwart_shell::rename_no_replace`]):
+/// an entry whose target is taken by then goes back where it was and is
+/// noted in [`Applied::taken`]; one whose second step fails otherwise goes
+/// back too, as an error.
 fn move_all(pairs: &[(PathBuf, PathBuf)]) -> Applied {
+    use platzwart_shell::rename_no_replace;
     let mut applied = Applied::default();
     let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     let stamp = std::process::id();
     for (ix, (from, to)) in pairs.iter().enumerate() {
         let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let temp = from.with_file_name(format!(".platzwart-{stamp}-{ix}-{name}"));
-        match std::fs::rename(from, &temp) {
+        match rename_no_replace(from, &temp) {
             Ok(()) => parked.push((from.clone(), temp, to.clone())),
             Err(err) => applied.errors.push((from.clone(), err.to_string())),
         }
@@ -216,17 +238,21 @@ fn move_all(pairs: &[(PathBuf, PathBuf)]) -> Applied {
             let mut missing: Vec<PathBuf> = parent.ancestors().take_while(|a| !a.exists()).map(Path::to_path_buf).collect();
             missing.reverse();
             if let Err(err) = std::fs::create_dir_all(parent) {
-                let _ = std::fs::rename(&temp, &from);
+                let _ = rename_no_replace(&temp, &from);
                 applied.errors.push((from, err.to_string()));
                 continue;
             }
             applied.created_dirs.extend(missing);
         }
-        match std::fs::rename(&temp, &to) {
+        match rename_no_replace(&temp, &to) {
             Ok(()) => applied.moved.push((from, to)),
             Err(err) => {
-                let _ = std::fs::rename(&temp, &from);
-                applied.errors.push((from, err.to_string()));
+                let _ = rename_no_replace(&temp, &from);
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    applied.taken.push((from, to));
+                } else {
+                    applied.errors.push((from, err.to_string()));
+                }
             }
         }
     }
@@ -426,6 +452,39 @@ fn template_pieces(with: &str) -> Vec<Piece> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A target taken after planning is not replaced: the entry stays and
+    /// is noted as taken; undo does the same when the old name is taken.
+    #[test]
+    fn a_name_taken_meanwhile_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("platzwart-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("alt.txt"), "alt").unwrap();
+        std::fs::write(dir.join("zwei.txt"), "zwei").unwrap();
+        let options = Options { rule: Rule::Replace { find: "alt".into(), with: "neu".into(), case_sensitive: true }, with_path: false };
+        let plan = plan(&[dir.join("alt.txt"), dir.join("zwei.txt")], &options).unwrap();
+        std::fs::write(dir.join("neu.txt"), "fremd").unwrap();
+        let applied = apply(&plan);
+        assert_eq!(applied.taken, [(dir.join("alt.txt"), dir.join("neu.txt"))]);
+        assert!(applied.errors.is_empty() && applied.moved.is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("neu.txt")).unwrap(), "fremd");
+        assert_eq!(std::fs::read_to_string(dir.join("alt.txt")).unwrap(), "alt");
+
+        // Renamed, then something new under the old name: undo leaves both.
+        std::fs::remove_file(dir.join("neu.txt")).unwrap();
+        let applied = apply(&plan);
+        assert_eq!(applied.moved, [(dir.join("alt.txt"), dir.join("neu.txt"))]);
+        std::fs::write(dir.join("alt.txt"), "neu da").unwrap();
+        let undone = undo(&applied);
+        assert_eq!(undone.taken, [(dir.join("neu.txt"), dir.join("alt.txt"))]);
+        assert_eq!(std::fs::read_to_string(dir.join("alt.txt")).unwrap(), "neu da");
+        assert_eq!(std::fs::read_to_string(dir.join("neu.txt")).unwrap(), "alt");
+        // Put there anyway, with a number.
+        assert_eq!(place_numbered(&undone.taken), [(dir.join("neu.txt"), dir.join("alt (2).txt"))]);
+        assert_eq!(std::fs::read_to_string(dir.join("alt (2).txt")).unwrap(), "alt");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A taken name gets the first free number; a free one stays.
     #[test]

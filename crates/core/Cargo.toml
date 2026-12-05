@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 rayon.workspace = true
+# Renaming without replacing (rename::move_all).
+platzwart-shell.workspace = true
 regex = "1"
 notify = "9"
 # Compresses file contents kept in memory between content searches.

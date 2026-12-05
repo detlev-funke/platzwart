@@ -177,3 +177,13 @@ pub(crate) mod registry {
 
     pub(crate) fn associations_changed() {}
 }
+
+/// Checked, then renamed: no atomic way here yet (renameat2 / renamex_np
+/// would be); another case of the same name is the same entry.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if !same && std::fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    std::fs::rename(from, to)
+}

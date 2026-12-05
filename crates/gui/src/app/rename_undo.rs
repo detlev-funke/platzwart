@@ -167,19 +167,64 @@ impl Platzwart {
     }
 
     /// Undoes the last file operation.
-    pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((label, entry)) = self.history.pop() else {
             self.message = Some(tr!("Nothing to undo").into());
             return cx.notify();
         };
         match undo::reverse(&entry) {
-            Ok(dirs) => {
+            Ok(reversed) => {
                 self.message = Some(tr!("Undone: {action}", action = label).into());
-                self.rescan_paths(&dirs, cx);
+                self.rescan_paths(&reversed.dirs, cx);
+                if !reversed.taken.is_empty() {
+                    self.offer_numbered(reversed.taken, window, cx);
+                }
             }
             Err(err) => self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = err).into()),
         }
         cx.notify();
+    }
+
+    /// Entries that could not go back, their old name taken by something
+    /// new (nothing was replaced): listed, with the offer to put each there
+    /// anyway under a free name with a number (`name (2).txt`).
+    pub(super) fn offer_numbered(&mut self, taken: Vec<(PathBuf, PathBuf)>, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let rows: Vec<(String, String)> = taken
+            .iter()
+            .map(|(_, wanted)| {
+                let name = wanted.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (name, wanted.parent().map(|p| p.display().to_string()).unwrap_or_default())
+            })
+            .collect();
+        let place = move |window: &mut Window, cx: &mut App| {
+            let placed = platzwart_core::rename::place_numbered(&taken);
+            weak.update(cx, |this, cx| {
+                let dirs: Vec<PathBuf> = placed.iter().flat_map(|(from, to)| [from, to]).filter_map(|p| p.parent().map(std::path::Path::to_path_buf)).collect();
+                this.rescan_paths(&dirs, cx);
+                this.message = Some(trn!(placed.len(), "{n} entry placed with a number", "{n} entries placed with a number").into());
+                cx.notify();
+            })
+            .ok();
+            window.close_dialog(cx);
+        };
+        let choices = Choices::new(vec![Choice::cancel(tr!("Leave them")), Choice::new(tr!("Place with a number"), Kind::Plain, place)], 1, cx);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let muted = cx.theme().muted_foreground;
+            dialog
+                .title(tr!("Names taken"))
+                .w(px(520.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(tr!("These entries could not go back: their old name is taken by something new. Nothing was replaced."))
+                        .children(rows.iter().map(|(name, folder)| {
+                            h_flex().gap_2().child(div().child(name.clone())).child(div().text_xs().text_color(muted).child(folder.clone()))
+                        })),
+                )
+                .choices(&choices, window, cx)
+        });
     }
 
     pub(super) fn finish_rename(&mut self, node: NodeId, new_name: &str, window: &mut Window, cx: &mut Context<Self>) {

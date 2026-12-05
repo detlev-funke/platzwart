@@ -6251,6 +6251,7 @@ version = "2026.1205.1523"
 dependencies = [
  "kamadak-exif",
  "notify",
+ "platzwart-shell",
  "rayon",
  "regex",
  "windows-sys 0.61.2",

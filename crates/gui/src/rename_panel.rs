@@ -217,6 +217,24 @@ impl RenamePanel {
         self.set_stage(Stage::Done(applied), cx);
     }
 
+    /// The entries whose new name was taken go there anyway, under a free
+    /// name with a number; for undo, as a renaming of their own.
+    fn place_numbered(&mut self, cx: &mut Context<Self>) {
+        let Stage::Done(applied) = &mut self.stage else { return };
+        let placed = rename::place_numbered(&applied.taken);
+        applied.taken.retain(|(from, _)| !placed.iter().any(|(moved, _)| moved == from));
+        applied.moved.extend(placed.iter().cloned());
+        if !placed.is_empty() {
+            cx.emit(RenameEvent::Applied(Applied { moved: placed, ..Default::default() }));
+        }
+        let rows = self.preview_rows();
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(rows);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// After renaming: go on with the new names.
     fn next_rule(&mut self, cx: &mut Context<Self>) {
         if let Stage::Done(applied) = &self.stage {
@@ -241,6 +259,8 @@ impl RenamePanel {
                 let status = match (&self.stage, &item.status) {
                     (Stage::Done(applied), _) => match applied.errors.iter().find(|(from, _)| *from == item.from) {
                         Some((_, err)) => RowStatus::Failed(err.clone()),
+                        // Taken meanwhile: left where it was, nothing replaced.
+                        None if applied.taken.iter().any(|(from, _)| *from == item.from) => RowStatus::Conflict,
                         None => RowStatus::Renamed,
                     },
                     (_, Status::Unchanged) => RowStatus::Unchanged,
@@ -542,18 +562,26 @@ impl Render for RenamePanel {
                 (summary, theme.foreground, vec![back.into_any_element(), now.into_any_element()])
             }
             Stage::Done(applied) => {
-                let summary = if applied.errors.is_empty() {
+                let failed = applied.errors.len() + applied.taken.len();
+                let summary = if failed == 0 {
                     trn!(applied.moved.len(), "{n} entry renamed", "{n} entries renamed")
                 } else {
-                    tr!(
-                        "{done} renamed, {failed} failed",
-                        done = applied.moved.len(),
-                        failed = applied.errors.len()
-                    )
+                    tr!("{done} renamed, {failed} failed", done = applied.moved.len(), failed = failed)
                 };
-                let color = if applied.errors.is_empty() { theme.success } else { theme.danger };
+                let color = if failed == 0 { theme.success } else { theme.danger };
+                let mut buttons = Vec::new();
+                // Names taken meanwhile: there anyway, with a number.
+                if !applied.taken.is_empty() {
+                    buttons.push(
+                        Button::new("rename-numbered")
+                            .label(tr!("Place with a number"))
+                            .on_click(cx.listener(|this, _, _, cx| this.place_numbered(cx)))
+                            .into_any_element(),
+                    );
+                }
                 let next = Button::new("rename-next").primary().label(tr!("Next rule")).on_click(cx.listener(|this, _, _, cx| this.next_rule(cx)));
-                (summary, color, vec![next.into_any_element()])
+                buttons.push(next.into_any_element());
+                (summary, color, buttons)
             }
         };
 

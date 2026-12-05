@@ -466,7 +466,7 @@ impl Platzwart {
             .icon(Icon::new(IconName::Undo2))
             .tooltip(undo_label.clone().unwrap_or_else(|| tr!("Nothing to undo").to_string()))
             .disabled(undo_label.is_none())
-            .on_click(cx.listener(|this, _, _, cx| this.undo_last(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx)));
 
         let table = self.table().cloned();
         let sort = Button::new("sort")
@@ -856,7 +856,7 @@ impl Render for Platzwart {
                 // Ctrl+Z undoes the last file operation – unless a text field has
                 // the focus, where it undoes typing.
                 if ctrl && k.key == "z" && !k.modifiers.shift && !this.text_field_focused(window, cx) {
-                    this.undo_last(cx);
+                    this.undo_last(window, cx);
                     cx.stop_propagation();
                     return;
                 }
