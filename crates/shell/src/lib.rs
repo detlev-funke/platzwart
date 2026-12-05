@@ -11,6 +11,9 @@
 //!   and [`clear_file_clipboard`] speak the same clipboard formats as Explorer
 //!   (`CF_HDROP` + `"Preferred DropEffect"`), so copy/cut/paste works in both
 //!   directions between Platzwart and Explorer.
+//!   [`virtual_files_from_clipboard`] and [`paste_from_clipboard`] handle
+//!   files that are not on a drive yet – copied on another computer (remote
+//!   desktop, virtual machine), from a mail or an archive.
 //! * **Copy / move** – [`file_operation`] runs a native shell copy or move,
 //!   either with Explorer's progress, conflict and error dialogs or silently.
 //! * **Explorer's preview pane** – [`PreviewPane`] shows a file with the
@@ -300,6 +303,86 @@ pub fn clipboard_data(format: u32, limit: usize) -> io::Result<Vec<u8>> {
 /// Callable from any thread; does not need COM.
 pub fn clear_file_clipboard() -> io::Result<bool> {
     sys::clear_file_clipboard()
+}
+
+/// A file or folder on the clipboard that is not on a drive yet: the
+/// program that copied it hands its content over only when it is pasted
+/// (`FileGroupDescriptorW` + `FileContents`) – a remote desktop or virtual
+/// machine for files copied on the other computer, a mail program for
+/// attachments, Explorer for what is inside a ZIP file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtualFile {
+    /// Its relative path as the program names it, `Ordner\a.txt` for a file
+    /// in a folder that comes along.
+    pub path: PathBuf,
+    /// A folder.
+    pub is_dir: bool,
+    /// Its size, if the program tells it.
+    pub size: Option<u64>,
+}
+
+/// `FD_ATTRIBUTES`, `FD_FILESIZE` of a `FILEDESCRIPTORW`.
+const FD_ATTRIBUTES: u32 = 0x4;
+const FD_FILESIZE: u32 = 0x40;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+/// Bytes of a `FILEDESCRIPTORW`: flags, CLSID, size and point (unused here),
+/// attributes, three times, the size in two halves, 260 UTF-16 units of name.
+const FILE_DESCRIPTOR_SIZE: usize = 592;
+
+/// The files a `FileGroupDescriptorW` block names: a count, then a
+/// `FILEDESCRIPTORW` for each. `None` if the block is cut short.
+pub fn file_group_descriptor(bytes: &[u8]) -> Option<Vec<VirtualFile>> {
+    let read32 = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let count = read32(0)? as usize;
+    if bytes.len() < 4 + count.checked_mul(FILE_DESCRIPTOR_SIZE)? {
+        return None;
+    }
+    let files = (0..count)
+        .map(|ix| {
+            let at = 4 + ix * FILE_DESCRIPTOR_SIZE;
+            let flags = read32(at)?;
+            let attributes = read32(at + 36)?;
+            let (high, low) = (read32(at + 64)?, read32(at + 68)?);
+            let name = &bytes[at + 72..at + FILE_DESCRIPTOR_SIZE];
+            let name: Vec<u16> = name.as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes(*w)).take_while(|&w| w != 0).collect();
+            Some(VirtualFile {
+                path: PathBuf::from(String::from_utf16_lossy(&name)),
+                is_dir: flags & FD_ATTRIBUTES != 0 && attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+                size: (flags & FD_FILESIZE != 0).then_some((u64::from(high) << 32) | u64::from(low)),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(files.into_iter().filter(|file| !file.path.as_os_str().is_empty()).collect())
+}
+
+/// The files on the clipboard that are not on a drive yet (see
+/// [`VirtualFile`]), as the program that put them there names them; `None`
+/// if there are none or the clipboard cannot be opened. Asking may make that
+/// program (a remote desktop: the other computer) tell them first, so call it
+/// off the UI thread.
+pub fn virtual_files_from_clipboard() -> Option<Vec<VirtualFile>> {
+    sys::virtual_files_from_clipboard()
+}
+
+/// Whether the clipboard holds something other than files on a drive that
+/// can still be pasted into a folder as files: [`VirtualFile`]s, or items of
+/// the shell (from a phone, from inside a ZIP file). Cheap, does not open the
+/// clipboard.
+pub fn can_paste_from_clipboard() -> bool {
+    sys::can_paste_from_clipboard()
+}
+
+/// Pastes what the clipboard holds into `folder` the way Explorer does: the
+/// clipboard's content is dropped on the folder, and the shell fetches and
+/// writes the files – with Explorer's progress, conflict and error dialogs.
+/// Meant for what [`can_paste_from_clipboard`] finds; files on a drive go
+/// through [`file_operation`], which knows where they come from.
+///
+/// Blocks until the files are written. Runs on a thread of its own (the
+/// clipboard's data object wants OLE there), so it may be called from any
+/// thread. Whether the folder took anything.
+pub fn paste_from_clipboard(folder: &Path) -> io::Result<bool> {
+    sys::paste_from_clipboard(folder)
 }
 
 // ---------------------------------------------------------------------------

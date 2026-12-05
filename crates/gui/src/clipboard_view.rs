@@ -22,7 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::{TreeView, format};
-use platzwart_shell::{ClipboardFiles, ClipboardFormat};
+use platzwart_shell::{ClipboardFiles, ClipboardFormat, VirtualFile};
 
 use crate::clip_plan::Clip;
 use crate::model::SharedTree;
@@ -79,6 +79,11 @@ pub fn mime_of(name: &str) -> Option<String> {
     Some(mime.to_string())
 }
 
+/// The forms that list files: on a drive, or handed over when pasted.
+fn is_file_list(name: &str) -> bool {
+    matches!(name, "CF_HDROP" | "FileGroupDescriptorW")
+}
+
 /// The form that tells best what the content is: a picture before HTML,
 /// HTML before plain text.
 fn main_form(forms: &[Form]) -> Option<&Form> {
@@ -97,6 +102,9 @@ pub struct Files {
     pub bytes: u64,
     /// Folders the index does not know (not counted).
     pub unknown: usize,
+    /// Not on a drive yet: another program or computer hands them over when
+    /// they are pasted (see [`count_virtual`]).
+    pub virtual_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +140,35 @@ pub fn count(clipboard: &ClipboardFiles, tree: Option<&TreeView>) -> Files {
     let files = entries.iter().filter_map(|e| e.count).map(|(files, _)| files).sum();
     let bytes = entries.iter().filter_map(|e| e.count).map(|(_, bytes)| bytes).sum();
     let unknown = entries.iter().filter(|e| e.count.is_none()).count();
-    Files { cut: clipboard.cut, entries, files, bytes, unknown }
+    Files { cut: clipboard.cut, entries, files, bytes, unknown, virtual_files: false }
+}
+
+/// Counts files that are not on a drive yet (copied on another computer,
+/// attachments of a mail …) by what the program that has them says: the
+/// entries at the top, each with the files in it.
+pub fn count_virtual(list: &[VirtualFile]) -> Files {
+    let mut entries: Vec<FileEntry> = Vec::new();
+    for file in list {
+        let name = file.path.to_string_lossy();
+        let top = name.split(['\\', '/']).next().unwrap_or_default();
+        let nested = top.len() < name.len();
+        let ix = match entries.iter().position(|e| e.path.as_os_str() == top) {
+            Some(ix) => ix,
+            None => {
+                entries.push(FileEntry { path: top.into(), is_dir: false, count: Some((0, 0)) });
+                entries.len() - 1
+            }
+        };
+        let entry = &mut entries[ix];
+        entry.is_dir |= nested || file.is_dir;
+        if !file.is_dir {
+            let (files, bytes) = entry.count.unwrap_or_default();
+            entry.count = Some((files + 1, bytes + file.size.unwrap_or(0)));
+        }
+    }
+    let files = entries.iter().filter_map(|e| e.count).map(|(files, _)| files).sum();
+    let bytes = entries.iter().filter_map(|e| e.count).map(|(_, bytes)| bytes).sum();
+    Files { cut: false, entries, files, bytes, unknown: 0, virtual_files: true }
 }
 
 /// What the field in the command bar says.
@@ -170,6 +206,10 @@ pub fn summary(forms: &[Form], files: Option<&Files>, note: Option<&Clip>) -> Su
         if files.unknown > 0 {
             tooltip.push('\n');
             tooltip.push_str(tr!("Not every folder is known to the index yet."));
+        }
+        if files.virtual_files {
+            tooltip.push('\n');
+            tooltip.push_str(tr!("They come from another program or computer and are fetched when pasted."));
         }
         let icon = if files.cut { IconName::Scissors } else { IconName::Copy };
         return Summary { icon, label, tooltip, only_shown: note.is_some() };
@@ -362,14 +402,17 @@ impl ClipboardView {
                     if changed {
                         let read = cx.background_executor().spawn(async move {
                             let forms = platzwart_shell::clipboard_formats();
-                            (forms, platzwart_shell::files_from_clipboard())
+                            let files = platzwart_shell::files_from_clipboard();
+                            // Files not on a drive yet (from another computer): their names.
+                            let elsewhere = files.is_none().then(platzwart_shell::virtual_files_from_clipboard).flatten();
+                            (forms, files, elsewhere)
                         });
-                        let (forms, files) = read.await;
+                        let (forms, files, elsewhere) = read.await;
                         let ok = this.update(cx, |this, cx| {
                             match forms {
                                 Ok(forms) => {
                                     this.sequence = Some(sequence);
-                                    this.show(forms.into_iter().map(Form::new).collect(), files, cx);
+                                    this.show(forms.into_iter().map(Form::new).collect(), files, elsewhere, cx);
                                 }
                                 // Another program holds it open: read again on the next round.
                                 Err(err) => {
@@ -434,16 +477,21 @@ impl ClipboardView {
         summary(&self.forms, self.files.as_ref(), self.note.as_ref())
     }
 
-    /// The clipboard holds `forms` now (and `files`, if those are files).
-    pub fn show(&mut self, forms: Vec<Form>, files: Option<ClipboardFiles>, cx: &mut Context<Self>) {
+    /// The clipboard holds `forms` now (and `files`, if those are files on a
+    /// drive, or `elsewhere`, files another program hands over when pasted).
+    pub fn show(&mut self, forms: Vec<Form>, files: Option<ClipboardFiles>, elsewhere: Option<Vec<VirtualFile>>, cx: &mut Context<Self>) {
         let before = self.selected.and_then(|ix| self.forms.get(ix)).map(|f| f.name.clone());
         self.error = None;
         self.forms = forms;
-        self.files = files.map(|files| count(&files, self.tree.as_ref().map(|t| t.borrow()).as_ref()));
+        self.files = match (files, elsewhere) {
+            (Some(files), _) => Some(count(&files, self.tree.as_ref().map(|t| t.borrow()).as_ref())),
+            (None, Some(list)) => Some(count_virtual(&list)),
+            (None, None) => None,
+        };
         // The same form as before, else the one that tells most.
         self.selected = before
             .and_then(|name| self.forms.iter().position(|f| f.name == name))
-            .or_else(|| self.forms.iter().position(|f| f.name == "CF_HDROP"))
+            .or_else(|| self.forms.iter().position(|f| is_file_list(&f.name)).filter(|_| self.files.is_some()))
             .or_else(|| main_form(&self.forms).and_then(|main| self.forms.iter().position(|f| f == main)));
         self.shown = None;
         self.editor = None;
@@ -455,7 +503,7 @@ impl ClipboardView {
     }
 
     fn recount(&mut self, cx: &mut Context<Self>) {
-        if let Some(files) = &self.files {
+        if let Some(files) = self.files.as_ref().filter(|files| !files.virtual_files) {
             let clipboard = ClipboardFiles { paths: files.entries.iter().map(|e| e.path.clone()).collect(), cut: files.cut };
             self.files = Some(count(&clipboard, self.tree.as_ref().map(|t| t.borrow()).as_ref()));
             cx.notify();
@@ -484,7 +532,7 @@ impl ClipboardView {
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.selected.and_then(|ix| self.forms.get(ix)).cloned() else { return };
         self.loading += 1;
-        if form.name == "CF_HDROP" && self.files.is_some() {
+        if is_file_list(&form.name) && self.files.is_some() {
             self.shown = Some(Shown::Files);
             return;
         }
@@ -755,10 +803,15 @@ pub fn field(view: &Entity<ClipboardView>, cx: &App) -> Button {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClipboardView, Form, Shown, count, decode, dib_to_bmp, field, fragment, hex_dump, main_form, mime_of, summary};
+    use super::{ClipboardView, FileEntry, Form, Shown, count, count_virtual, decode, dib_to_bmp, field, fragment, hex_dump, main_form, mime_of, summary};
     use crate::clip_plan::Clip;
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, div, px, size};
-    use platzwart_shell::ClipboardFiles;
+    use platzwart_core::format;
+    use platzwart_shell::{ClipboardFiles, VirtualFile};
+
+    fn host_zip() -> Vec<VirtualFile> {
+        vec![VirtualFile { path: "Platzwart-retour.zip".into(), is_dir: false, size: Some(34_489_401) }]
+    }
 
     fn form(id: u32, name: &str, size: usize) -> Form {
         Form { id, name: name.into(), mime: mime_of(name), size: Some(size) }
@@ -813,6 +866,35 @@ mod tests {
         let other = Clip { sources: vec![dir.join("a.txt")], ..note };
         assert!(!summary(&[], Some(&files), Some(&other)).only_shown, "another clipboard");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files copied on another computer (not on a drive yet) count by what
+    /// their program says: the entries at the top, with what is in them.
+    #[test]
+    fn files_from_another_computer() {
+        let mut list = host_zip();
+        list.extend([
+            VirtualFile { path: "Ordner".into(), is_dir: true, size: None },
+            VirtualFile { path: r"Ordner\a.txt".into(), is_dir: false, size: Some(300) },
+            VirtualFile { path: r"Ordner\Unter\b.txt".into(), is_dir: false, size: None },
+            VirtualFile { path: "Neu/c.txt".into(), is_dir: false, size: Some(7) },
+        ]);
+        let files = count_virtual(&list);
+        assert_eq!(
+            files.entries,
+            [
+                FileEntry { path: "Platzwart-retour.zip".into(), is_dir: false, count: Some((1, 34_489_401)) },
+                FileEntry { path: "Ordner".into(), is_dir: true, count: Some((2, 300)) },
+                FileEntry { path: "Neu".into(), is_dir: true, count: Some((1, 7)) },
+            ]
+        );
+        assert_eq!((files.files, files.bytes, files.unknown, files.cut), (4, 34_489_708, 0, false));
+        let s = summary(&[], Some(&files), None);
+        assert_eq!(s.label, format!("4 files · {}", format::bytes(34_489_708)));
+        assert!(s.tooltip.contains("another program or computer"), "{}", s.tooltip);
+        // Files on a drive don't say so.
+        let on_a_drive = count(&ClipboardFiles { paths: Vec::new(), cut: false }, None);
+        assert!(!summary(&[], Some(&on_a_drive), None).tooltip.contains("another program"));
     }
 
     /// Text, HTML, pictures and the rest decode for showing.
@@ -874,7 +956,7 @@ mod tests {
             Root(view.clone())
         });
         cx.simulate_resize(size(px(1000.), px(700.)));
-        view.update(cx, |v, cx| v.show(vec![form(13, "CF_UNICODETEXT", 12), form(49_000, "HTML Format", 141)], None, cx));
+        view.update(cx, |v, cx| v.show(vec![form(13, "CF_UNICODETEXT", 12), form(49_000, "HTML Format", 141)], None, None, cx));
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |v, _| v.summary().label), "text/html · 141 bytes");
 
@@ -893,6 +975,13 @@ mod tests {
         click(cx, "clipboard-form-0");
         assert!(cx.debug_bounds("clipboard-source").is_some(), "plain text as source");
         assert!(matches!(view.read_with(cx, |v, _| v.shown.clone()), Some(Shown::Text { ref text, .. }) if text == "Hallo"));
+
+        // A ZIP file copied on the host of a virtual machine: listed as a file.
+        let forms = vec![form(49_300, "DataObject", 8), form(49_311, "FileGroupDescriptorW", 596), form(49_312, "FileContents", 0)];
+        view.update(cx, |v, cx| v.show(forms, None, Some(host_zip()), cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.summary().label), format!("1 file · {}", format::bytes(34_489_401)));
+        assert!(cx.debug_bounds("clipboard-files").is_some(), "the descriptor shown as the files it names");
 
         view.update(cx, |v, cx| v.toggle(cx));
         cx.run_until_parked();

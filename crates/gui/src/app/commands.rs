@@ -69,6 +69,9 @@ impl Platzwart {
                         let shown = self.clip.as_ref().filter(|clip| clip.is_on(&files.paths)).map(|clip| clip.pairs(&dest_path));
                         self.transfer(op, files.paths, shown, dest, files.cut, cx);
                     }
+                    // Files not on a drive yet: copied on another computer
+                    // (remote desktop, virtual machine), from a mail …
+                    None if platzwart_shell::can_paste_from_clipboard() => self.paste_from_elsewhere(dest, cx),
                     None => self.message = Some(tr!("No files on the clipboard").into()),
                 }
             }
@@ -213,6 +216,51 @@ impl Platzwart {
                 }
                 .into());
                 this.rescan(&affected, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Pastes into `dest` what the clipboard holds that is not on a drive
+    /// yet – files another program or computer hands over only now – the
+    /// way Explorer does, with its progress and conflict dialogs. What is new
+    /// at the top of `dest` afterwards can be undone.
+    fn paste_from_elsewhere(&mut self, dest: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let dest_path = tree.borrow().path(dest);
+        let dest_name = dest_path.display().to_string();
+        self.message = Some(tr!("Pasting into {dest} …", dest = dest_name).into());
+        let work = cx.background_executor().spawn({
+            let dest_path = dest_path.clone();
+            async move {
+                // The names it will have, where nothing is called so yet.
+                let names = platzwart_shell::virtual_files_from_clipboard().map(|list| crate::clipboard_view::count_virtual(&list).entries).unwrap_or_default();
+                let fresh: Vec<PathBuf> = names
+                    .into_iter()
+                    .filter(|entry| matches!(entry.path.components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]))
+                    .map(|entry| dest_path.join(entry.path))
+                    .filter(|path| !path.exists())
+                    .collect();
+                let result = platzwart_shell::paste_from_clipboard(&dest_path);
+                (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>())
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, pasted) = work.await;
+            this.update(cx, |this, cx| {
+                let count = pasted.len();
+                this.message = Some(match result {
+                    Ok(true) if count == 0 => tr!("Pasted into {dest}", dest = dest_name),
+                    Ok(true) => {
+                        this.history.push(trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(pasted));
+                        trn!(count, "{n} item copied to {dest}", "{n} items copied to {dest}", dest = dest_name)
+                    }
+                    Ok(false) => tr!("What is on the clipboard cannot be pasted here").to_string(),
+                    Err(err) => tr!("Error: {error}", error = err),
+                }
+                .into());
+                this.rescan(&[dest], cx);
             })
             .ok();
         })

@@ -268,6 +268,7 @@
   "Could not read the clipboard: {error}": "Impossibile leggere gli appunti: {error}",
   "MIME type": "Tipo MIME",
   "Not every folder is known to the index yet.": "Non tutte le cartelle sono ancora note all’indice.",
+  "They come from another program or computer and are fetched when pasted.": "Provengono da un altro programma o computer e vengono recuperati quando si incolla.",
   "On the clipboard: {forms}": "Negli appunti: {forms}",
   "Only the beginning is shown.": "Viene mostrato solo l’inizio.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Questo formato viene passato come oggetto grafico; la sua immagine è in CF_DIB.",

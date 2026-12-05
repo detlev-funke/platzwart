@@ -268,6 +268,7 @@
   "Could not read the clipboard: {error}": "Impossible de lire le presse-papiers : {error}",
   "MIME type": "Type MIME",
   "Not every folder is known to the index yet.": "Tous les dossiers ne sont pas encore connus de l’index.",
+  "They come from another program or computer and are fetched when pasted.": "Ils viennent d’un autre programme ou d’un autre ordinateur et sont récupérés au moment du collage.",
   "On the clipboard: {forms}": "Dans le presse-papiers : {forms}",
   "Only the beginning is shown.": "Seul le début est affiché.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Ce format est transmis comme objet de dessin ; son image se trouve dans CF_DIB.",

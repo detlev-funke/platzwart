@@ -268,6 +268,7 @@
   "Could not read the clipboard: {error}": "Het klembord kon niet worden gelezen: {error}",
   "MIME type": "MIME-type",
   "Not every folder is known to the index yet.": "Nog niet elke map is bekend in de index.",
+  "They come from another program or computer and are fetched when pasted.": "Ze komen uit een ander programma of van een andere computer en worden bij het plakken opgehaald.",
   "On the clipboard: {forms}": "Op het klembord: {forms}",
   "Only the beginning is shown.": "Alleen het begin wordt getoond.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Deze vorm wordt als tekenobject doorgegeven; de afbeelding staat in CF_DIB.",

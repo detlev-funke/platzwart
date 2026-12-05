@@ -150,7 +150,12 @@ pub(super) unsafe fn paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
 }
 
 fn preferred_drop_effect_format() -> io::Result<u32> {
-    let name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
+    registered_format("Preferred DropEffect")
+}
+
+/// The number of the clipboard format registered as `name`.
+pub(super) fn registered_format(name: &str) -> io::Result<u32> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: `name` is a NUL-terminated UTF-16 string.
     let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
     if format == 0 {
@@ -158,6 +163,22 @@ fn preferred_drop_effect_format() -> io::Result<u32> {
     } else {
         Ok(format)
     }
+}
+
+/// Whether the clipboard has `format` now. Does not open it.
+pub(super) fn has_format(format: u32) -> bool {
+    // SAFETY: plain query without preconditions.
+    unsafe { IsClipboardFormatAvailable(format) != 0 }
+}
+
+/// Whether what is on the clipboard was cut: its preferred drop effect is
+/// clearly a move.
+pub(super) fn was_cut() -> bool {
+    let Ok(clipboard) = Clipboard::open() else { return false };
+    preferred_drop_effect_format()
+        .ok()
+        .and_then(|format| read_dword(&clipboard, format))
+        .is_some_and(|effect| effect & DROPEFFECT_MOVE != 0 && effect & DROPEFFECT_COPY == 0)
 }
 
 pub(crate) fn clipboard_sequence() -> u32 {

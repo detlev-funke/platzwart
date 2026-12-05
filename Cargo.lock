@@ -6299,6 +6299,7 @@ name = "platzwart-shell"
 version = "2026.1205.2332"
 dependencies = [
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
 ]
 

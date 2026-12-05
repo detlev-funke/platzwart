@@ -24,13 +24,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# COM interfaces for Explorer's context menu (the version gpui uses already).
+# COM interfaces for Explorer's context menu and drop targets (the version
+# gpui uses already).
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
@@ -40,5 +42,9 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(windows)'.dev-dependencies]
 # GetGuiResources for the handle-leak test.
 windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-# Reading the data object of a drag in its test.
+# Reading the data object of a drag in its test; the paste test hands out
+# streams.
 windows = { version = "0.62.2", features = ["Win32_System_Com_StructuredStorage"] }
+# A data object of its own in the paste test: what `#[implement]` expands to
+# names windows-core (the version windows uses).
+windows-core = "0.62.2"

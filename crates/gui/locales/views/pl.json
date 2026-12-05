@@ -292,6 +292,7 @@
   "Could not read the clipboard: {error}": "Nie udało się odczytać schowka: {error}",
   "MIME type": "Typ MIME",
   "Not every folder is known to the index yet.": "Nie każdy folder jest już znany indeksowi.",
+  "They come from another program or computer and are fetched when pasted.": "Pochodzą z innego programu lub komputera i są pobierane podczas wklejania.",
   "On the clipboard: {forms}": "W schowku: {forms}",
   "Only the beginning is shown.": "Pokazano tylko początek.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Ten format jest przekazywany jako obiekt graficzny; jego obraz jest w CF_DIB.",

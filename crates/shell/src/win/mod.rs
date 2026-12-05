@@ -9,6 +9,7 @@ mod fileop;
 pub(crate) mod icon;
 mod launch;
 mod network;
+mod paste;
 mod path;
 mod preview;
 mod program;
@@ -28,6 +29,7 @@ pub(crate) use clipboard::{
 };
 pub(crate) use fileop::{file_operation, file_operation_each};
 pub(crate) use files::rename_no_replace;
+pub(crate) use paste::{can_paste_from_clipboard, paste_from_clipboard, virtual_files_from_clipboard};
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};
 pub(crate) use network::{network_entries, network_shares};
 pub(crate) use thumbnail::thumbnail;

@@ -268,6 +268,7 @@
   "Could not read the clipboard: {error}": "Die Zwischenablage ließ sich nicht lesen: {error}",
   "MIME type": "MIME-Typ",
   "Not every folder is known to the index yet.": "Noch nicht jeder Ordner ist im Index bekannt.",
+  "They come from another program or computer and are fetched when pasted.": "Sie kommen aus einem anderen Programm oder von einem anderen Computer und werden beim Einfügen geholt.",
   "On the clipboard: {forms}": "In der Zwischenablage: {forms}",
   "Only the beginning is shown.": "Nur der Anfang wird gezeigt.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Diese Form wird als Zeichenobjekt übergeben; ihr Bild steckt in CF_DIB.",

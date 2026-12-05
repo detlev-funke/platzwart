@@ -94,6 +94,18 @@ pub(crate) fn clear_file_clipboard() -> io::Result<bool> {
     Err(unsupported())
 }
 
+pub(crate) fn virtual_files_from_clipboard() -> Option<Vec<crate::VirtualFile>> {
+    None
+}
+
+pub(crate) fn can_paste_from_clipboard() -> bool {
+    false
+}
+
+pub(crate) fn paste_from_clipboard(_folder: &Path) -> io::Result<bool> {
+    Err(unsupported())
+}
+
 pub(crate) fn drag_out(_paths: &[PathBuf], _window: isize) -> io::Result<bool> {
     Err(unsupported())
 }

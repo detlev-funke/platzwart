@@ -10,6 +10,17 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Added
+
+- **Pasting files that are not on a drive yet:** Files copied on the host of
+  a virtual machine or in a remote desktop session, attachments copied in a
+  mail program, what is inside a ZIP file copied in Explorer – the program
+  that has them hands them over only when they are pasted. Ctrl+V now pastes
+  them as Explorer does, with its progress and conflict dialogs, and Ctrl+Z
+  takes them out again. The clipboard field shows them as files, with their
+  number and size, and the card lists them; until now it only showed
+  "DataObject".
+
 ## [2026.1205.2332] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,
