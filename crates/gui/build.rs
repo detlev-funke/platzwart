@@ -18,7 +18,7 @@ fn main() {
     let assets = Path::new(&manifest).join("..").join("..").join("assets");
     let template = std::fs::read_to_string(assets.join("platzwart.rc")).expect("read assets/platzwart.rc");
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    // 0.1.0 → 0,1,0,0 (a pre-release suffix like -beta.1 is left out there).
+    // 2026.1205.1523 → 2026,1205,1523,0 (a suffix like -beta.1 is left out there).
     let mut numbers: Vec<String> = version
         .split(['-', '+'])
         .next()

@@ -1,73 +1,14 @@
 # Changelog
 
 All notable changes to Platzwart. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version numbers
-follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version
-is set once for all crates in the workspace's `Cargo.toml`; Platzwart shows it
-at the bottom of the settings and in the file properties of `platzwart.exe`.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version is named
+by the date and time it was made, as `YYYY.MMDD.HHMM`: 2026.1205.1523 is
+5 December 2026, 15:23 (without leading zeros, as Cargo wants them: 5 January,
+9:30 is 2026.105.930). The version is set once for all crates in the
+workspace's `Cargo.toml`; Platzwart shows it at the bottom of the settings and
+in the file properties of `platzwart.exe`.
 
-## [Unreleased]
-
-### Added
-
-- **Network as in Explorer (Windows):**
-  - A "Network" section of its own in the folder tree and an entry in
-    "This PC" show the computers on the local network. A computer shows its
-    shared folders, but not hidden shares such as `C$`.
-  - Shares open like folders, also through a path like
-    `\\server\share\folder` in the address bar. Platzwart follows it step by
-    step and says what cannot be reached and why.
-  - No index: on the network each folder is read only when it is opened, and
-    only one level deep. F5 looks for computers and shares again.
-  - Everything that asks the network runs in the background; the window
-    never waits for it.
-- **Network drives:** Connected network drives are listed in "This PC" with
-  their target, such as `(Z:) Data (\\NAS)`, and can be opened. They are not
-  scanned at startup but when first opened – and then in full. On macOS the
-  same goes for mounted SMB, AFP, NFS and WebDAV volumes.
-- **Dragging out of the window (Windows):** Files and folders dragged past
-  the window's edge go on with Windows' own drag and drop, as from
-  Explorer: drop them in Explorer, on the desktop or in any program, with
-  copy, move or link as the keys held and the target decide. Results of a
-  search from several folders go together.
-- **Fitting a column:** A double-click on the border after a column's title
-  makes the column just as wide as its widest entry and its title, as in
-  Explorer – in the file lists, the rename preview and the archive preview.
-- **Third-party notices:** The packages include `THIRD-PARTY-NOTICES.txt`:
-  every open source crate Platzwart is built with, its license, where its
-  source is, and its license texts.
-
-### Changed
-
-- **View per folder:** Details or tiles, the sort order and the date groups
-  are remembered for each folder, as in Explorer: a folder opens the way it
-  was left, a folder without settings of its own shows details sorted by
-  name. A flat list starts from its folder's view; what is chosen there
-  stays there. The tile size still applies to all lists.
-- **Archive preview:** What an archive holds is shown in the same kind of
-  table as the file list: name, folder, type and size in columns of their
-  own; a click on a title sorts, the borders drag and double-click as there,
-  and the widths stay for the next archive.
-
-### Fixed
-
-- **Files start in their own folder (Windows):** Opening a file – by
-  double-click, Enter, the preview's "Open" button or from an SSH host –
-  starts it as Explorer does, with its default verb and its own folder as
-  the working folder; so do the commands of Explorer's context menu. A batch
-  file (`.cmd`, `.bat`) with relative paths now finds what lies next to it.
-- **"Show in Explorer" opens Explorer (Windows):** With "Open folders with
-  Platzwart instead of Explorer" on, it opened Platzwart again. It now starts
-  Explorer itself, with the entry selected.
-
-### Known limitations
-
-- **Network:** Folders on the network and on network drives are not
-  watched; changes made by others only show up after F5. Platzwart does not
-  ask for a user name and password yet: it uses the credentials stored in
-  Windows.
-
-## [0.1.0] – 2026-12-05
+## [2026.1205.1523] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,
 macOS) that knows from the start where the space went: at startup it reads all
@@ -134,6 +75,18 @@ built-in console.
   - Columns can be moved, shown and hidden, and filtered by value through
     their header.
   - Optionally grouped by date (Today, Yesterday, Last week …).
+  - Details or tiles, the sort order and the date groups are remembered for
+    each folder, as in Explorer: a folder opens the way it was left, a folder
+    without settings of its own shows details sorted by name. A flat list
+    starts from its folder's view; what is chosen there stays there.
+  - A double-click on the border after a column's title makes the column
+    just as wide as its widest entry and its title – also in the rename
+    preview and the archive preview.
+- **Opening files (Windows):** as Explorer does, with the file's default verb
+  and its own folder as the working folder – by double-click, Enter, the
+  preview's "Open" button or from an SSH host; so do the commands of
+  Explorer's context menu. A batch file (`.cmd`, `.bat`) with relative paths
+  finds what lies next to it.
 - **Keyboard and mouse as usual:**
   - Arrow keys, Shift for ranges, Ctrl+arrows and Ctrl+Space for scattered
     selection.
@@ -153,6 +106,10 @@ built-in console.
     Platzwart copy or move only what is visible, in the same folder
     structure; the status bar says what is left out. (Pasting in Explorer
     still takes the folders whole.)
+  - Files and folders dragged past the window's edge go on with Windows' own
+    drag and drop, as from Explorer: drop them in Explorer, on the desktop or
+    in any program, with copy, move or link as the keys held and the target
+    decide. Results of a search from several folders go together.
   - A field in the command bar shows what is on the clipboard: files with
     count and size (with a note when only what is visible goes along) or
     other content with MIME type and size. A click unfolds a card, as with
@@ -172,7 +129,7 @@ built-in console.
     entries that open a submenu themselves ("New", "Include in library" …).
 - **Tiles:** Files appear as tiles with thumbnails from the Windows cache.
   Their size can be set smoothly up to the full panel width (also with
-  Ctrl+mouse wheel); visible tiles load first.
+  Ctrl+mouse wheel) and applies to all lists; visible tiles load first.
 - **Locked folders:** Platzwart offers "Open as administrator". With
   administrator rights it also reads folders that are closed even to
   administrators (System Volume Information, other users' folders) – through
@@ -187,7 +144,8 @@ built-in console.
   Windows versions Win+E too). This applies only to the current user, needs
   no admin rights and can be switched off again. Win+E has a checkbox of its
   own (see below): with that one alone, Win+E opens Platzwart, while
-  a double-click on a folder in Explorer stays in Explorer.
+  a double-click on a folder in Explorer stays in Explorer. "Show in
+  Explorer" always opens Explorer.
 - **Win+E through a small helper (optional):** Newer Windows 11 versions
   (from late 2026) start Explorer directly on Win+E and no longer consult the
   registry entry. So Platzwart takes the key away from Explorer
@@ -246,7 +204,9 @@ built-in console.
   read this way.
 - **Pictures** fit the panel; when you page through, the preview loads the
   next ones in advance.
-- **Archives** show their contents as a table.
+- **Archives** show their contents in a table like the file list: name,
+  folder, type and size in columns of their own; a click on a title sorts,
+  the borders drag and fit as there, and the widths stay for the next archive.
 - **Documents:**
   - PDF, Office and Outlook go through the Windows preview handlers.
   - Platzwart also shows Word, Excel, PowerPoint and OpenDocument as text
@@ -317,6 +277,21 @@ built-in console.
 
 ### Network
 
+- **Network as in Explorer (Windows):**
+  - A "Network" section of its own in the folder tree and an entry in
+    "This PC" show the computers on the local network. A computer shows its
+    shared folders, but not hidden shares such as `C$`.
+  - Shares open like folders, also through a path like
+    `\\server\share\folder` in the address bar. Platzwart follows it step by
+    step and says what cannot be reached and why.
+  - No index: on the network each folder is read only when it is opened, and
+    only one level deep. F5 looks for computers and shares again.
+  - Everything that asks the network runs in the background; the window
+    never waits for it.
+- **Network drives:** Connected network drives are listed in "This PC" with
+  their target, such as `(Z:) Data (\\NAS)`, and can be opened. They are not
+  scanned at startup but when first opened – and then in full. On macOS the
+  same goes for mounted SMB, AFP, NFS and WebDAV volumes.
 - **Remote hosts over SSH:**
   - SFTP, or SCP for hosts without SFTP;
   - profiles can be taken over from `~/.ssh/config`; Platzwart asks about
@@ -377,13 +352,18 @@ built-in console.
 - **Crash report:** If a program error ends Platzwart, its message can be
   found afterwards in `absturz.txt` in the settings folder (on Windows
   `%APPDATA%\Platzwart`).
+- **Third-party notices:** The packages include `THIRD-PARTY-NOTICES.txt`:
+  every open source crate Platzwart is built with, its license, where its
+  source is, and its license texts.
 
 ### Known limitations
 
 - **macOS:**
   - Still missing: system icons, the file clipboard, the properties dialog,
     preview handlers and thumbnails.
-  - The Explorer context menu and restoring from the Trash are missing there
-    too.
-- **Drag & drop:** Dragging from Platzwart into Explorer does not work yet
-  (gpui does not support it on Windows yet).
+  - The Explorer context menu, restoring from the Trash and dragging files
+    out of the window are missing there too.
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5. Platzwart does not
+  ask for a user name and password yet: it uses the credentials stored in
+  Windows.

@@ -111,16 +111,19 @@ cargo run --manifest-path tools/notices/Cargo.toml   # update THIRD-PARTY-NOTICE
 
 ## Versions and releases
 
-The version is set once for all crates in the workspace `Cargo.toml`
-(`[workspace.package] version`). Platzwart shows it at the bottom of the
-settings, Windows in the file properties of `platzwart.exe`. A new version gets
-an entry at the top of the changelog – a test checks that both match.
+A version is named by the date and time it is made, as `YYYY.MMDD.HHMM`
+without leading zeros: `2026.1205.1523` is 5 December 2026, 15:23, and
+5 January, 9:30 is `2026.105.930`. It is set once for all crates in the
+workspace `Cargo.toml` (`[workspace.package] version`). Platzwart shows it at
+the bottom of the settings, Windows in the file properties of `platzwart.exe`.
+A new version gets an entry at the top of the changelog, `## [<version>] –
+<date>` – a test checks that version, date and changelog match.
 
 A release is made from a tag:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v2026.1205.1523
+git push origin v2026.1205.1523
 ```
 
 The workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) then

@@ -4,7 +4,8 @@ members = ["crates/archive", "crates/core", "crates/gui", "crates/localsend", "c
 exclude = ["tools/make-icon", "tools/notices"]
 
 [workspace.package]
-version = "0.1.0"
+# The date and time this version was made: YYYY.MMDD.HHMM (see CHANGELOG.md).
+version = "2026.1205.1523"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
