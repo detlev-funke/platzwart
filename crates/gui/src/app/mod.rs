@@ -721,21 +721,6 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
 
 
 
-/// `name`, or `name (2)`, `name (3)` … whichever does not exist in `dir`.
-fn free_name(dir: &std::path::Path, name: &str) -> String {
-    if !dir.join(name).exists() {
-        return name.to_string();
-    }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (name, String::new()),
-    };
-    (2..)
-        .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|candidate| !dir.join(candidate).exists())
-        .unwrap_or_else(|| name.to_string())
-}
-
 /// Hands `paths` to Windows' drag and drop until they are dropped (in tests
 /// only noted down, see `DRAGGED_OUT`).
 fn system_drag(paths: &[PathBuf], window: isize) {

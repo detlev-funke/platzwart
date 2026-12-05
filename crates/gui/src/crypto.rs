@@ -349,16 +349,7 @@ pub fn ask_password(title: String, note: String, window: &mut Window, cx: &mut A
 /// Where a decrypted file goes: next to it without `.gpg`/`.pgp`, with a
 /// number added where that name is taken.
 pub fn decrypted_path(encrypted: &std::path::Path) -> std::path::PathBuf {
-    let plain = encrypted.with_extension("");
-    if !plain.exists() {
-        return plain;
-    }
-    let stem = plain.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = plain.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (2..)
-        .map(|n| plain.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .unwrap_or(plain)
+    platzwart_core::rename::unique_path(&encrypted.with_extension(""))
 }
 
 #[cfg(test)]

@@ -177,6 +177,24 @@ pub fn undo(applied: &Applied) -> Applied {
     undone
 }
 
+/// `path` if nothing is there, else the first free `name (2).ext`,
+/// `name (3).ext` … beside it (a name without a dot, or starting with one,
+/// gets the number at its end).
+pub fn unique_path(path: &Path) -> PathBuf {
+    if std::fs::symlink_metadata(path).is_err() {
+        return path.to_path_buf();
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (name.clone(), String::new()),
+    };
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// Two phases, so `a → b, b → a` works: all to temporary names, then to
 /// the targets. An entry whose second step fails goes back where it was.
 fn move_all(pairs: &[(PathBuf, PathBuf)]) -> Applied {
@@ -408,6 +426,22 @@ fn template_pieces(with: &str) -> Vec<Piece> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A taken name gets the first free number; a free one stays.
+    #[test]
+    fn unique_paths() {
+        let dir = std::env::temp_dir().join(format!("platzwart-unique-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Ordner")).unwrap();
+        std::fs::write(dir.join("bericht.zip"), "").unwrap();
+        std::fs::write(dir.join("bericht (2).zip"), "").unwrap();
+        assert_eq!(unique_path(&dir.join("frei.txt")), dir.join("frei.txt"));
+        assert_eq!(unique_path(&dir.join("bericht.zip")), dir.join("bericht (3).zip"));
+        assert_eq!(unique_path(&dir.join("Ordner")), dir.join("Ordner (2)"));
+        std::fs::write(dir.join(".gitignore"), "").unwrap();
+        assert_eq!(unique_path(&dir.join(".gitignore")), dir.join(".gitignore (2)"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn names(rule: Rule, names: &[&str]) -> Vec<String> {
         let paths: Vec<PathBuf> = names.iter().map(|n| PathBuf::from("/nowhere/dir").join(n)).collect();

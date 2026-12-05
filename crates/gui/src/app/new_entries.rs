@@ -17,7 +17,7 @@ impl Platzwart {
             return cx.notify();
         }
         let dir = tree.borrow().path(folder);
-        let name = free_name(&dir, kind.default_name());
+        let name = platzwart_core::rename::unique_path(&dir.join(kind.default_name())).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
         // Select the name without the extension, like Explorer.
         let stem_len = name.rfind('.').filter(|_| kind != NewKind::Folder).unwrap_or(name.len());

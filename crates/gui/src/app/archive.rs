@@ -72,7 +72,7 @@ impl Platzwart {
             .collect();
         for archive in archives {
             let Some(dir) = archive.parent().map(PathBuf::from) else { continue };
-            let dest = if into_folder { dir.join(free_name(&dir, &platzwart_archive::ExtractKind::stem(&archive))) } else { dir };
+            let dest = if into_folder { platzwart_core::rename::unique_path(&dir.join(platzwart_archive::ExtractKind::stem(&archive))) } else { dir };
             let progress = Arc::new(ArchiveProgress::new());
             let work = cx.background_executor().spawn({
                 let (progress, archive, dest) = (progress.clone(), archive.clone(), dest.clone());
