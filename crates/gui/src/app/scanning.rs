@@ -71,7 +71,6 @@ impl Platzwart {
         self.tick(cx);
     }
 
-    /// Pull scan results and search hits into the views.
     /// Follows changes made outside the app in the folders the lists show: a
     /// changed file gets its new size at once, a removed one goes; for new or
     /// renamed entries the folder's own entries are read again half a second
@@ -163,6 +162,8 @@ impl Platzwart {
         }
     }
 
+    /// Pull scan results and search hits into the views (every TICK; also
+    /// called to show a change at once).
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
         self.save_layout(cx);
         self.sync_rename_panel(cx);

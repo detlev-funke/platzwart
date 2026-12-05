@@ -439,8 +439,8 @@ impl Platzwart {
             cx.observe(&clipboard, |_, _, cx| cx.notify()),
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
-            // Full screen: the arrows go through the list; leaving it, the keys go back to it.
             cx.subscribe_in(&console, window, |this, from, event: &ConsoleEvent, window, cx| this.on_console_event(from, event, window, cx)),
+            // Full screen: the arrows go through the list; leaving it, the keys go back to it.
             cx.subscribe_in(&preview, window, |this, _, event: &PreviewEvent, window, cx| match event {
                 PreviewEvent::Step(delta) => {
                     if let Some(view) = this.views.get(this.active) {

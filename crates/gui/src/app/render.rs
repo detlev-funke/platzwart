@@ -852,7 +852,6 @@ impl Render for Platzwart {
                 }
                 let k = &event.keystroke;
                 let ctrl = k.modifiers.control || k.modifiers.platform;
-                // F5 reads the folder shown again (on "This PC": everything).
                 // Ctrl+Z undoes the last file operation – unless a text field has
                 // the focus, where it undoes typing.
                 if ctrl && k.key == "z" && !k.modifiers.shift && !this.text_field_focused(window, cx) {
@@ -860,6 +859,7 @@ impl Render for Platzwart {
                     cx.stop_propagation();
                     return;
                 }
+                // F5 reads the folder shown again (on "This PC": everything).
                 if k.key == "f5" && !ctrl {
                     let current = this.current;
                     if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {
