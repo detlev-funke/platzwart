@@ -5,6 +5,7 @@ mod com;
 mod context_menu;
 mod fileop;
 pub(crate) mod icon;
+mod network;
 mod path;
 mod preview;
 mod program;
@@ -18,4 +19,5 @@ pub(crate) use clipboard::{
 };
 pub(crate) use fileop::{file_operation, file_operation_each};
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};
+pub(crate) use network::{network_entries, network_shares};
 pub(crate) use thumbnail::thumbnail;

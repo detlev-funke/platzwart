@@ -494,6 +494,26 @@ pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -
     sys::file_operation_each(op, pairs, ui)
 }
 
+// ---------------------------------------------------------------------------
+// Network
+// ---------------------------------------------------------------------------
+
+/// What Explorer's "Network" folder lists, by parsing name: `\NAME` for a
+/// computer; media players, routers and the like have other names. Found
+/// like Explorer finds them (network discovery must be on); waits for the
+/// answers, often seconds: call it on a background thread.
+pub fn network_entries() -> io::Result<Vec<String>> {
+    sys::network_entries()
+}
+
+/// The shared folders of the computer `server` (its name, without `\`)
+/// that Explorer shows – not the hidden ones (`C$`, `ADMIN$`). Asks the
+/// computer over the network, with the user's credentials: seconds, or
+/// longer if it does not answer. Call it on a background thread.
+pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
+    sys::network_shares(server)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

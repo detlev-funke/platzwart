@@ -106,3 +106,11 @@ pub(crate) fn file_operation(
 pub(crate) fn file_operation_each(_op: FileOp, _pairs: &[(PathBuf, PathBuf)], _ui: OpUi) -> io::Result<OpOutcome> {
     Err(unsupported())
 }
+
+pub(crate) fn network_entries() -> io::Result<Vec<String>> {
+    Err(unsupported())
+}
+
+pub(crate) fn network_shares(_server: &str) -> io::Result<Vec<String>> {
+    Err(unsupported())
+}
