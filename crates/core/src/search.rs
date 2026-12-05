@@ -624,15 +624,16 @@ fn file_contains(path: &std::path::Path, query: &Query, cache: &ContentCache) ->
         None => {}
     }
     let Ok(bytes) = std::fs::read(path) else { return (false, false) };
-    let head = &bytes[..bytes.len().min(8192)];
-    if head.contains(&0) {
+    // Text by the same rule as the preview's (UTF-16 too); what is kept is
+    // the text as UTF-8.
+    let Some(text) = crate::text::decode(&bytes) else {
         cache.put(path, len, modified, None);
         return (false, false);
-    }
-    let found = query.matches_bytes(&bytes);
+    };
+    let found = query.matches_bytes(text.as_bytes());
     // Only what was read whole and unchanged meanwhile.
     if bytes.len() as u64 == len {
-        cache.put(path, len, modified, Some(&bytes));
+        cache.put(path, len, modified, Some(text.as_bytes()));
     }
     (found, false)
 }
@@ -750,6 +751,24 @@ mod tests {
         assert_eq!((names, from_memory), (vec!["notes.txt"], 3));
         assert_eq!(cache.stats().files, 3);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// UTF-16 with a byte order mark is text, as in the preview: found the
+    /// first time and from memory the second.
+    #[test]
+    fn finds_in_utf16_files() {
+        let dir = std::env::temp_dir().join(format!("platzwart-utf16-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.txt");
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend("Treffen am Montag".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(&path, bytes).unwrap();
+        let cache = ContentCache::new(1 << 20);
+        let query = query(&["montag"], |o| o.contents = true);
+        assert_eq!(file_contains(&path, &query, &cache), (true, false));
+        assert_eq!(file_contains(&path, &query, &cache), (true, true));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

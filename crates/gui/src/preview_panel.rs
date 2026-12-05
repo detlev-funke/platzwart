@@ -935,25 +935,9 @@ fn read_text(path: &Path, limit: u64) -> Option<(String, bool)> {
     let len = file.metadata().ok()?.len();
     let mut bytes = Vec::with_capacity(len.min(limit) as usize);
     file.take(limit).read_to_end(&mut bytes).ok()?;
-    let text = decode(&bytes)?;
+    // Text by the rule the content search uses too.
+    let text = platzwart_core::text::decode(&bytes)?.into_owned();
     Some((text, len > limit))
-}
-
-/// UTF-8 (with or without BOM) or UTF-16 with BOM; `None` for binary data.
-fn decode(bytes: &[u8]) -> Option<String> {
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
-        return Some(String::from_utf16_lossy(&units));
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
-        return Some(String::from_utf16_lossy(&units));
-    }
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if bytes[..bytes.len().min(8192)].contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// Height of a row of the archive table at 100 % zoom.
@@ -1270,7 +1254,7 @@ fn modified_of(path: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Form, Found, PreviewPanel, SETTLE, decode, document_markdown, find, language_of, percent_decoded};
+    use super::{Content, Form, Found, PreviewPanel, SETTLE, document_markdown, find, language_of, percent_decoded};
 
     /// What the preview reads at most, in these tests.
     const LIMIT: u64 = 4 * 1024 * 1024;
@@ -1362,10 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn text_and_languages() {
-        assert_eq!(decode(b"\xEF\xBB\xBFHallo").as_deref(), Some("Hallo"));
-        assert_eq!(decode(&[0xFF, 0xFE, b'H', 0, b'i', 0]).as_deref(), Some("Hi"));
-        assert_eq!(decode(b"PNG\0\0binary"), None);
+    fn languages() {
         assert_eq!(language_of(Path::new("src/main.rs")), "rs");
         assert_eq!(language_of(Path::new("a/b.HPP")), "cpp");
         assert_eq!(language_of(Path::new("Makefile")), "make");
