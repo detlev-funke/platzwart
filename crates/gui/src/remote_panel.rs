@@ -23,7 +23,7 @@ use gpui_kit::*;
 use platzwart_core::format;
 use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_hosts_file, parent};
 
-use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
+use crate::dialog_choices::{Choice, Choices, Kind, TextAsk, WithChoices as _, ask_text};
 use crate::model::DragEntries;
 
 /// The local folder downloads go to (the one the app shows).
@@ -688,25 +688,9 @@ type OnName = Rc<dyn Fn(String, &mut App)>;
 
 /// Asks for a name; `on_ok` gets it.
 fn ask_name(title: String, current: String, window: &mut Window, cx: &mut App, on_ok: OnName) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
-    // Without a usable name the dialog stays.
-    let confirm = {
-        let input = input.clone();
-        move |window: &mut Window, cx: &mut App| {
-            let name = input.read(cx).value().trim().to_string();
-            if name.is_empty() || name.contains('/') {
-                return;
-            }
-            window.close_dialog(cx);
-            on_ok(name, cx);
-        }
-    };
-    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("OK"), Kind::Plain, confirm)], 1, cx);
-    let dialog_input = input.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        dialog.title(title.clone()).w(px(400.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
-    });
-    window.focus(&input.focus_handle(cx), cx);
+    // On the host: not empty, no `/` (a `\` is a character there like any other).
+    let ask = TextAsk { initial: current, width: 400., valid: |name| !name.trim().is_empty() && !name.contains('/'), ..TextAsk::new(title) };
+    ask_text(ask, window, cx, move |name, _, cx| on_ok(name.trim().to_string(), cx));
 }
 
 fn sanitize(name: &str) -> String {

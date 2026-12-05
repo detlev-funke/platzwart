@@ -42,7 +42,7 @@ use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
-use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
+use crate::dialog_choices::{Choice, Choices, Kind, TextAsk, WithChoices as _, ask_text, valid_name};
 use crate::search_bar::{SearchBar, SearchBarEvent, SearchFlags, SearchSnapshot};
 use crate::console_panel::{self, ConsoleEvent, ConsolePanel};
 use crate::i18n;

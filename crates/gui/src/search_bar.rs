@@ -9,13 +9,12 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use platzwart_core::search::SearchOptions;
 
 use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
-use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
+use crate::dialog_choices::{TextAsk, ask_text};
 use crate::handover;
 use crate::search_chips::{self, Chip, ChipKind};
 use crate::search_terms::{SearchTerms, SearchTermsEvent};
@@ -261,37 +260,18 @@ impl SearchBar {
     /// Asks for a name, then saves the switched-on chips as a group of one's
     /// own; in the field, the group's chip takes their place.
     pub fn ask_group_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Name of the group")));
         let weak = cx.entity().downgrade();
-        // Without a name the dialog stays.
-        let save = {
-            let input = input.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let name = input.read(cx).value().trim().to_string();
-                if name.is_empty() {
-                    return;
-                }
-                weak.update(cx, |this, cx| this.save_group(&name, cx)).ok();
-                window.close_dialog(cx);
-            }
-        };
-        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Save"), Kind::Plain, save)], 1, cx);
         let saved: Vec<String> = self.chips.iter().filter(|c| c.on).map(|c| c.kind.label()).collect();
-        let saved = saved.join(", ");
-        let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            dialog
-                .title(tr!("Save as group"))
-                .w(px(440.))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(Input::new(&dialog_input))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(saved.clone())),
-                )
-                .choices(&choices, window, cx)
+        let ask = TextAsk {
+            placeholder: Some(tr!("Name of the group").into()),
+            note: Some(saved.join(", ").into()),
+            ok: tr!("Save").into(),
+            width: 440.,
+            ..TextAsk::new(tr!("Save as group"))
+        };
+        ask_text(ask, window, cx, move |name, _, cx| {
+            weak.update(cx, |this, cx| this.save_group(name.trim(), cx)).ok();
         });
-        window.focus(&input.focus_handle(cx), cx);
     }
 
     fn save_group(&mut self, name: &str, cx: &mut Context<Self>) {

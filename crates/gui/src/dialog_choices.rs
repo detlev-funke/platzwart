@@ -16,7 +16,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Dialog};
-use gpui_kit::component::{Icon, WindowExt as _, h_flex};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -244,6 +245,94 @@ impl WithChoices for AlertDialog {
     }
 }
 
+/// A dialog asking for one line of text (see [`ask_text`]).
+pub struct TextAsk {
+    pub title: SharedString,
+    /// What the field holds at first.
+    pub initial: String,
+    /// Selected at first (the name without its extension, say); `None`: the
+    /// cursor at the end.
+    pub select: Option<std::ops::Range<usize>>,
+    pub placeholder: Option<SharedString>,
+    /// A muted line above the field.
+    pub note: Option<SharedString>,
+    /// Dots instead of the text (a password).
+    pub masked: bool,
+    /// The main button ("OK", "Rename", "Create" …).
+    pub ok: SharedString,
+    pub width: f32,
+    /// Whether what is typed may be taken; until it is, "OK" and Enter
+    /// leave the dialog open.
+    pub valid: fn(&str) -> bool,
+}
+
+impl TextAsk {
+    /// "OK" for any text that is not empty, 420 px wide.
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        TextAsk {
+            title: title.into(),
+            initial: String::new(),
+            select: None,
+            placeholder: None,
+            note: None,
+            masked: false,
+            ok: tr!("OK").into(),
+            width: 420.,
+            valid: |text| !text.trim().is_empty(),
+        }
+    }
+}
+
+/// A name for one entry: not empty, no `/` or `\`.
+pub fn valid_name(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && !text.contains(['/', '\\'])
+}
+
+/// Asks for a line of text: the field with the focus, "Cancel" and the main
+/// button beside it (Enter does it). `on_ok` gets the text as typed, once
+/// it is valid; the dialog closes then.
+pub fn ask_text(ask: TextAsk, window: &mut Window, cx: &mut App, on_ok: impl Fn(String, &mut Window, &mut App) + 'static) {
+    let TextAsk { title, initial, select, placeholder, note, masked, ok, width, valid } = ask;
+    let input = cx.new(|cx| {
+        let mut input = InputState::new(window, cx).masked(masked).default_value(initial);
+        if let Some(placeholder) = placeholder {
+            input = input.placeholder(placeholder);
+        }
+        input
+    });
+    if let Some(range) = select {
+        input.update(cx, |i, cx| i.set_selected_range(range, cx));
+    }
+    let confirm = {
+        let input = input.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let text = input.read(cx).value().to_string();
+            if !valid(&text) {
+                return;
+            }
+            window.close_dialog(cx);
+            on_ok(text, window, cx);
+        }
+    };
+    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(ok, Kind::Plain, confirm)], 1, cx);
+    let dialog_input = input.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let muted = cx.theme().muted_foreground;
+        dialog
+            .title(title.clone())
+            .w(px(width))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .children(note.clone().map(|note| div().text_xs().text_color(muted).child(note)))
+                    .child(Input::new(&dialog_input)),
+            )
+            .choices(&choices, window, cx)
+    });
+    window.focus(&input.focus_handle(cx), cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Choice, Choices, Kind, WithChoices as _};
@@ -323,6 +412,31 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(done.get(), 1, "OK, once");
         assert!(!dialog_open(cx), "and closed");
+    }
+
+    /// `ask_text` with `valid_name`: a name with `/` keeps the dialog open,
+    /// a good one reaches `on_ok` as typed, and the dialog closes.
+    #[gpui_kit::test]
+    fn ask_text_takes_only_what_is_valid(cx: &mut TestAppContext) {
+        use super::{TextAsk, ask_text, valid_name};
+        let cx = &mut open(cx);
+        let got = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let log = got.clone();
+        cx.update(|window, cx| {
+            let ask = TextAsk { initial: "a/b".into(), valid: valid_name, ..TextAsk::new("Name") };
+            ask_text(ask, window, cx, move |text, _, _| log.borrow_mut().push(text));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(dialog_open(cx), "a/b is no name: the dialog stays");
+        assert!(got.borrow().is_empty());
+        cx.simulate_keystrokes("ctrl-a backspace");
+        cx.simulate_input("neu.txt");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(*got.borrow(), ["neu.txt"]);
+        assert!(!dialog_open(cx));
     }
 
     /// Without a text field the main action has the focus from the start –

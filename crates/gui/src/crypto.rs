@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
+use crate::dialog_choices::{Choice, Choices, TextAsk, WithChoices as _, ask_text};
 use platzwart_archive::gpg::{Gpg, Key};
 
 /// The installed GnuPG, looked for once.
@@ -316,34 +316,15 @@ pub fn open_key_manager(window: &mut Window, cx: &mut App, on_changed: OnChanged
 
 /// Asks for a password; `on_ok` gets it (Enter or "OK").
 pub fn ask_password(title: String, note: String, window: &mut Window, cx: &mut App, on_ok: OnPassword) {
-    let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr!("Password")));
-    // Without a password the dialog stays.
-    let confirm = {
-        let input = input.clone();
-        move |window: &mut Window, cx: &mut App| {
-            let password = input.read(cx).value().to_string();
-            if password.is_empty() {
-                return;
-            }
-            window.close_dialog(cx);
-            on_ok(password, window, cx);
-        }
+    let ask = TextAsk {
+        note: Some(note.into()),
+        placeholder: Some(tr!("Password").into()),
+        masked: true,
+        // Without a password the dialog stays; spaces count.
+        valid: |password| !password.is_empty(),
+        ..TextAsk::new(title)
     };
-    let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("OK"), Kind::Plain, confirm)], 1, cx);
-    let dialog_input = input.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        dialog
-            .title(title.clone())
-            .w(px(420.))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
-                    .child(Input::new(&dialog_input)),
-            )
-            .choices(&choices, window, cx)
-    });
-    window.focus(&input.focus_handle(cx), cx);
+    ask_text(ask, window, cx, move |password, window, cx| on_ok(password, window, cx));
 }
 
 /// Where a decrypted file goes: next to it without `.gpg`/`.pgp`, with a

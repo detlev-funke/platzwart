@@ -337,22 +337,10 @@ impl Platzwart {
             return; // Drives are not renamed here.
         }
         let name = tree.borrow().name(node).to_string();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let weak = cx.entity().downgrade();
-
-        // Enter in the field: the dialog's main action (see `dialog_choices`).
-        let rename = {
-            let input = input.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let new_name = input.read(cx).value().to_string();
-                weak.update(cx, |this, cx| this.finish_rename(node, &new_name, window, cx)).ok();
-            }
-        };
-        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Rename"), Kind::Plain, rename)], 1, cx);
-        let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            dialog.title(tr!("Rename")).w(px(420.)).child(Input::new(&dialog_input)).choices(&choices, window, cx)
+        let ask = TextAsk { initial: name, ok: tr!("Rename").into(), valid: valid_name, ..TextAsk::new(tr!("Rename")) };
+        ask_text(ask, window, cx, move |new_name, window, cx| {
+            weak.update(cx, |this, cx| this.finish_rename(node, &new_name, window, cx)).ok();
         });
-        window.focus(&input.focus_handle(cx), cx);
     }
 }
