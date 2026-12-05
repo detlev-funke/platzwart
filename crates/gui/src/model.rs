@@ -162,23 +162,63 @@ impl DragEntries {
 }
 
 /// The little box following the pointer while dragging.
-pub struct DragPreview(pub SharedString);
+pub struct DragPreview {
+    label: SharedString,
+    /// How far into the dragged element it was grabbed.
+    grabbed: Point<Pixels>,
+}
+
+/// Where the box sits from the pointer: right of the arrow, a little lower.
+const BELOW_POINTER: Point<Pixels> = Point { x: px(14.), y: px(6.) };
+
+impl DragPreview {
+    /// The box where the element was grabbed, as gpui draws a drag: the
+    /// dock's panels, moved like their tabs.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self { label: label.into(), grabbed: Point::default() }
+    }
+
+    /// The box beside the pointer, for entries grabbed `grabbed` into their
+    /// row – gpui draws a drag where its element was grabbed, which for a
+    /// wide row is far from the pointer.
+    pub fn at_pointer(label: impl Into<SharedString>, grabbed: Point<Pixels>) -> Self {
+        Self { label: label.into(), grabbed: grabbed + BELOW_POINTER }
+    }
+}
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .shadow_md()
-            .child(self.0.clone())
+            .pl(self.grabbed.x.max(px(0.)))
+            .pt(self.grabbed.y.max(px(0.)))
+            .child(
+                div()
+                    .debug_selector(|| "drag-preview".into())
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .shadow_md()
+                    .child(self.label.clone()),
+            )
     }
+}
+
+/// [Esc] while dragging calls the drag off, whatever has the focus: nothing
+/// is dropped when the button is let go, and the key does nothing else.
+/// (Past the window's edge Windows drags, and its Esc does the same.)
+pub fn cancel_drags_on_escape(cx: &mut App) -> Subscription {
+    cx.intercept_keystrokes(|event, window, cx| {
+        if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// Where something was dropped.

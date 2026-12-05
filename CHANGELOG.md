@@ -17,6 +17,19 @@ in the file properties of `platzwart.exe`.
   "This PC" with the network, the remote hosts with LocalSend. The arrow keys
   pass over them and over the section headings.
 
+### Changed
+
+- **[Esc] calls a drag off:** Files, folders and panels being dragged go back
+  where they came from; letting go then drops nothing. Esc does nothing else
+  meanwhile (it doesn't put the search aside).
+
+### Fixed
+
+- **The box of a drag sits at the pointer:** Dragged from the folder tree, it
+  was drawn at the start of the row, far from the pointer when the row was
+  grabbed further right; now it sits right below the pointer, from the tree as
+  from the file lists.
+
 ## [2026.1205.1523] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,

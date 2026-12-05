@@ -851,6 +851,7 @@ impl FolderTree {
         let theme = cx.theme();
         h_flex()
             .id(("folder-row", ix))
+            .debug_selector(move || format!("folder-row-{ix}"))
             .h(crate::zoom::scaled(ROW_HEIGHT, cx))
             .w_full()
             .when(lines, |this| this.border_b_1().border_color(theme.table_row_border))
@@ -1168,7 +1169,7 @@ impl FolderTree {
                 }),
             )
             .when(is_folder, |this| {
-                this.on_drag(drag, |entries, _, _, cx| cx.new(|_| DragPreview(entries.label().into())))
+                this.on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
             })
             .when(node_id != tree.root(), |this| {
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
@@ -1970,5 +1971,89 @@ mod place_tests {
         for bounds in drawn {
             assert!(bounds.right() <= width - Scrollbar::width(), "{bounds:?} reaches under the scrollbar ({width:?})");
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::FolderTree;
+    use crate::model::{DropTarget, SharedTree};
+    use gpui_kit::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// A drop: the folder, the paths dropped on it.
+    type Drop = (PathBuf, Vec<PathBuf>);
+
+    /// Grabs the row's right end – far from the folder's name – and drags
+    /// it down a little; the pointer where it ends.
+    fn start_drag(row: Bounds<Pixels>, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let grab = point(row.right() - px(60.), row.center().y);
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        for step in 1..=3 {
+            cx.simulate_mouse_move(grab + point(px(0.), px(10. * step as f32)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.run_until_parked();
+        grab + point(px(0.), px(30.))
+    }
+
+    /// A folder dragged from the tree shows its box beside the pointer,
+    /// wherever in the wide row it was grabbed. [Esc] calls the drag off:
+    /// let go over another folder, nothing is dropped – without [Esc] it is
+    /// (drawn in a window never shown).
+    #[gpui_kit::test]
+    fn the_box_follows_the_pointer_and_esc_calls_the_drag_off(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["a/b", "a/c"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (b, c) = (scanned.find_path(&root.join("a/b")).unwrap(), scanned.find_path(&root.join("a/c")).unwrap());
+        let shared = SharedTree::new(scanned, platzwart_core::ALL);
+        let dropped: Rc<RefCell<Vec<Drop>>> = Rc::default();
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            let (record, paths) = (dropped.clone(), shared.clone());
+            tree.set_handlers(
+                Rc::new(|_, _, _, _| {}),
+                Rc::new(move |DropTarget::Folder(to), dragged, _, _| record.borrow_mut().push((paths.borrow().path(to), dragged))),
+            );
+            tree.set_tree(shared.clone(), cx);
+            tree.reveal(b, cx);
+            tree
+        });
+        let _escape = cx.update(|_, cx| crate::model::cancel_drags_on_escape(cx));
+        cx.run_until_parked();
+        let (b_row, c_row) = tree.read_with(cx, |t, _| (t.node_row(b).unwrap(), t.node_row(c).unwrap()));
+        let row = |ix: usize, cx: &mut VisualTestContext| cx.debug_bounds(format!("folder-row-{ix}").leak()).expect("the row is drawn");
+        let (b_bounds, c_bounds) = (row(b_row, cx), row(c_row, cx));
+
+        let pointer = start_drag(b_bounds, cx);
+        assert!(cx.update(|_, cx| cx.has_active_drag()), "dragging");
+        let drawn = cx.debug_bounds("drag-preview").expect("the box is drawn");
+        let beside = drawn.origin - pointer;
+        assert!(
+            (px(10.)..px(20.)).contains(&beside.x) && (px(0.)..px(12.)).contains(&beside.y),
+            "the box right below the pointer: {drawn:?}, pointer {pointer:?}"
+        );
+
+        cx.simulate_keystrokes("escape");
+        assert!(!cx.update(|_, cx| cx.has_active_drag()), "[Esc] ended the drag");
+        cx.simulate_mouse_move(c_bounds.center(), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(c_bounds.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("drag-preview").is_none(), "the box is gone");
+        assert!(dropped.borrow().is_empty(), "nothing dropped: {:?}", dropped.borrow());
+
+        // Without [Esc], let go over "c", "b" goes there.
+        start_drag(b_bounds, cx);
+        cx.simulate_mouse_move(c_bounds.center(), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(c_bounds.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*dropped.borrow(), [(root.join("a").join("c"), vec![root.join("a").join("b")])]);
     }
 }

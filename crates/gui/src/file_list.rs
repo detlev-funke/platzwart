@@ -1506,7 +1506,7 @@ impl TableDelegate for FileList {
                         MouseButton::Left,
                         cx.listener(|table, _: &MouseDownEvent, _, _| table.delegate_mut().press_on_name = true),
                     )
-                    .on_drag(drag, |entries, _, _, cx| cx.new(|_| DragPreview(entries.label().into())))
+                    .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
                     .external_drag_payload(|entries: &DragEntries, _, _| {
                         Some(ExternalDragPayload::Files(FileDragPaths::new(entries.paths.clone())))
                     })

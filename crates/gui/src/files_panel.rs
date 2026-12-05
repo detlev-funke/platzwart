@@ -916,7 +916,7 @@ impl FilesPanel {
                     });
                 }
             })
-            .on_drag(drag, |entries, _, _, cx| cx.new(|_| crate::model::DragPreview(entries.label().into())))
+            .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| crate::model::DragPreview::at_pointer(entries.label(), grabbed)))
             .when(is_dir, |this| {
                 let (table, table2) = (table.clone(), table.clone());
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))

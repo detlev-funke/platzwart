@@ -428,6 +428,7 @@ impl Platzwart {
         });
 
         let mut subscriptions = vec![
+            crate::model::cancel_drags_on_escape(cx),
             cx.observe(&clipboard, |_, _, cx| cx.notify()),
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
@@ -4805,12 +4806,13 @@ fn app_in_window(cx: &mut gpui_kit::TestAppContext, tree: platzwart_core::FsTree
 mod esc_tests {
     use super::{Origin, app_in_window};
     use crate::search_chips::{Chip, ChipKind};
-    use gpui_kit::{Focusable as _, TestAppContext, VisualTestContext};
+    use gpui_kit::{Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
     /// [Esc] puts the search, its chips and the exclusions aside – the
     /// list shows the folder again – and [Esc] again brings them back, the
-    /// search where it ran (the whole app in a window never shown, on a
-    /// folder of its own instead of the drives).
+    /// search where it ran. While a file is dragged, [Esc] only calls the
+    /// drag off (the whole app in a window never shown, on a folder of its
+    /// own instead of the drives).
     #[gpui_kit::test]
     fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -4846,6 +4848,20 @@ mod esc_tests {
             })
         };
         assert_eq!(state(cx), (Some((fotos, true)), "strand".into(), 1, true, true), "searched, flat");
+
+        // While dragging, [Esc] only calls the drag off.
+        let name = cx.debug_bounds("name-0").expect("the first name drawn");
+        cx.simulate_mouse_down(name.center(), MouseButton::Left, Modifiers::none());
+        for step in 1..=3 {
+            cx.simulate_mouse_move(name.center() + point(px(0.), px(8. * step as f32)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.has_active_drag()), "dragging");
+        cx.simulate_keystrokes("escape");
+        assert!(!cx.update(|_, cx| cx.has_active_drag()), "[Esc] ended the drag");
+        assert_eq!(state(cx), (Some((fotos, true)), "strand".into(), 1, true, true), "the search stays");
+        cx.simulate_mouse_up(name.center() + point(px(0.), px(24.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
 
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx), (None, String::new(), 0, false, false), "all off");

@@ -235,7 +235,7 @@ fn drags<E: StatefulInteractiveElement + Styled>(element: E, group: &TabGroupCon
         cx.stop_propagation();
         drag.set_drag_offset(offset);
         drag.set_preview_size(size(px(160.), px(32.)));
-        cx.new(|_| DragPreview(title.clone()))
+        cx.new(|_| DragPreview::new(title.clone()))
     })
 }
 
@@ -291,7 +291,7 @@ fn tab(group: &TabGroupContext, ix: usize, displayed: Option<gpui_kit::component
                 cx.stop_propagation();
                 drag.set_drag_offset(offset);
                 drag.set_preview_size(size(px(160.), px(32.)));
-                cx.new(|_| DragPreview(preview.clone()))
+                cx.new(|_| DragPreview::new(preview.clone()))
             })
         })
         .when(group.is_droppable(), |this| {
