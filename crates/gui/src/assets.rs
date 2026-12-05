@@ -86,7 +86,6 @@ gpui_kit::assets::icon_assets!(
         TextCursorInput,
         Undo2,
         Trash,
-        TrendingUp,
         Usb,
         WholeWord,
         Wrench,

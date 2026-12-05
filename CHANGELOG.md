@@ -13,7 +13,7 @@ in the file properties of `platzwart.exe`.
 ### Added
 
 - **Lines in the folder tree:** As in Explorer's navigation pane, thin lines
-  set the groups apart: Quick access, the frequent and recent folders,
+  set the groups apart: Quick access, the recent folders,
   "This PC" with the network, the remote hosts with LocalSend. The arrow keys
   pass over them and over the section headings.
 
@@ -29,6 +29,12 @@ in the file properties of `platzwart.exe`.
   was drawn at the start of the row, far from the pointer when the row was
   grabbed further right; now it sits right below the pointer, from the tree as
   from the file lists.
+
+### Removed
+
+- **"Frequent folders":** The section is gone from the folder tree and the
+  View menu, and Platzwart no longer counts how often a folder is opened.
+  "Recent folders" stays; what older versions remembered is still read.
 
 ## [2026.1205.1523] – 2026-12-05
 

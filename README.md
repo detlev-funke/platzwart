@@ -28,7 +28,7 @@ Written in Rust with [GPUI](https://gpui.rs) via [GPUI Kit](https://gpui-kit.com
 - **Disk space at a glance:** live scan of all drives; tree, lists and treemap
   grow as it goes, and changes made elsewhere show up by themselves. Size, share
   and file count per folder, details by file type, the largest files in one click.
-- **Like Explorer:** Quick access, recent and frequent folders, a context menu
+- **Like Explorer:** Quick access, recent folders, a context menu
   with Explorer's own entries, drag and drop, cut/copy/paste, undo with Ctrl+Z,
   recycle bin with confirmation. Optionally Platzwart opens folders and Win+E
   instead of Explorer.

@@ -31,15 +31,15 @@ use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
 use crate::type_ahead::{self, TypeAhead};
-use crate::visits::{self, Visit, Visits};
+use crate::visits::{self, Visits};
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
 
 pub enum FolderEvent {
     Selected(NodeId),
-    /// A frequent or recent folder was clicked: open it, but it does not
-    /// count as a visit (the lists keep their order).
+    /// A recent folder was clicked: open it, but it does not count as a
+    /// visit (the list keeps its order).
     Shortcut(NodeId),
     /// A remote host was clicked: connect (by profile name).
     Host(String),
@@ -67,7 +67,6 @@ const VISITS_SHOWN: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Section {
     Favorites,
-    Frequent,
     Recent,
     /// The remote hosts (SSH profiles).
     Remote,
@@ -80,12 +79,11 @@ pub enum Section {
 
 impl Section {
     /// The sections that can be folded and hidden.
-    pub const VISITS: [Section; 5] = [Section::Frequent, Section::Recent, Section::Network, Section::Remote, Section::Nearby];
+    pub const VISITS: [Section; 4] = [Section::Recent, Section::Network, Section::Remote, Section::Nearby];
 
     pub fn label(self) -> &'static str {
         match self {
             Section::Favorites => tr!("Quick access"),
-            Section::Frequent => tr!("Frequent folders"),
             Section::Recent => tr!("Recent folders"),
             Section::Remote => tr!("Remote hosts"),
             Section::Network => tr!("Network"),
@@ -96,7 +94,6 @@ impl Section {
     fn key(self) -> &'static str {
         match self {
             Section::Favorites => "schnellzugriff",
-            Section::Frequent => "haeufig",
             Section::Recent => "zuletzt",
             Section::Remote => "fern",
             Section::Network => "netzwerk",
@@ -206,7 +203,7 @@ const SECTIONS_FILE: &str = "ordnerbaum.txt";
 enum Row {
     Heading(Section),
     Favorite(usize),
-    /// A frequently or recently visited folder.
+    /// A recently visited folder.
     Visit(NodeId),
     Node { node: NodeId, depth: u16 },
     /// A remote host (index into the hosts).
@@ -441,8 +438,8 @@ impl FolderTree {
 
     // --- visited folders ------------------------------------------------------
 
-    /// The app opened `node`: count it for "Frequent folders" and "Recent
-    /// folders" – drives (and "This PC") are not, they stand below anyway.
+    /// The app opened `node`: note it for "Recent folders" – drives (and
+    /// "This PC") are not, they stand below anyway.
     pub fn record_visit(&mut self, node: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
         let path = {
@@ -489,35 +486,22 @@ impl FolderTree {
             self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
             self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
 
-            // Visited folders that are scanned (and still there), but no
-            // drives (visited before they were left out); a folder listed as
-            // frequent is not repeated as recent.
-            let resolve = |visits: &[&Visit]| -> Vec<(NodeId, usize)> {
-                visits
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ix, v)| tree.find_path(&v.path).map(|n| (n, ix)))
-                    .filter(|&(n, _)| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(&tree, n))
-                    .take(VISITS_SHOWN)
-                    .collect()
-            };
-            let frequent = self.visits.frequent(VISITS_SHOWN * 3);
-            let frequent_nodes = resolve(&frequent);
-            let shown: Vec<&Visit> = frequent_nodes.iter().map(|&(_, ix)| frequent[ix]).collect();
-            let recent = self.visits.recent(VISITS_SHOWN * 3, &shown);
-            let recent_nodes = resolve(&recent);
-            // Frequent and recent folders are one group.
-            let mut separated = false;
-            for (section, nodes) in [(Section::Frequent, frequent_nodes), (Section::Recent, recent_nodes)] {
-                if !nodes.is_empty() && !self.sections.hidden.contains(&section) {
-                    if !separated {
-                        self.rows.push(Row::Separator);
-                        separated = true;
-                    }
-                    self.rows.push(Row::Heading(section));
-                    if !self.sections.folded.contains(&section) {
-                        self.rows.extend(nodes.into_iter().map(|(n, _)| Row::Visit(n)));
-                    }
+            // The folders visited last that are scanned (and still there),
+            // but no drives (visited before they were left out); a group of
+            // their own.
+            let recent: Vec<NodeId> = self
+                .visits
+                .recent(VISITS_SHOWN * 3)
+                .into_iter()
+                .filter_map(|v| tree.find_path(&v.path))
+                .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(&tree, n))
+                .take(VISITS_SHOWN)
+                .collect();
+            if !recent.is_empty() && !self.sections.hidden.contains(&Section::Recent) {
+                self.rows.push(Row::Separator);
+                self.rows.push(Row::Heading(Section::Recent));
+                if !self.sections.folded.contains(&Section::Recent) {
+                    self.rows.extend(recent.into_iter().map(Row::Visit));
                 }
             }
 
@@ -872,10 +856,10 @@ impl FolderTree {
             .into_any_element()
     }
 
-    /// "Frequent folders" or "Recent folders": a click folds or unfolds it.
+    /// A section's heading ("Recent folders", "Network" …): a click folds
+    /// or unfolds it.
     fn render_heading(&self, ix: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
         let icon = match section {
-            Section::Frequent => IconName::TrendingUp,
             Section::Remote => IconName::Server,
             Section::Nearby => IconName::Wifi,
             Section::Network => IconName::Network,
@@ -1784,6 +1768,10 @@ mod place_tests {
                 t.record_visit(folder, cx);
             }
             assert_eq!(visits(t), [folder], "the drive is no visit");
+            // Visited three times, it is listed once, as recent – there is
+            // no section of the most visited.
+            let at = t.rows.iter().position(|r| *r == Row::Visit(folder)).unwrap();
+            assert_eq!(t.rows[at - 1], Row::Heading(Section::Recent), "{:?}", t.rows);
             // One remembered from before: not shown.
             t.visits.record(&root, crate::visits::now());
             t.visits.record(&root, crate::visits::now());

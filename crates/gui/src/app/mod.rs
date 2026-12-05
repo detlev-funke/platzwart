@@ -147,8 +147,8 @@ enum Origin {
     Treemap,
     /// Back or forward: leaves the history as it is.
     History,
-    /// A frequent or recent folder in the tree: not counted as a visit, so
-    /// those lists keep their order.
+    /// A recent folder in the tree: not counted as a visit, so the list
+    /// keeps its order.
     Shortcut,
     Other,
 }
