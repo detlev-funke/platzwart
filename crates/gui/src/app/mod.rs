@@ -64,7 +64,7 @@ use crate::rename_panel::{RenameEvent, RenamePanel};
 use crate::content_memory;
 use crate::explorer_menu;
 use crate::chip_help;
-use crate::search_chips::{Chip, ChipKind};
+use crate::search_chips::{Chip, ChipKind, ChipText as _};
 use gpui_kit::component::popover::Popover;
 use crate::undo;
 use crate::shell;

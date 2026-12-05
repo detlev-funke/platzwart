@@ -1,6 +1,6 @@
 use super::app_in_window;
 use crate::app::Origin;
-use crate::search_chips::{Chip, ChipKind};
+use crate::search_chips::{self, Chip};
 use gpui_kit::{Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 /// [Esc] puts the search, its chips and the exclusions aside – the
@@ -30,7 +30,7 @@ fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
         app.open_folder(fotos, Origin::Other, window, cx);
         let line = app.search_bar.read(cx).line.clone();
         line.update(cx, |input, cx| input.set_value("strand", window, cx));
-        app.search_bar.update(cx, |bar, _| bar.chips.push(Chip { kind: ChipKind::parse("*.jpg").expect("a chip"), on: true }));
+        app.search_bar.update(cx, |bar, _| bar.chips.push(Chip { kind: search_chips::parse("*.jpg").expect("a chip"), on: true }));
         app.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
         app.run_search(cx);
         window.focus(&app.views[app.active].panel.focus_handle(cx), cx);

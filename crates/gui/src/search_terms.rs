@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
-use crate::search_chips::{self, Chip, ChipKind};
+use crate::search_chips::{self, Chip, ChipKind, ChipText as _};
 
 pub enum SearchTermsEvent {
     /// The terms or the text being typed changed; `now`: search at once (Enter).
@@ -54,7 +54,7 @@ impl SearchTerms {
         let subscriptions = vec![
             cx.subscribe(&help, |_, _, event: &ChipHelpEvent, cx| {
                 let ChipHelpEvent::Pick(pick) = event;
-                if let Some(kind) = ChipKind::parse(&pick.typed) {
+                if let Some(kind) = search_chips::parse(&pick.typed) {
                     cx.emit(SearchTermsEvent::Chip(kind));
                 }
             }),
@@ -149,7 +149,7 @@ impl SearchTerms {
             return false;
         }
         for part in parts {
-            match ChipKind::parse(&part) {
+            match search_chips::parse(&part) {
                 Some(kind) => cx.emit(SearchTermsEvent::Chip(kind)),
                 None => self.add_term(&part),
             }

@@ -21,10 +21,10 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::search::{ExclusionKind, Exclusions, type_group};
+use platzwart_core::search::{ExclusionKind, Exclusions};
 
 use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
-use crate::search_chips::{self, ChipKind};
+use crate::search_chips::{self, ChipKind, ChipText as _};
 use platzwart_core::{format, settings};
 
 pub enum ExclusionEditorEvent {
@@ -54,41 +54,66 @@ fn position_of(size: u64) -> f32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Chip {
     kind: Kind,
-    value: String,
     enabled: bool,
 }
 
 /// What a chip leaves out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
-    Plain(ExclusionKind),
-    /// A search group by key (built in) or name (one's own).
-    Group,
-    /// The files on a list, by its name (they are found by the app).
-    List,
+    /// A folder, file or extension (see `Exclusions::classify`).
+    Plain(ExclusionKind, String),
+    /// A chip as the search field has it: a search group (built in, or one's
+    /// own by name) or a list (its files are found by the app).
+    Search(ChipKind),
 }
 
-impl Chip {
-    /// The search group the chip stands for, if it (still) exists.
-    fn group(&self) -> Option<ChipKind> {
-        ChipKind::parse(&format!("@{}", self.value)).filter(|c| matches!(c, ChipKind::Group(_) | ChipKind::Own(_)))
-    }
-}
-
-/// Adds what a search group holds to `exclusions`.
-fn add_group(exclusions: &mut Exclusions, group: &ChipKind) {
-    for member in search_chips::expand(std::slice::from_ref(group)) {
-        match member {
-            ChipKind::Extension(ext) => exclusions.add(ExclusionKind::Extension, ext),
-            ChipKind::Folder(name) => exclusions.add(ExclusionKind::Folder, name),
-            ChipKind::Group(key) => {
-                for ext in type_group(key).unwrap_or_default() {
-                    exclusions.add(ExclusionKind::Extension, ext.to_string());
-                }
-            }
-            // Lists: their files are found by the app, see `ExclusionEditor::lists`.
-            ChipKind::Own(_) | ChipKind::List(_) => {}
+impl Kind {
+    /// What a typed group or list chip becomes; other search chips are
+    /// plain ones.
+    fn of(chip: ChipKind) -> Self {
+        match chip {
+            ChipKind::Extension(ext) => Kind::Plain(ExclusionKind::Extension, ext),
+            ChipKind::Folder(name) => Kind::Plain(ExclusionKind::Folder, name),
+            other => Kind::Search(other),
         }
+    }
+
+    /// As remembered: the kind's word in the file and the value (a group by
+    /// its key or name).
+    fn stored(&self) -> (&'static str, &str) {
+        match self {
+            Kind::Plain(ExclusionKind::Folder, value) => ("ordner", value),
+            Kind::Plain(ExclusionKind::File, value) => ("datei", value),
+            Kind::Plain(ExclusionKind::Extension, value) => ("endung", value),
+            Kind::Search(ChipKind::Group(key)) => ("gruppe", key),
+            Kind::Search(ChipKind::Own(name)) => ("gruppe", name),
+            Kind::Search(ChipKind::List(name)) => ("liste", name),
+            // Not made by `of`, but saved the same way.
+            Kind::Search(ChipKind::Folder(name)) => ("ordner", name),
+            Kind::Search(ChipKind::Extension(ext)) => ("endung", ext),
+        }
+    }
+
+    /// Back from the file: a group by key or name as `@…` is typed (one's
+    /// own first); a group of one's own that is gone stays one, leaving
+    /// out nothing.
+    fn restored(word: &str, value: &str) -> Option<Self> {
+        Some(match word {
+            "ordner" => Kind::Plain(ExclusionKind::Folder, value.to_string()),
+            "datei" => Kind::Plain(ExclusionKind::File, value.to_string()),
+            "endung" => Kind::Plain(ExclusionKind::Extension, value.to_string()),
+            "gruppe" => Kind::Search(
+                search_chips::parse(&format!("@{value}"))
+                    .filter(|c| matches!(c, ChipKind::Group(_) | ChipKind::Own(_)))
+                    .unwrap_or_else(|| ChipKind::Own(value.to_string())),
+            ),
+            "liste" => Kind::Search(ChipKind::List(value.to_string())),
+            _ => return None,
+        })
+    }
+
+    fn is_group(&self) -> bool {
+        matches!(self, Kind::Search(ChipKind::Group(_) | ChipKind::Own(_)))
     }
 }
 
@@ -103,49 +128,45 @@ struct Saved {
 impl Saved {
     const FILE: &str = "ausschluesse.txt";
 
-    /// `kind<TAB>an|aus<TAB>value` lines (kind `ordner`, `datei` or
-    /// `endung`), plus `groesse<TAB>min<TAB>max`. The German words are the
-    /// file format, not UI texts.
     fn load() -> Self {
+        settings::read(Self::FILE).map(|text| Self::parse(&text)).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let _ = settings::write(Self::FILE, &self.text());
+    }
+
+    /// `kind<TAB>an|aus<TAB>value` lines (kind `ordner`, `datei`,
+    /// `endung`, `gruppe` or `liste`), plus `groesse<TAB>min<TAB>max`. The
+    /// German words are the file format, not UI texts.
+    fn parse(text: &str) -> Self {
         let mut saved = Self::default();
-        let Some(text) = settings::read(Self::FILE) else { return saved };
         for line in text.lines() {
             let mut parts = line.splitn(3, '\t');
             let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            let kind = match a {
-                "ordner" => Kind::Plain(ExclusionKind::Folder),
-                "datei" => Kind::Plain(ExclusionKind::File),
-                "endung" => Kind::Plain(ExclusionKind::Extension),
-                "gruppe" => Kind::Group,
-                "liste" => Kind::List,
-                "groesse" => {
-                    saved.min_size = b.parse().ok();
-                    saved.max_size = c.parse().ok();
-                    continue;
-                }
-                _ => continue,
-            };
-            saved.chips.push(Chip { kind, value: c.to_string(), enabled: b == "an" });
+            if a == "groesse" {
+                saved.min_size = b.parse().ok();
+                saved.max_size = c.parse().ok();
+                continue;
+            }
+            if let Some(kind) = Kind::restored(a, c) {
+                saved.chips.push(Chip { kind, enabled: b == "an" });
+            }
         }
         saved
     }
 
-    fn save(&self) {
+    /// See [`Self::parse`].
+    fn text(&self) -> String {
         let mut text = String::new();
         for chip in &self.chips {
-            let kind = match chip.kind {
-                Kind::Plain(ExclusionKind::Folder) => "ordner",
-                Kind::Plain(ExclusionKind::File) => "datei",
-                Kind::Plain(ExclusionKind::Extension) => "endung",
-                Kind::Group => "gruppe",
-                Kind::List => "liste",
-            };
+            let (kind, value) = chip.kind.stored();
             let state = if chip.enabled { "an" } else { "aus" };
-            text.push_str(&format!("{kind}\t{state}\t{}\n", chip.value));
+            text.push_str(&format!("{kind}\t{state}\t{value}\n"));
         }
         let size = |s: Option<u64>| s.map(|s| s.to_string()).unwrap_or_default();
         text.push_str(&format!("groesse\t{}\t{}\n", size(self.min_size), size(self.max_size)));
-        let _ = settings::write(Self::FILE, &text);
+        text
     }
 }
 
@@ -261,21 +282,17 @@ impl ExclusionEditor {
         if !self.active {
             return Vec::new();
         }
-        let mut lists = Vec::new();
-        for chip in self.saved.chips.iter().filter(|c| c.enabled) {
-            match chip.kind {
-                Kind::List => lists.push(chip.value.clone()),
-                // A group of one's own may hold lists too.
-                Kind::Group => lists.extend(chip.group().map_or_else(Vec::new, |g| {
-                    search_chips::expand(&[g]).into_iter().filter_map(|m| match m {
-                        ChipKind::List(name) => Some(name),
-                        _ => None,
-                    }).collect()
-                })),
-                Kind::Plain(_) => {}
-            }
-        }
-        lists
+        // A group of one's own may hold lists too.
+        let chips: Vec<search_chips::Chip> = self
+            .saved
+            .chips
+            .iter()
+            .filter_map(|c| match &c.kind {
+                Kind::Search(kind) => Some(search_chips::Chip { kind: kind.clone(), on: c.enabled }),
+                Kind::Plain(..) => None,
+            })
+            .collect();
+        search_chips::lists(&chips)
     }
 
     /// "Reset": switch the exclusions off as a whole; the chips and
@@ -294,15 +311,11 @@ impl ExclusionEditor {
         let mut exclusions =
             Exclusions { min_size: self.saved.min_size, max_size: self.saved.max_size, ..Default::default() };
         for chip in self.saved.chips.iter().filter(|c| c.enabled) {
-            match chip.kind {
-                Kind::Plain(kind) => exclusions.add(kind, chip.value.clone()),
-                Kind::Group => {
-                    if let Some(group) = chip.group() {
-                        add_group(&mut exclusions, &group);
-                    }
-                }
-                // Their files are found by the app, see `lists`.
-                Kind::List => {}
+            match &chip.kind {
+                Kind::Plain(kind, value) => exclusions.add(*kind, value.clone()),
+                // Groups leave out what they hold; lists nothing here, their
+                // files are found by the app, see `lists`.
+                Kind::Search(chip) => search_chips::into_exclusions(std::slice::from_ref(chip), &mut exclusions),
             }
         }
         self.exclusions = exclusions;
@@ -311,7 +324,7 @@ impl ExclusionEditor {
     /// Search groups of one's own changed: groups among the chips leave
     /// out what they hold now.
     pub fn groups_changed(&mut self, cx: &mut Context<Self>) {
-        if self.saved.chips.iter().any(|c| c.kind == Kind::Group) {
+        if self.saved.chips.iter().any(|c| c.kind.is_group()) {
             self.update_exclusions();
             cx.emit(ExclusionEditorEvent::Changed);
             cx.notify();
@@ -371,20 +384,24 @@ impl ExclusionEditor {
     /// One typed entry as a chip (switched on if it is there already);
     /// whether it was one.
     fn add_typed(&mut self, part: &str) -> bool {
-        let (kind, value) = match search_chips::ChipKind::parse(part.trim()) {
-            // `@code`, `@name`: by key or name, as the search field takes them.
-            Some(ChipKind::Group(key)) => (Kind::Group, key.to_string()),
-            Some(ChipKind::Own(name)) => (Kind::Group, name),
-            Some(ChipKind::List(name)) => (Kind::List, name),
+        let kind = match search_chips::parse(part.trim()) {
+            // `@code`, `@name`, `&1`: as the search field takes them.
+            Some(chip @ (ChipKind::Group(_) | ChipKind::Own(_) | ChipKind::List(_))) => Kind::of(chip),
             _ if part.trim().starts_with('@') => return false,
             _ => match Exclusions::classify(part) {
-                Some((kind, value)) => (Kind::Plain(kind), value),
+                Some((kind, value)) => Kind::Plain(kind, value),
                 None => return false,
             },
         };
-        match self.saved.chips.iter_mut().find(|c| c.kind == kind && c.value.eq_ignore_ascii_case(&value)) {
+        // The same, any case: a group by key or name.
+        let (word, value) = kind.stored();
+        let same = |c: &&mut Chip| {
+            let (w, v) = c.kind.stored();
+            w == word && v.eq_ignore_ascii_case(value)
+        };
+        match self.saved.chips.iter_mut().find(same) {
             Some(existing) => existing.enabled = true,
-            None => self.saved.chips.push(Chip { kind, value, enabled: true }),
+            None => self.saved.chips.push(Chip { kind, enabled: true }),
         }
         true
     }
@@ -409,45 +426,39 @@ impl ExclusionEditor {
     /// Folder → file → extension → folder.
     fn cycle(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(chip) = self.saved.chips.get_mut(ix) else { return };
-        let (kind, value) = match chip.kind {
-            Kind::Plain(ExclusionKind::Folder) => (Kind::Plain(ExclusionKind::File), chip.value.clone()),
-            Kind::Plain(ExclusionKind::File) => {
-                let ext = chip.value.rsplit_once('.').map_or(chip.value.as_str(), |(_, e)| e).trim_start_matches('*');
-                (Kind::Plain(ExclusionKind::Extension), ext.to_lowercase())
+        let (kind, value) = match &chip.kind {
+            Kind::Plain(ExclusionKind::Folder, value) => (ExclusionKind::File, value.clone()),
+            Kind::Plain(ExclusionKind::File, value) => {
+                let ext = value.rsplit_once('.').map_or(value.as_str(), |(_, e)| e).trim_start_matches('*');
+                (ExclusionKind::Extension, ext.to_lowercase())
             }
-            Kind::Plain(ExclusionKind::Extension) => (Kind::Plain(ExclusionKind::Folder), chip.value.clone()),
+            Kind::Plain(ExclusionKind::Extension, value) => (ExclusionKind::Folder, value.clone()),
             // A group stays a group, a list a list.
-            Kind::Group | Kind::List => return,
+            Kind::Search(_) => return,
         };
         if !value.is_empty() {
-            chip.kind = kind;
-            chip.value = value;
+            chip.kind = Kind::Plain(kind, value);
             self.changed(cx);
         }
     }
 
     fn render_chip(&self, ix: usize, chip: &Chip, cx: &mut Context<Self>) -> AnyElement {
-        let (color, icon, label, what) = match chip.kind {
-            Kind::Plain(ExclusionKind::Folder) => {
-                (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{}/", chip.value), tr!("{kind} – click to change the type", kind = tr!("Folder")))
+        let (color, icon, label, what) = match &chip.kind {
+            Kind::Plain(ExclusionKind::Folder, value) => {
+                (hsla(0.58, 0.65, 0.5, 1.), IconName::Folder, format!("{value}/"), tr!("{kind} – click to change the type", kind = tr!("Folder")))
             }
-            Kind::Plain(ExclusionKind::File) => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, chip.value.clone(), tr!("{kind} – click to change the type", kind = tr!("File"))),
-            Kind::Plain(ExclusionKind::Extension) => {
-                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{}", chip.value), tr!("{kind} – click to change the type", kind = tr!("Extension")))
+            Kind::Plain(ExclusionKind::File, value) => (hsla(0.38, 0.55, 0.42, 1.), IconName::File, value.clone(), tr!("{kind} – click to change the type", kind = tr!("File"))),
+            Kind::Plain(ExclusionKind::Extension, value) => {
+                (hsla(0.08, 0.85, 0.5, 1.), IconName::FileText, format!("*.{value}"), tr!("{kind} – click to change the type", kind = tr!("Extension")))
             }
-            Kind::List => {
-                let list = ChipKind::List(chip.value.clone());
-                (chip_help::Look::List.color(), chip_help::Look::List.icon(), list.label(), list.explain())
-            }
-            Kind::Group => match chip.group() {
-                Some(group) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType, group.label(), group.explain()),
-                None => (
-                    hsla(0.0, 0.6, 0.5, 1.),
-                    IconName::FileType,
-                    format!("@{}", chip.value),
-                    tr!("No search group of this name (any more)").to_string(),
-                ),
-            },
+            Kind::Search(list @ ChipKind::List(_)) => (chip_help::Look::List.color(), chip_help::Look::List.icon(), list.label(), list.explain()),
+            Kind::Search(ChipKind::Own(name)) if !search_chips::own_group_exists(name) => (
+                hsla(0.0, 0.6, 0.5, 1.),
+                IconName::FileType,
+                format!("@{name}"),
+                tr!("No search group of this name (any more)").to_string(),
+            ),
+            Kind::Search(group) => (hsla(0.78, 0.55, 0.55, 1.), IconName::FileType, group.label(), group.explain()),
         };
         let muted = cx.theme().muted_foreground;
         let enabled = chip.enabled;
@@ -606,7 +617,32 @@ impl Render for ExclusionEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{STEPS, position_of, size_at};
+    use super::{Chip, ChipKind, ExclusionKind, Kind, STEPS, Saved, position_of, size_at};
+
+    /// The remembered chips come back as they were and are written the
+    /// same way: groups by key or name (a group of one's own that is gone
+    /// too), lists by name.
+    #[test]
+    fn remembered_as_before() {
+        let text = "ordner\tan\tnode_modules\ndatei\taus\tThumbs.db\nendung\tan\tlog\ngruppe\tan\tcode\n\
+                    gruppe\taus\tLängst Weg\nliste\tan\t1\ngroesse\t1024\t\n";
+        let saved = Saved::parse(text);
+        let kinds: Vec<Kind> = saved.chips.iter().map(|c| c.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Plain(ExclusionKind::Folder, "node_modules".into()),
+                Kind::Plain(ExclusionKind::File, "Thumbs.db".into()),
+                Kind::Plain(ExclusionKind::Extension, "log".into()),
+                Kind::Search(ChipKind::Group("code")),
+                Kind::Search(ChipKind::Own("Längst Weg".into())),
+                Kind::Search(ChipKind::List("1".into())),
+            ]
+        );
+        assert_eq!(saved.chips[1], Chip { kind: kinds[1].clone(), enabled: false });
+        assert_eq!((saved.min_size, saved.max_size), (Some(1024), None));
+        assert_eq!(saved.text(), text);
+    }
 
     #[test]
     fn log_scale_round_trips() {
@@ -639,7 +675,7 @@ mod group_tests {
         });
         cx.run_until_parked();
         editor.read_with(cx, |e, _| {
-            assert_eq!(e.saved.chips.iter().filter(|c| c.kind == Kind::Group).count(), 2);
+            assert_eq!(e.saved.chips.iter().filter(|c| c.kind.is_group()).count(), 2);
             let ex = e.exclusions();
             assert!(ex.extensions.iter().any(|x| x == "rs") && ex.extensions.iter().any(|x| x == "obj"), "{ex:?}");
             assert!(ex.folders.iter().any(|f| f == "build"));
@@ -659,7 +695,7 @@ mod group_tests {
         });
         editor.read_with(cx, |e, _| {
             assert_eq!(e.lists(), ["1"]);
-            assert_eq!(e.saved.chips.iter().filter(|c| c.kind == Kind::List).count(), 1);
+            assert_eq!(e.saved.chips.iter().filter(|c| matches!(c.kind, Kind::Search(ChipKind::List(_)))).count(), 1);
             assert!(e.exclusions().excludes("a.tmp", false, 1), "the others still apply");
         });
         editor.update(cx, |e, cx| e.set_active(false, cx));

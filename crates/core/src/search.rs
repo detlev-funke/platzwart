@@ -1,5 +1,8 @@
 //! Search by name (in the scanned tree, instant) and by content (reads the
-//! files, in the background), with exclusions.
+//! files, in the background), with exclusions. [`chips`] reads what the
+//! search field takes as more than text (`*.pdf`, `src/`, `@code`, `&1`).
+
+pub mod chips;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

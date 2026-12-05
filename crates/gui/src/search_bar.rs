@@ -75,7 +75,7 @@ impl SearchSnapshot {
             expanded: search.expanded,
             terms: search.terms.clone(),
             typed: search.typed.clone(),
-            chips: search.chips.iter().filter_map(|(label, on)| ChipKind::parse(label).map(|kind| Chip { kind, on: *on })).collect(),
+            chips: search.chips.iter().filter_map(|(label, on)| search_chips::parse(label).map(|kind| Chip { kind, on: *on })).collect(),
             flags: SearchFlags {
                 regex: search.regex,
                 case_sensitive: search.case_sensitive,
@@ -127,7 +127,7 @@ impl SearchBar {
             // A suggestion taken below the search line becomes a chip.
             cx.subscribe(&help, |this, _, event: &ChipHelpEvent, cx| {
                 let ChipHelpEvent::Pick(pick) = event;
-                if let Some(kind) = ChipKind::parse(&pick.typed) {
+                if let Some(kind) = search_chips::parse(&pick.typed) {
                     this.add_chip(kind, cx);
                 }
             }),
@@ -325,7 +325,7 @@ impl SearchBar {
 #[cfg(test)]
 mod tests {
     use super::{SearchFlags, SearchSnapshot};
-    use crate::search_chips::{Chip, ChipKind};
+    use crate::search_chips::{self, Chip};
     use std::path::PathBuf;
 
     /// The handover's form and back again, unchanged.
@@ -336,7 +336,7 @@ mod tests {
             expanded: true,
             terms: vec![("2026".into(), true), ("alt".into(), false)],
             typed: "ent".into(),
-            chips: vec![Chip { kind: ChipKind::parse("*.pdf").unwrap(), on: true }, Chip { kind: ChipKind::parse("src/").unwrap(), on: false }],
+            chips: vec![Chip { kind: search_chips::parse("*.pdf").unwrap(), on: true }, Chip { kind: search_chips::parse("src/").unwrap(), on: false }],
             flags: SearchFlags { regex: false, case_sensitive: true, whole_word: false, contents: true },
         };
         let scope = Some(Some(PathBuf::from(r"D:\Daten")));

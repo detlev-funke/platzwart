@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::search::TYPE_GROUPS;
 
-use crate::search_chips::{self, ChipKind};
+use crate::search_chips::{self, ChipKind, ChipText as _};
 
 /// How many entries a typed word gets at most (all groups for `@`).
 const MAX_ITEMS: usize = 10;
