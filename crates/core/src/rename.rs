@@ -20,15 +20,26 @@ use std::path::{Component, Path, PathBuf};
 
 use regex::{Regex, RegexBuilder};
 
+/// How a name is turned into a new one (see the module's text). In each,
+/// `with` is the replacement and `case_sensitive` whether letters must match
+/// in case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rule {
+    /// Replace every occurrence of `find`.
+    #[allow(missing_docs)]
     Replace { find: String, with: String, case_sensitive: bool },
+    /// A regular expression; `$1` / `${name}` in `with`.
+    #[allow(missing_docs)]
     Regex { pattern: String, with: String, case_sensitive: bool },
+    /// A template: `[A]`, `*`, `?` and `[#]` (see the module's text).
+    #[allow(missing_docs)]
     Template { pattern: String, with: String, case_sensitive: bool },
 }
 
+/// What [`plan`] does: the rule, and what it applies to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
+    /// How names are changed.
     pub rule: Rule,
     /// Apply the rule to the path relative to the common folder of all
     /// entries (`Fotos/2023/IMG_1.jpg`) instead of the name alone.
@@ -38,6 +49,7 @@ pub struct Options {
 /// What a rule cannot be built from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuleError {
+    /// The regular expression does not compile; the message says why.
     Regex(String),
     /// A name used in the replacement that the template does not capture.
     UnknownName(String),
@@ -52,10 +64,12 @@ impl fmt::Display for RuleError {
     }
 }
 
+/// What will happen to one entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     /// The rule leaves the entry as it is (or does not match it).
     Unchanged,
+    /// It gets the new name.
     Rename,
     /// Two entries would get the same name, or the name exists already.
     Conflict,
@@ -63,13 +77,18 @@ pub enum Status {
     Invalid,
 }
 
+/// One entry of a [`plan`]: where it is, where it would go, and whether it can.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Planned {
+    /// Where the entry is now.
     pub from: PathBuf,
+    /// Where it would go; the same place if unchanged.
     pub to: PathBuf,
-    /// What the rule saw and made of it (name or relative path).
+    /// What the rule saw: the name or the relative path.
     pub old_text: String,
+    /// What the rule made of it.
     pub new_text: String,
+    /// Whether it can be renamed, and if not, why.
     pub status: Status,
 }
 

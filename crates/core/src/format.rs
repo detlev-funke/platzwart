@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// How numbers and sizes are written in one language.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NumberStyle {
+    /// Between groups of three digits: `1,234,567`.
     pub thousands: char,
+    /// Before the decimals: `1.5`.
     pub decimal: char,
     /// Bytes, KB, MB, GB, TB, PB.
     pub units: [&'static str; 6],
@@ -18,12 +20,17 @@ const NBSP: char = '\u{a0}';
 
 const UNITS: [&str; 6] = ["bytes", "KB", "MB", "GB", "TB", "PB"];
 
+/// English: `1,234,567`, `1.5 GB`.
 pub const ENGLISH: NumberStyle = NumberStyle { thousands: ',', decimal: '.', units: UNITS };
+/// German: `1.234.567`, `1,5 GB`, `Bytes`.
 pub const GERMAN: NumberStyle =
     NumberStyle { thousands: '.', decimal: ',', units: ["Bytes", "KB", "MB", "GB", "TB", "PB"] };
+/// Dutch, Spanish and Italian: like German, but `bytes`.
 pub const DUTCH_SPANISH_ITALIAN: NumberStyle = NumberStyle { thousands: '.', decimal: ',', units: UNITS };
+/// French: a narrow no-break space between thousands, `1,5 Go`.
 pub const FRENCH: NumberStyle =
     NumberStyle { thousands: NARROW_NBSP, decimal: ',', units: ["octets", "Ko", "Mo", "Go", "To", "Po"] };
+/// Polish: a no-break space between thousands, `1,5 GB`.
 pub const POLISH: NumberStyle = NumberStyle { thousands: NBSP, decimal: ',', units: ["B", "KB", "MB", "GB", "TB", "PB"] };
 
 const STYLES: [&NumberStyle; 5] = [&ENGLISH, &GERMAN, &DUTCH_SPANISH_ITALIAN, &FRENCH, &POLISH];
@@ -72,6 +79,7 @@ pub fn seconds(duration: std::time::Duration) -> String {
     format!("{} s", decimal(&format!("{:.1}", duration.as_secs_f64()), current()))
 }
 
+/// Like [`bytes`], in `style`.
 pub fn bytes_in(n: u64, style: &NumberStyle) -> String {
     if n < 1024 {
         return format!("{n} {}", style.units[0]);
@@ -86,6 +94,7 @@ pub fn bytes_in(n: u64, style: &NumberStyle) -> String {
     format!("{} {}", decimal(&format!("{value:.decimals$}"), style), style.units[unit])
 }
 
+/// Like [`count`], in `style`.
 pub fn count_in(n: u64, style: &NumberStyle) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -98,6 +107,7 @@ pub fn count_in(n: u64, style: &NumberStyle) -> String {
     out
 }
 
+/// Like [`percent`], in `style`.
 pub fn percent_in(share: f64, style: &NumberStyle) -> String {
     format!("{} %", decimal(&format!("{:.1}", share * 100.0), style))
 }

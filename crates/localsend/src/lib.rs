@@ -11,6 +11,8 @@
 //! The calls block (a tokio runtime of its own does the work); events come
 //! over a channel.
 
+#![warn(missing_docs)]
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
@@ -32,6 +34,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncWriteExt as _, ReadBuf};
 use tokio::sync::oneshot;
 
+/// LocalSend's port: for the multicast announcements and, by default, the server.
 pub const PORT: u16 = 53317;
 const MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const VERSION: &str = "2.1";
@@ -53,23 +56,33 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 // ----------------------------------------------------------------------------
 // What devices say about themselves
 
+/// What a device says about itself, as LocalSend's JSON has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
+    /// The name it shows to others.
     pub alias: String,
+    /// The protocol version (`2.1`).
     #[serde(default)]
     pub version: String,
+    /// `Windows`, `macOS`, a phone's model …
     #[serde(default)]
     pub device_model: Option<String>,
+    /// `mobile`, `desktop`, `web`, `headless` or `server`.
     #[serde(default)]
     pub device_type: Option<String>,
+    /// Tells devices apart; over HTTPS the SHA-256 of its certificate.
     pub fingerprint: String,
+    /// Where its server listens; `None`: [`PORT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// `https` or `http`; `None`: `https`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    /// Its download API is on (files to fetch from it); this node's never is.
     #[serde(default)]
     pub download: bool,
+    /// `true` in a multicast announcement, which the others answer; not kept for a found device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announce: Option<bool>,
 }
@@ -77,11 +90,14 @@ pub struct DeviceInfo {
 /// A device found nearby.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
+    /// What it says about itself.
     pub info: DeviceInfo,
+    /// Where it was heard from.
     pub ip: IpAddr,
 }
 
 impl Device {
+    /// Where its server listens: the port it gave, else [`PORT`].
     pub fn port(&self) -> u16 {
         self.info.port.unwrap_or(PORT)
     }
@@ -123,11 +139,14 @@ struct PrepareResponse {
 /// The node's certificate and key (PEM); kept, so its fingerprint stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
+    /// The self-signed certificate, PEM.
     pub cert_pem: String,
+    /// Its private key, PEM.
     pub key_pem: String,
 }
 
 impl Identity {
+    /// A new self-signed certificate and key; keep it, so the fingerprint stays.
     pub fn generate() -> io::Result<Identity> {
         let made = rcgen::generate_simple_self_signed(vec!["localsend".to_string()]).map_err(io::Error::other)?;
         Ok(Identity { cert_pem: made.cert.pem(), key_pem: made.key_pair.serialize_pem() })
@@ -181,12 +200,15 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// A device that wants to send files here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
+    /// Pass it to [`Node::answer`].
     pub id: u64,
+    /// The device that offers them.
     pub from: DeviceInfo,
     /// Names and sizes.
     pub files: Vec<(String, u64)>,
 }
 
+/// What a [`Node`] reports over [`Node::events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A device was found (or announced itself again).
@@ -194,17 +216,23 @@ pub enum Event {
     /// Files are offered: answer with [`Node::answer`].
     Offer(Offer),
     /// A file arrived.
+    /// `path`: where it was saved; `size`: in bytes.
+    #[allow(missing_docs)]
     Received { path: PathBuf, size: u64 },
     /// All files of an offer arrived (or the sender stopped).
+    /// `files`: how many arrived.
+    #[allow(missing_docs)]
     Finished { files: usize },
 }
 
+/// Why a call to another device failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The receiver said no.
     Declined,
     /// The receiver is busy with another transfer.
     Busy,
+    /// Anything else; the text says what.
     Other(String),
 }
 
@@ -227,10 +255,12 @@ fn other(err: impl std::fmt::Display) -> Error {
 // ----------------------------------------------------------------------------
 // The node
 
+/// How a [`Node`] starts: its name, certificate, address and download folder.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// The name others see.
     pub alias: String,
+    /// The certificate; keep it, so the fingerprint stays.
     pub identity: Identity,
     /// Where the server listens: all interfaces, or 127.0.0.1 in tests.
     pub bind: IpAddr,
@@ -301,6 +331,10 @@ pub struct Node {
 }
 
 impl Node {
+    /// Starts the node: binds the server, listens by multicast (if
+    /// [`Config::multicast`]) and announces itself. Blocks only until the
+    /// server listens; the work runs on the crate's own tokio runtime until
+    /// the node is dropped.
     pub fn start(config: Config) -> io::Result<Node> {
         let fingerprint = config.identity.fingerprint()?;
         let server = server_config(&config.identity)?;
@@ -346,14 +380,17 @@ impl Node {
         self.events.clone()
     }
 
+    /// The port the server listens on (the one picked if [`Config::port`] was 0).
     pub fn port(&self) -> u16 {
         self.port
     }
 
+    /// What this node tells others about itself.
     pub fn info(&self) -> &DeviceInfo {
         &self.shared.info
     }
 
+    /// The devices found so far, by name.
     pub fn devices(&self) -> Vec<Device> {
         let mut devices: Vec<Device> = self.shared.devices.lock().map(|d| d.values().cloned().collect()).unwrap_or_default();
         devices.sort_by_cached_key(|d| d.info.alias.to_lowercase());

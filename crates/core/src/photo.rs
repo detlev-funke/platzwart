@@ -9,6 +9,7 @@ use exif::{In, Reader, Tag, Value};
 
 /// When a photo was taken, as the camera wrote it: local time there,
 /// without a time zone. Orders by time.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Taken {
     pub year: u16,
@@ -19,18 +20,24 @@ pub struct Taken {
     pub second: u8,
 }
 
+/// What a photo's EXIF data says; each part `None` where it says nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Photo {
+    /// When it was taken (the original's time, else when it was digitized or saved).
     pub taken: Option<Taken>,
     /// Make and model ("Canon EOS R6"), the make not twice.
     pub camera: Option<String>,
+    /// The lens model.
     pub lens: Option<String>,
+    /// Width in pixels.
     pub width: Option<u32>,
+    /// Height in pixels.
     pub height: Option<u32>,
     /// Seconds the shutter was open.
     pub exposure: Option<f64>,
     /// The f-number.
     pub aperture: Option<f64>,
+    /// ISO speed.
     pub iso: Option<u32>,
     /// Millimetres.
     pub focal_length: Option<f64>,

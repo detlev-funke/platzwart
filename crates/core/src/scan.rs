@@ -25,7 +25,9 @@ use crate::tree::{DirToken, FsTree, NodeKind, name_key};
 /// What to scan, and how to show it at the top of the tree.
 #[derive(Clone, Debug)]
 pub struct ScanRoot {
+    /// The folder or drive to scan.
     pub path: PathBuf,
+    /// What the tree shows for it at the top (a drive's label, say).
     pub label: String,
 }
 
@@ -33,7 +35,9 @@ pub struct ScanRoot {
 /// a network drive, or the network.
 #[derive(Clone, Debug)]
 pub struct OnDemandRoot {
+    /// The drive or the network's folder.
     pub path: PathBuf,
+    /// What the tree shows for it at the top.
     pub label: String,
     /// Its folders are read one level at a time, each when it is opened
     /// (the network); else the whole folder when it is opened.
@@ -43,7 +47,9 @@ pub struct OnDemandRoot {
 /// The entries of one directory, as sent from the scanner to the tree.
 #[derive(Debug)]
 pub struct Listing {
+    /// Which directory this lists (see [`Entry::subdir`]).
     pub token: DirToken,
+    /// Its own entries: files, folders and links.
     pub entries: Vec<Entry>,
     /// Entries (or the directory itself) that could not be read.
     pub errors: u32,
@@ -51,10 +57,14 @@ pub struct Listing {
     pub relist: bool,
 }
 
+/// One entry of a [`Listing`].
 #[derive(Debug)]
 pub struct Entry {
+    /// The name, without the path.
     pub name: String,
+    /// File, folder or link.
     pub kind: NodeKind,
+    /// Size in bytes; 0 for folders, links and files that could not be read.
     pub size: u64,
     /// Seconds since 1970 (UTC); 0 if unknown.
     pub modified: i64,
@@ -67,34 +77,44 @@ pub struct Entry {
 /// Counters of what the workers have read so far, plus the cancel flag.
 #[derive(Debug, Default)]
 pub struct Progress {
+    /// Files read so far.
     pub files: AtomicU64,
+    /// Directories read so far.
     pub dirs: AtomicU64,
+    /// Bytes in the files read so far.
     pub bytes: AtomicU64,
+    /// Entries (or directories) that could not be read so far.
     pub errors: AtomicU64,
     cancelled: AtomicBool,
 }
 
 impl Progress {
+    /// Tell the workers to stop; directories not read yet are skipped.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// Whether [`Progress::cancel`] was called.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    #[allow(missing_docs)]
     pub fn files(&self) -> u64 {
         self.files.load(Ordering::Relaxed)
     }
 
+    #[allow(missing_docs)]
     pub fn dirs(&self) -> u64 {
         self.dirs.load(Ordering::Relaxed)
     }
 
+    #[allow(missing_docs)]
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
 
+    #[allow(missing_docs)]
     pub fn errors(&self) -> u64 {
         self.errors.load(Ordering::Relaxed)
     }
@@ -109,10 +129,12 @@ pub struct Scanner {
 }
 
 impl Scanner {
+    /// What the workers have read so far.
     pub fn progress(&self) -> &Progress {
         &self.progress
     }
 
+    /// Stop the scan; directories not read yet are skipped.
     pub fn cancel(&self) {
         self.progress.cancel();
     }
@@ -277,9 +299,12 @@ fn spawn(jobs: Vec<Job>, tree: &FsTree) -> Scanner {
     Scanner { progress, listings: rx, started: Instant::now(), finished: None }
 }
 
+/// Why [`scan`] could not read the folder it was given.
 #[derive(Debug)]
 pub enum ScanError {
+    /// The path exists but is not a folder.
     NotADirectory(PathBuf),
+    /// The path could not be read.
     Io(PathBuf, std::io::Error),
 }
 

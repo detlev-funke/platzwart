@@ -29,14 +29,18 @@ const MAX_REPEAT: usize = 100;
 /// A piece of a document. Text may hold tabs and line breaks (`\n`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    /// Level 1 to 6.
+    /// A heading, `level` 1 to 6.
+    #[allow(missing_docs)]
     Heading { level: u8, text: String },
+    /// A paragraph of text.
     Paragraph(String),
     /// `level` 0 is the outermost; `label` is "1.", "a)", "•" or empty.
+    #[allow(missing_docs)]
     ListItem { level: u8, label: String, text: String },
     /// Rows of cells; the cells' paragraphs are joined by spaces.
     Table(Vec<Vec<String>>),
     /// A slide begins (counted from 1), with its title.
+    #[allow(missing_docs)]
     Slide { number: usize, title: Option<String> },
     /// A sheet of a workbook begins, with its name.
     Sheet(String),
@@ -56,6 +60,7 @@ impl Block {
 /// What [`read_document`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
+    /// Headings, paragraphs, lists, tables, slides and sheets, in document order.
     pub blocks: Vec<Block>,
     /// The document goes on beyond the limit.
     pub truncated: bool,

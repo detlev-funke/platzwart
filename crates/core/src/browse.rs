@@ -9,11 +9,14 @@ use crate::scan::{OnDemandRoot, ScanRoot};
 /// A subfolder as returned by [`list_subdirs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subdir {
+    /// The folder's name, without the path.
     pub name: String,
     /// Hidden (dot-file, or hidden/system attribute on Windows).
     pub hidden: bool,
 }
 
+/// What kind of drive it is; decides whether the startup scan covers it.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveKind {
     Fixed,
@@ -27,11 +30,15 @@ pub enum DriveKind {
 /// A drive or volume as shown in "This PC".
 #[derive(Clone, Debug)]
 pub struct DriveInfo {
+    /// Where it is mounted: `C:\`, `/Volumes/Data`.
     pub root: PathBuf,
     /// Explorer style: `(C:) Local Disk`, `(D:) Data`.
     pub label: String,
+    /// Fixed, removable, network …
     pub kind: DriveKind,
+    /// Capacity in bytes, if known.
     pub total: Option<u64>,
+    /// Free space in bytes, if known.
     pub free: Option<u64>,
     /// For a `subst` drive: the folder it stands for.
     pub subst_of: Option<PathBuf>,

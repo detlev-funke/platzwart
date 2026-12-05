@@ -3,6 +3,8 @@
 //! the host itself, like the FISH protocol – nothing is copied to search.
 //! Each host is a [`Profile`].
 
+#![warn(missing_docs)]
+
 pub mod profile;
 mod session;
 #[cfg(any(test, feature = "test-server"))]

@@ -24,6 +24,8 @@
 //! - [`gpg`] encrypts and decrypts files with the installed GnuPG – the archive dialog seals an
 //!   archive with it once it is written.
 
+#![warn(missing_docs)]
+
 mod document;
 pub mod gpg;
 mod extract;
@@ -110,6 +112,7 @@ impl fmt::Display for Format {
 pub struct ArchiveSpec {
     /// The archive file to create. An existing file is replaced once the new archive is complete.
     pub output: PathBuf,
+    /// Which kind of archive to write.
     pub format: Format,
     /// Compression level within [`Format::level_range`]; 0 stores where the format supports it.
     pub level: u32,
@@ -150,6 +153,7 @@ pub enum ArchiveError {
     /// The given entry does not lie below [`ArchiveSpec::base`].
     InvalidBase(PathBuf),
     /// The compression level is outside [`Format::level_range`].
+    #[allow(missing_docs)]
     InvalidLevel { format: Format, level: u32 },
     /// The archive library reported an error that is not an I/O error.
     Archive(String),

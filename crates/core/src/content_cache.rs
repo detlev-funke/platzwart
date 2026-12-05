@@ -25,17 +25,21 @@ pub enum Cached {
 /// How full the cache is, for the status bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
+    /// The most compressed bytes the cache may hold (0: off).
     pub budget: u64,
     /// Compressed bytes held (with bookkeeping).
     pub used: u64,
     /// What the held files take unpacked.
     pub unpacked: u64,
+    /// Files held, binary ones included.
     pub files: usize,
-    /// Lookups answered from memory, and those that had to read the disk.
+    /// Lookups answered from memory.
     pub hits: u64,
+    /// Lookups that had to read the disk.
     pub misses: u64,
 }
 
+/// File contents kept compressed for the next content search; see the module's text.
 pub struct ContentCache {
     inner: Mutex<Inner>,
     hits: AtomicU64,
@@ -66,6 +70,7 @@ impl ContentCache {
         Self { inner: Mutex::new(Inner { budget, ..Default::default() }), hits: AtomicU64::new(0), misses: AtomicU64::new(0) }
     }
 
+    /// The most compressed bytes it may hold (0: off).
     pub fn budget(&self) -> u64 {
         self.inner.lock().map(|i| i.budget).unwrap_or(0)
     }
@@ -78,6 +83,7 @@ impl ContentCache {
         }
     }
 
+    /// Forget every file; the budget stays.
     pub fn clear(&self) {
         if let Ok(mut inner) = self.inner.lock() {
             let budget = inner.budget;
@@ -85,6 +91,7 @@ impl ContentCache {
         }
     }
 
+    /// How full it is, for the status bar.
     pub fn stats(&self) -> CacheStats {
         let (budget, used, unpacked, files) =
             self.inner.lock().map(|i| (i.budget, i.used, i.unpacked, i.entries.len())).unwrap_or_default();

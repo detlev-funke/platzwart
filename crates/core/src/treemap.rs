@@ -2,15 +2,18 @@
 //!
 //! [`squarify`] splits one rectangle among weighted items so the pieces stay
 //! as close to square as possible. [`layout`] applies it recursively to an
-//! [`FsTree`], giving directories a frame with a header strip, and stops where
-//! tiles would become too small to see. The tile count therefore depends on
-//! the pixel area, not on how many files the tree holds.
+//! [`FsTree`](crate::FsTree), giving directories a frame with a header
+//! strip, and stops where tiles would become too small to see. The tile
+//! count therefore depends on the pixel area, not on how many files the
+//! tree holds.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::search::Matched;
 use crate::tree::{NodeId, NodeKind, TreeView};
 
+/// A rectangle: top-left corner, width and height, in pixels.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -20,14 +23,17 @@ pub struct Rect {
 }
 
 impl Rect {
+    #[allow(missing_docs)]
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
 
+    #[allow(missing_docs)]
     pub fn area(&self) -> f32 {
         self.w * self.h
     }
 
+    /// Whether the point lies inside; the right and bottom edges are outside.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
@@ -114,6 +120,7 @@ fn worst_ratio(max: f64, min: f64, sum: f64, side: f64) -> f64 {
     (side2 * max / sum2).max(sum2 / (side2 * min))
 }
 
+/// How [`layout`] draws: sizes in pixels, and where it stops.
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutOptions {
     /// Tiles narrower or lower than this are not emitted.
@@ -140,11 +147,16 @@ impl Default for LayoutOptions {
     }
 }
 
+/// One rectangle of the map: an entry and where it is drawn.
 #[derive(Clone, Copy, Debug)]
 pub struct Tile {
+    /// The entry it shows.
     pub node: NodeId,
+    /// Where it is drawn, in pixels.
     pub rect: Rect,
+    /// Levels below the laid-out root, which has 0.
     pub depth: u16,
+    /// File, folder or link.
     pub kind: NodeKind,
     /// The directory was drawn with a title strip.
     pub has_header: bool,
@@ -155,7 +167,9 @@ pub struct Tile {
 /// each folder (see [`crate::search::matched_below`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Only<'a> {
+    /// The entries that match; a matching folder counts with everything inside it.
     pub hits: &'a HashSet<NodeId>,
+    /// What of the matches lies below each folder.
     pub matched: &'a HashMap<NodeId, Matched>,
 }
 

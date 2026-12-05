@@ -35,6 +35,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     &RUNTIME
 }
 
+/// Why a call to the host failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The host is not known yet: its key's fingerprint, to be confirmed
@@ -46,6 +47,7 @@ pub enum Error {
     AuthFailed,
     /// The key file needs its passphrase.
     NeedsPassphrase(PathBuf),
+    /// Anything else, as the library or the host put it.
     Other(String),
 }
 
@@ -70,6 +72,7 @@ fn other(err: impl fmt::Display) -> Error {
 /// What the user gave for this connection.
 #[derive(Debug, Clone, Default)]
 pub struct Credentials {
+    /// The login's password; `None`: the agent, then the key files.
     pub password: Option<String>,
     /// For an encrypted key file.
     pub passphrase: Option<String>,
@@ -82,10 +85,13 @@ pub struct Credentials {
 /// A file or folder on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// The name, without the path.
     pub name: String,
     /// Its full path on the host.
     pub path: String,
+    /// A folder, not a file.
     pub is_dir: bool,
+    /// Size in bytes.
     pub size: u64,
     /// Seconds since 1970; 0 if unknown.
     pub modified: i64,
@@ -150,6 +156,7 @@ impl Session {
         runtime().block_on(connect(profile.clone(), credentials.clone(), known_hosts.to_path_buf()))
     }
 
+    /// The profile it connected with.
     pub fn profile(&self) -> &Profile {
         &self.profile
     }
@@ -286,6 +293,7 @@ impl Session {
         }
     }
 
+    /// Creates the folder `path`; its parent must exist.
     pub fn make_dir(&self, path: &str) -> Result<(), Error> {
         match &self.sftp {
             Some(sftp) => runtime().block_on(sftp.create_dir(path)).map_err(other),
@@ -293,6 +301,7 @@ impl Session {
         }
     }
 
+    /// Renames or moves `from` to `to`.
     pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
         match &self.sftp {
             Some(sftp) => runtime().block_on(sftp.rename(from, to)).map_err(other),

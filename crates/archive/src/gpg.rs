@@ -14,11 +14,13 @@ use std::process::{Command, Stdio};
 /// A key of the key ring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
+    /// The full fingerprint, as hex digits.
     pub fingerprint: String,
-    /// "Name (comment) <mail>", the primary one first.
+    /// `Name (comment) <mail>`, the primary one first.
     pub user_ids: Vec<String>,
     /// Seconds since 1970.
     pub created: i64,
+    /// When it expires, seconds since 1970; `None`: never.
     pub expires: Option<i64>,
     /// The secret key is there too: files encrypted for it can be opened.
     pub secret: bool,
@@ -27,6 +29,7 @@ pub struct Key {
 }
 
 impl Key {
+    /// The primary user id; empty if it has none.
     pub fn name(&self) -> &str {
         self.user_ids.first().map_or("", String::as_str)
     }
@@ -84,6 +87,7 @@ impl Gpg {
         Gpg { program, home: Some(home) }
     }
 
+    /// Where the `gpg` program is.
     pub fn program(&self) -> &Path {
         &self.program
     }

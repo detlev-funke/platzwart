@@ -31,6 +31,7 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Nothing counted yet, not cancelled.
     pub fn new() -> Self {
         Self::default()
     }
@@ -42,10 +43,12 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// Whether [`Progress::cancel`] was called.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    /// Where the call currently is.
     pub fn phase(&self) -> Phase {
         match self.phase.load(Ordering::Relaxed) {
             0 => Phase::Scanning,

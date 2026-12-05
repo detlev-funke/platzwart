@@ -14,6 +14,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 pub enum Change {
     /// Its contents or size changed (a file).
     Modified(PathBuf),
+    /// Deleted, or renamed to another name.
     Removed(PathBuf),
     /// New, or renamed to this name.
     Created(PathBuf),
@@ -21,6 +22,7 @@ pub enum Change {
     Unknown(PathBuf),
 }
 
+/// Watches the folders the app names and collects what changes there.
 pub struct Watcher {
     inner: RecommendedWatcher,
     /// Folders watched, and whether with everything below them.

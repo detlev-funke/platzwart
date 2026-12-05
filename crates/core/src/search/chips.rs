@@ -17,10 +17,14 @@
 
 use super::{ExclusionKind, Exclusions, type_group, type_group_code};
 
+/// What a chip stands for (see the module's text).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChipKind {
+    /// An extension, lowercase and without the dot (`*` and `?` allowed).
     Extension(String),
+    /// Everything somewhere inside folders of this name.
     Folder(String),
+    /// A built-in group of types, by its code (`doc`, `img`, …).
     Group(&'static str),
     /// A group of one's own, by name (see [`OwnGroup`]).
     Own(String),
@@ -31,7 +35,9 @@ pub enum ChipKind {
 /// A chip in a field: switched off it stands for nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chip {
+    /// What it stands for.
     pub kind: ChipKind,
+    /// Whether it is switched on.
     pub on: bool,
 }
 
@@ -39,7 +45,9 @@ pub struct Chip {
 /// folders, built-in groups, lists – never other groups of one's own).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnGroup {
+    /// As the user named it; typed without spaces (see [`own_code`]).
     pub name: String,
+    /// The chips it stands for.
     pub members: Vec<ChipKind>,
 }
 

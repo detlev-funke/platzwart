@@ -19,6 +19,7 @@ use std::time::SystemTime;
 use crate::{ArchiveError, Phase, Progress};
 
 /// The kinds of archive [`extract`] reads, by file name.
+#[allow(missing_docs)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Zip,
@@ -118,6 +119,7 @@ pub struct Extracted {
 /// failed – with what it had written whole until then, which stays.
 #[derive(Debug)]
 pub struct Stopped {
+    /// Why it stopped.
     pub error: ArchiveError,
     /// What stays, as far as it got (for undo, like [`Extracted::created`]).
     pub done: Extracted,
@@ -346,12 +348,14 @@ pub struct ArchiveEntry {
     pub path: String,
     /// Unpacked size (0 for folders).
     pub size: u64,
+    /// A folder, not a file.
     pub is_dir: bool,
 }
 
 /// What [`list`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Contents {
+    /// What was listed, up to the limit.
     pub entries: Vec<ArchiveEntry>,
     /// There are more entries than the limit.
     pub truncated: bool,

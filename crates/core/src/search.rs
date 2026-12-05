@@ -24,6 +24,7 @@ pub struct SearchOptions {
     /// Terms are regular expressions. Otherwise they are plain text, and in
     /// name searches `*` and `?` are wildcards over the whole name.
     pub regex: bool,
+    /// Letters must match in case.
     pub case_sensitive: bool,
     /// Terms only match at word boundaries.
     pub whole_word: bool,
@@ -100,6 +101,7 @@ pub struct Exclusions {
 }
 
 /// The kind of a typed exclusion, see [`Exclusions::classify`].
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExclusionKind {
     Folder,
@@ -115,6 +117,7 @@ const KNOWN_FOLDERS: &[&str] = &[
 ];
 
 impl Exclusions {
+    /// Leaves nothing out.
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.files.is_empty()
@@ -240,6 +243,7 @@ pub struct ExclusionMatcher {
 }
 
 impl ExclusionMatcher {
+    /// Leaves nothing out.
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.files.is_empty()
@@ -291,6 +295,7 @@ pub struct Query {
     contents: Option<bytes::Regex>,
     extensions: NamePatterns,
     folders: NamePatterns,
+    /// What it was compiled from.
     pub options: SearchOptions,
 }
 
@@ -326,10 +331,12 @@ impl Query {
         self.names.is_some()
     }
 
+    /// Whether `name` matches a term; without terms every name does.
     pub fn matches_name(&self, name: &str) -> bool {
         self.names.as_ref().is_none_or(|names| names.is_match(name))
     }
 
+    /// Whether `bytes` contain a match of a term; without terms any do.
     pub fn matches_bytes(&self, bytes: &[u8]) -> bool {
         self.contents.as_ref().is_none_or(|contents| contents.is_match(bytes))
     }
@@ -486,7 +493,9 @@ pub fn with_ancestors(tree: &TreeView, hits: &[NodeId]) -> std::collections::Has
 /// What of a folder's content is among the matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Matched {
+    /// Files of the matches below the folder.
     pub files: u64,
+    /// What those files take, in bytes.
     pub bytes: u64,
 }
 

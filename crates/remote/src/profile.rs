@@ -16,6 +16,7 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    /// As shown to the user: `SFTP`, `SCP`.
     pub fn name(self) -> &'static str {
         match self {
             Protocol::Sftp => "SFTP",
@@ -24,21 +25,27 @@ impl Protocol {
     }
 }
 
+/// A host to connect to: where, as whom, and how files are reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     /// Shown in the tree; unique.
     pub name: String,
+    /// Name or address of the host.
     pub host: String,
+    /// The SSH port, usually 22.
     pub port: u16,
+    /// Who to log in as; empty: the local user's name.
     pub user: String,
     /// A private key file; `None`: the agent, then `~/.ssh/id_*`.
     pub key_file: Option<PathBuf>,
     /// The folder opened first; `None`: the home folder.
     pub start_dir: Option<String>,
+    /// SFTP, or shell commands and `scp`.
     pub protocol: Protocol,
 }
 
 impl Profile {
+    /// A profile for port 22 and SFTP, with no key file, starting in the home folder.
     pub fn new(name: &str, host: &str, user: &str) -> Self {
         Self {
             name: name.into(),
@@ -79,6 +86,7 @@ pub fn to_text(profiles: &[Profile]) -> String {
         .collect()
 }
 
+/// The profiles in a text as [`to_text`] writes it; lines without a name or host are skipped.
 pub fn parse(text: &str) -> Vec<Profile> {
     text.lines()
         .filter_map(|line| {
@@ -100,10 +108,12 @@ pub fn parse(text: &str) -> Vec<Profile> {
         .collect()
 }
 
+/// The profiles in `file`; none if it cannot be read.
 pub fn load(file: &Path) -> Vec<Profile> {
     std::fs::read_to_string(file).map(|t| parse(&t)).unwrap_or_default()
 }
 
+/// Writes `profiles` to `file`, creating its folder if needed.
 pub fn save(file: &Path, profiles: &[Profile]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;

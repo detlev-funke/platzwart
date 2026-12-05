@@ -1,5 +1,5 @@
 //! The app's settings files: one small text file per kind (`zoom.txt`,
-//! `layout.txt` …) in [`config_dir`]. [`read`] and [`write`] are the way
+//! `layout.txt` …) in [`config_dir`]. [`read`] and [`write`](fn@write) are the way
 //! in and out – the modules keep only their file's name and its format.
 //!
 //! While tests run they read and write nothing: `cfg!(test)` for this

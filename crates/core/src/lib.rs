@@ -1,6 +1,6 @@
 //! Platzwart core: everything that works on the file system, without any UI.
 //!
-//! - [`scan`] walks directories in parallel and streams them into an [`FsTree`].
+//! - [`scan`](mod@scan) walks directories in parallel and streams them into an [`FsTree`].
 //! - [`tree`] is the compact index the scan fills, live while it runs. It backs the
 //!   whole UI.
 //! - [`browse`] decides what to scan (all local drives); [`settings`] reads
@@ -12,9 +12,11 @@
 //! - [`treemap`] lays the tree out as squarified tiles for the treemap view.
 //! - [`photo`] reads what a photo tells about itself (EXIF): when, which
 //!   camera, how exposed.
-//! - [`format`] turns sizes and counts into display strings.
+//! - [`format`](mod@format) turns sizes and counts into display strings.
 //! - [`rename`] renames many entries at once by a rule, and undoes it.
 //! - [`watch`] notices changes made outside the app.
+
+#![warn(missing_docs)]
 
 pub mod browse;
 pub mod content_cache;

@@ -45,6 +45,7 @@ use crate::scan::Listing;
 use crate::network::{NETWORK, UncPath};
 use crate::search::{ExclusionMatcher, Exclusions};
 
+/// An entry's index in the [`FsTree`]; node 0 is the virtual root.
 pub type NodeId = u32;
 
 /// Identifies a directory between scanner and tree, before it has a node.
@@ -59,6 +60,8 @@ pub type LensId = usize;
 /// The lens that leaves nothing out.
 pub const ALL: LensId = 0;
 
+/// What an entry is.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Dir,
@@ -67,6 +70,7 @@ pub enum NodeKind {
     Link,
 }
 
+/// How far the scan of a folder got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirState {
     /// Found, but its contents have not arrived yet.
@@ -81,10 +85,15 @@ pub enum DirState {
 /// the window's lens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
+    /// The folder it is in; [`NO_NODE`] for the virtual root.
     pub parent: NodeId,
+    /// The first of its children, which are stored next to each other.
     pub first_child: NodeId,
+    /// How many children it has, removed and hidden ones included; 0 for files.
     pub child_count: u32,
+    /// File, folder or link.
     pub kind: NodeKind,
+    /// How far its scan got; files are always complete.
     pub state: DirState,
     /// The directory, or something below it, could not be read completely.
     pub has_errors: bool,
@@ -118,14 +127,17 @@ pub struct Node {
 }
 
 impl Node {
+    /// A folder – drives and the virtual root count as folders.
     pub fn is_dir(&self) -> bool {
         self.kind == NodeKind::Dir
     }
 
+    /// Everything below it is known; files always are.
     pub fn is_complete(&self) -> bool {
         self.state == DirState::Complete
     }
 
+    /// All its children, removed and hidden ones included; empty for files.
     pub fn children(&self) -> Range<NodeId> {
         self.first_child..self.first_child + self.child_count
     }
@@ -293,6 +305,7 @@ fn name_of<'a>(names: &'a str, row: &Row) -> &'a str {
     &names[start..start + usize::from(row.name_len)]
 }
 
+/// The index of everything scanned; see the module's text.
 #[derive(Debug)]
 pub struct FsTree {
     rows: Vec<Row>,
@@ -1110,14 +1123,17 @@ impl FsTree {
         self.structure
     }
 
+    /// Every scan is done: the virtual root is complete.
     pub fn is_complete(&self) -> bool {
         self.folders[0].state == DirState::Complete
     }
 
+    /// Number of entries, the virtual root included.
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
+    /// Nothing scanned yet: only the virtual root is there.
     pub fn is_empty(&self) -> bool {
         self.rows.len() <= 1
     }
@@ -1289,10 +1305,12 @@ impl<'a> TreeView<'a> {
         Self { tree: Borrowed::Cell(tree), lens }
     }
 
+    /// The lens – the exclusions – this view applies.
     pub fn lens(&self) -> LensId {
         self.lens
     }
 
+    /// The entry `id` as this window sees it.
     pub fn node(&self, id: NodeId) -> Node {
         self.tree.node_in(self.lens, id)
     }
@@ -1302,6 +1320,7 @@ impl<'a> TreeView<'a> {
         self.tree.live_children_in(self.lens, id)
     }
 
+    /// The node for a path, if it has been listed and this view's exclusions leave it in.
     pub fn find_path(&self, path: &Path) -> Option<NodeId> {
         self.tree.find_path_in(self.lens, path)
     }
@@ -1321,26 +1340,32 @@ impl<'a> TreeView<'a> {
         self.tree.moved(id)
     }
 
+    /// Share of the parent's size as this view counts, between 0.0 and 1.0.
     pub fn share_of_parent(&self, id: NodeId) -> f64 {
         self.tree.share_of_parent_in(self.lens, id)
     }
 
+    /// See [`FsTree::name`].
     pub fn name(&self, id: NodeId) -> &str {
         self.tree.name(id)
     }
 
+    /// See [`FsTree::display_name`].
     pub fn display_name(&self, id: NodeId) -> &str {
         self.tree.display_name(id)
     }
 
+    /// See [`FsTree::path`].
     pub fn path(&self, id: NodeId) -> PathBuf {
         self.tree.path(id)
     }
 
+    /// See [`FsTree::ancestors_and_self`].
     pub fn ancestors_and_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.tree.ancestors_and_self(id)
     }
 
+    /// See [`FsTree::root`].
     pub fn root(&self) -> NodeId {
         self.tree.root()
     }
@@ -1359,14 +1384,17 @@ impl<'a> TreeView<'a> {
         self.tree.lenses.get(self.lens).map_or(0, |l| l.changes)
     }
 
+    /// See [`FsTree::is_complete`].
     pub fn is_complete(&self) -> bool {
         self.tree.is_complete()
     }
 
+    /// See [`FsTree::len`].
     pub fn len(&self) -> usize {
         self.tree.len()
     }
 
+    /// See [`FsTree::is_empty`].
     pub fn is_empty(&self) -> bool {
         self.tree.is_empty()
     }
@@ -1376,6 +1404,7 @@ impl<'a> TreeView<'a> {
         self.tree.errors
     }
 
+    /// See [`FsTree::heap_bytes`].
     pub fn heap_bytes(&self) -> usize {
         self.tree.heap_bytes()
     }

@@ -74,14 +74,17 @@ impl UncPath {
         &self.parts
     }
 
+    /// The computer: `server` in `\\server\share`.
     pub fn server(&self) -> Option<&str> {
         self.parts.first().map(String::as_str)
     }
 
+    /// The share: `share` in `\\server\share`.
     pub fn share(&self) -> Option<&str> {
         self.parts.get(1).map(String::as_str)
     }
 
+    /// What the path stands for: the network, a computer, a share or a folder on one.
     pub fn place(&self) -> NetPlace {
         match self.parts.len() {
             0 => NetPlace::Network,

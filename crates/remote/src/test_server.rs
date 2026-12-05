@@ -13,8 +13,11 @@ use russh::{Channel, ChannelId};
 use russh_sftp::protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode, Version};
 use tokio::sync::Mutex;
 
+/// The user the server lets in.
 pub const USER: &str = "test";
+/// That user's password.
 pub const PASSWORD: &str = "geheim";
+/// The private key the server lets in, besides the password.
 pub const CLIENT_KEY: &str = include_str!("testdata/client_key");
 const CLIENT_PUBLIC: &str = include_str!("testdata/client_key.pub");
 const HOST_KEY: &str = include_str!("testdata/host_key");
