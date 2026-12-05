@@ -618,11 +618,7 @@ impl FsTree {
             newest = newest.max(stamp(entry.modified));
             match entry.subdir {
                 Some(token) => {
-                    let ix = token as usize;
-                    if self.tokens.len() <= ix {
-                        self.tokens.resize(ix + 1, NO_NODE);
-                    }
-                    self.tokens[ix] = child;
+                    self.point_token(token, child);
                     subdirs += 1;
                 }
                 // A folder no listing comes for (a shallow listing): read
@@ -641,48 +637,9 @@ impl FsTree {
             folder.flags |= REPOSITORY;
         }
 
-        // The newest change below spreads up while it is newer than what the
-        // ancestors already know (an ancestor is never older than its child).
-        let mut ancestor = id;
-        while ancestor != NO_NODE && self.newest_of(ancestor) < newest {
-            self.folder_mut(ancestor).newest = newest;
-            ancestor = self.row(ancestor).parent;
-        }
-
-        self.errors += u64::from(listing.errors);
-        if listing.errors > 0 {
-            for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
-                self.folder_mut(ancestor).flags |= HAS_ERRORS;
-            }
-        }
-
-        // Each lens: what it leaves out, and what the rest adds above.
-        let Self { rows, names, lenses, .. } = self;
-        for lens in kept(lenses) {
-            let parent_hidden = lens.hides(id);
-            let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
-            for child in first..first + count {
-                let row = &rows[child as usize];
-                let hidden = parent_hidden
-                    || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size));
-                if hidden {
-                    lens.hide(child);
-                    continue;
-                }
-                match row.kind {
-                    NodeKind::Dir => dirs += 1,
-                    NodeKind::File => {
-                        bytes += row.size;
-                        files += 1;
-                    }
-                    NodeKind::Link => bytes += row.size,
-                }
-            }
-            // A hidden folder counts for nothing above it.
-            if !parent_hidden {
-                lens.change(rows, id, (bytes, files, dirs), false);
-            }
-        }
+        self.raise_newest(id, newest);
+        self.note_errors(id, listing.errors);
+        self.count_new(id, first..first + count);
 
         if subdirs == 0 {
             self.complete(id);
@@ -849,11 +806,7 @@ impl FsTree {
                 lens.change(rows, parent, (size, 0, 0), false);
             }
         }
-        let mut ancestor = parent;
-        while ancestor != NO_NODE && self.newest_of(ancestor) < modified {
-            self.folder_mut(ancestor).newest = modified;
-            ancestor = self.row(ancestor).parent;
-        }
+        self.raise_newest(parent, modified);
         self.version += 1;
     }
 
@@ -897,22 +850,66 @@ impl FsTree {
         self.wait_for(id);
 
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-        let ix = token as usize;
-        if self.tokens.len() <= ix {
-            self.tokens.resize(ix + 1, NO_NODE);
-        }
-        self.tokens[ix] = id;
+        self.point_token(token, id);
         self.version += 1;
         self.structure += 1;
         Some(token)
     }
 
+    /// The listing under `token` is for `id`.
     fn point_token(&mut self, token: DirToken, id: NodeId) {
         let ix = token as usize;
         if self.tokens.len() <= ix {
             self.tokens.resize(ix + 1, NO_NODE);
         }
         self.tokens[ix] = id;
+    }
+
+    /// `stamp` is new at `from` or below it: it spreads up while it is newer
+    /// than what the ancestors already know (an ancestor is never older than
+    /// its child).
+    fn raise_newest(&mut self, from: NodeId, stamp: u32) {
+        let mut ancestor = from;
+        while ancestor != NO_NODE && self.newest_of(ancestor) < stamp {
+            self.folder_mut(ancestor).newest = stamp;
+            ancestor = self.row(ancestor).parent;
+        }
+    }
+
+    /// Listing `id` met `errors` entries it could not read: counted, and
+    /// `id` and every folder above it marked.
+    fn note_errors(&mut self, id: NodeId, errors: u32) {
+        self.errors += u64::from(errors);
+        if errors > 0 {
+            for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
+                self.folder_mut(ancestor).flags |= HAS_ERRORS;
+            }
+        }
+    }
+
+    /// `children` are new below `parent`: in every lens, those it leaves out
+    /// (all of them where it hides `parent`) are hidden, the rest count up
+    /// from `parent` – a hidden folder counts for nothing above it.
+    fn count_new(&mut self, parent: NodeId, children: impl Iterator<Item = NodeId> + Clone) {
+        let Self { rows, names, lenses, .. } = self;
+        for lens in kept(lenses) {
+            let parent_hidden = lens.hides(parent);
+            let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
+            for child in children.clone() {
+                let row = &rows[child as usize];
+                if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size)) {
+                    lens.hide(child);
+                    continue;
+                }
+                let (b, f, d) = lens.weight(rows, child);
+                bytes += b;
+                files += f;
+                dirs += d;
+            }
+            if !parent_hidden {
+                lens.change(rows, parent, (bytes, files, dirs), false);
+            }
+        }
     }
 
     /// A token under which the directory `id` may be listed again – its own
@@ -1007,27 +1004,7 @@ impl FsTree {
                     }
                 }
             }
-            let Self { rows, names, lenses, .. } = self;
-            for lens in kept(lenses) {
-                let parent_hidden = lens.hides(id);
-                let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
-                for &child in &fresh {
-                    let row = &rows[child as usize];
-                    if parent_hidden
-                        || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size))
-                    {
-                        lens.hide(child);
-                        continue;
-                    }
-                    let (b, f, d) = lens.weight(rows, child);
-                    bytes += b;
-                    files += f;
-                    dirs += d;
-                }
-                if !parent_hidden {
-                    lens.change(rows, id, (bytes, files, dirs), false);
-                }
-            }
+            self.count_new(id, fresh.iter().copied());
             let folder = self.folder_mut(id);
             folder.first_child = first;
             folder.child_count = count;
@@ -1062,23 +1039,14 @@ impl FsTree {
         } else {
             folder.flags &= !REPOSITORY;
         }
-        let mut ancestor = id;
-        while ancestor != NO_NODE && self.newest_of(ancestor) < newest {
-            self.folder_mut(ancestor).newest = newest;
-            ancestor = self.row(ancestor).parent;
-        }
-        self.errors += u64::from(listing.errors);
-        if listing.errors > 0 {
-            for ancestor in self.ancestors_and_self(id).collect::<Vec<_>>() {
-                self.folder_mut(ancestor).flags |= HAS_ERRORS;
-            }
-        }
+        self.raise_newest(id, newest);
+        self.note_errors(id, listing.errors);
         self.version += 1;
         self.structure += 1;
     }
 
     /// Where `id` went when its folder was listed again with something new
-    /// in it (see [`FsTree::apply`]); `None` if it did not move.
+    /// in it (see [`FsTree::relist_token`]); `None` if it did not move.
     pub fn moved(&self, mut id: NodeId) -> Option<NodeId> {
         let mut to = None;
         while let Some(&next) = self.moved.get(&id) {
