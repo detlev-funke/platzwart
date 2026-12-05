@@ -56,6 +56,9 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   starts it as Explorer does, with its default verb and its own folder as
   the working folder; so do the commands of Explorer's context menu. A batch
   file (`.cmd`, `.bat`) with relative paths now finds what lies next to it.
+- **"Show in Explorer" opens Explorer (Windows):** With "Open folders with
+  Platzwart instead of Explorer" on, it opened Platzwart again. It now starts
+  Explorer itself, with the entry selected.
 
 ### Known limitations
 

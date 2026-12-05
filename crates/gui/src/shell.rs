@@ -27,9 +27,40 @@ pub fn open(path: &Path, cx: &App) {
     cx.open_with_system(path);
 }
 
-/// Show the entry selected in Explorer or Finder.
+/// Show the entry selected in Explorer or Finder. On Windows explorer.exe
+/// itself is started: the shell's way (`SHOpenFolderAndSelectItems`, which
+/// gpui takes) opens the folder with its default verb – Platzwart's own,
+/// once Platzwart opens folders instead of Explorer.
 pub fn reveal(path: &Path, cx: &App) {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        let command = reveal_command(path);
+        #[cfg(not(test))]
+        windows::start_explorer(command);
+        #[cfg(test)]
+        REVEALED.with_borrow_mut(|revealed| revealed.push(command));
+    }
+    #[cfg(not(windows))]
     cx.reveal_path(path);
+}
+
+/// explorer.exe showing `path` selected in its folder.
+#[cfg(windows)]
+fn reveal_command(path: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt as _;
+    let explorer = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("explorer.exe"), |root| PathBuf::from(root).join("explorer.exe"));
+    let mut command = std::process::Command::new(explorer);
+    // One piece, the path in quotes: explorer.exe reads its command line
+    // itself, a drive's backslash stays single ("C:\").
+    command.raw_arg(format!("/select,\"{}\"", path.display()));
+    command
+}
+
+#[cfg(all(windows, test))]
+thread_local! {
+    /// What tests showed in Explorer, in turn (nothing is started).
+    static REVEALED: std::cell::RefCell<Vec<std::process::Command>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Moves `paths` to the recycle bin (Windows) or the trash (macOS) in one
@@ -301,6 +332,17 @@ mod windows {
         });
     }
 
+    /// Starts `explorer` (see `reveal_command`). Its window is the shell
+    /// process's, which may come to the front: this one was clicked.
+    #[cfg(not(test))]
+    pub fn start_explorer(mut explorer: std::process::Command) {
+        use std::process::Stdio;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        // SAFETY: no pointers.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let _ = explorer.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+
     pub fn properties(path: &Path) {
         let file = wide(path);
         // SAFETY: NUL-terminated UTF-16 path that outlives the call. The shell
@@ -508,6 +550,27 @@ mod tests {
         assert_eq!(command.get_current_dir(), Some(dir.as_path()));
         let nowhere = program_command(Path::new("werkzeug.exe"), &[PathBuf::from("gibt es nicht/x.txt")]);
         assert_eq!(nowhere.get_current_dir(), None);
+    }
+
+    /// "Show in Explorer" starts explorer.exe itself with the entry
+    /// selected – not the folder's default verb, which may be Platzwart's
+    /// (nothing is started here).
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn show_in_explorer_starts_explorer(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            super::reveal(Path::new(r"D:\Daten, alt\Bericht 1.txt"), cx);
+            super::reveal(Path::new(r"C:\"), cx);
+        });
+        let started: Vec<(PathBuf, Vec<String>)> = super::REVEALED
+            .take()
+            .iter()
+            .map(|c| (PathBuf::from(c.get_program()), c.get_args().map(|a| a.to_string_lossy().into_owned()).collect()))
+            .collect();
+        assert_eq!(started.len(), 2, "{started:?}");
+        assert!(started.iter().all(|(program, _)| program.ends_with("explorer.exe")), "{started:?}");
+        assert_eq!(started[0].1, [r#"/select,"D:\Daten, alt\Bericht 1.txt""#]);
+        assert_eq!(started[1].1, [r#"/select,"C:\""#]);
     }
 
     #[test]
