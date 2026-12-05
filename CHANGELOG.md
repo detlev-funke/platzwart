@@ -1,0 +1,328 @@
+# Changelog
+
+All notable changes to Platzwart. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version numbers
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version
+is set once for all crates in the workspace's `Cargo.toml`; Platzwart shows it
+at the bottom of the settings and in the file properties of `platzwart.exe`.
+
+## [0.1.0] – 2026-12-05
+
+The first version. Platzwart is a file manager for Windows (and, in parts,
+macOS) that knows from the start where the space went: at startup it reads all
+drives and shows how big each folder is – in an interface that works like
+Explorer, only with a treemap, powerful search, preview, archives, SSH and a
+built-in console.
+
+### Disk space at a glance
+
+- **Live scan of all drives:** At startup Platzwart reads all local drives in
+  parallel. The folder tree, lists and treemap fill up right away; you can
+  work while the rest is still being counted.
+- **One index for all windows:** All windows of a Platzwart share one index
+  and one scan; another window costs hardly any memory. What one window
+  deletes, moves or reads again, all of them see; each window has its own
+  exclusions. Platzwart quits with its last window.
+- **Started only once:** Another start – Win+E, "Open" on a folder when
+  Platzwart replaces Explorer, a double-click on `platzwart.exe` – just opens
+  a new window in the running Platzwart (per user and session). With
+  administrator rights, Platzwart runs on its own.
+- **Compact index:** A file takes 32 bytes plus its name, a folder 36 bytes
+  more for what only folders need and for its totals; after the scan the
+  index gives back unused space. With names it comes to about 68 bytes per
+  entry (1.1 million entries: 75 MB instead of 206 MB before). Symbolic links
+  and junctions are recognized but not followed.
+- **Sizes everywhere:**
+  - Every folder shows its size, its share of the parent folder and the
+    number of files.
+  - "This PC" shows how full each drive is and recognizes `subst` and alias
+    drives. A click selects a drive, a double-click opens it – as with
+    folders.
+- **Treemap:**
+  - Folders are frames with a title bar, files are tiles in the color of
+    their extension.
+  - A click selects the entry in the list, a double-click zooms in,
+    a right-click or ↑ zooms back out.
+- **Details panel:** It sums up what is selected: count, total size, newest
+  and oldest change, a breakdown by file type and the largest files, which
+  you can jump to directly.
+- **Always up to date:**
+  - The folders shown are watched: whatever other programs change shows up
+    at once. Platzwart picks up new entries by reading just that one folder
+    level again – known subfolders keep what is known below them, new ones
+    are read in full. This also works while the scan below is still running,
+    and in folders of any size; the selection, open folders in the tree and
+    the history are kept.
+  - F5 reads the folder again; on "This PC", everything.
+
+### Works like Explorer
+
+- **Folder tree:**
+  - Quick access with pinned folders; just drag folders into it.
+  - "Frequent folders" and "Recent folders"; the sections can be collapsed
+    or hidden.
+  - Git repositories appear in a calm turquoise with a branch icon.
+  - Sortable by name, size, files, date modified or date created, ascending
+    or descending, via the button in the panel bar. While searching, what the
+    matches contain is what counts; the choice is kept.
+  - Next to each folder is the value it is sorted by: the size (also when
+    sorted by name), the number of files or the day it was modified or
+    created. The scrollbar does not cover the value.
+- **File list:**
+  - Columns as in Explorer, plus Share, Files and "Date created".
+  - Columns can be moved, shown and hidden, and filtered by value through
+    their header.
+  - Optionally grouped by date (Today, Yesterday, Last week …).
+- **Keyboard and mouse as usual:**
+  - Arrow keys, Shift for ranges, Ctrl+arrows and Ctrl+Space for scattered
+    selection.
+  - Rubber-band selection; F2 renames right in the row; Alt+←/→ moves
+    through the history.
+  - As in Explorer, Ctrl+N opens another window on the folder shown.
+  - Typing jumps in the list and the tree to the first entry that starts
+    that way; letters typed quickly count as one word, the same letter
+    again jumps to the next one.
+- **Drag & drop and clipboard:**
+  - On the same drive files are moved, otherwise copied; Ctrl or Shift
+    forces one or the other.
+  - The clipboard uses Explorer's format, so copy and paste work in both
+    directions. Ctrl+C/X/V, Del and F2 work in the file list as in the folder
+    tree (there for the selected folder).
+  - If exclusions or a search hide something, Ctrl+C/X and Ctrl+V in
+    Platzwart copy or move only what is visible, in the same folder
+    structure; the status bar says what is left out. (Pasting in Explorer
+    still takes the folders whole.)
+  - A field in the command bar shows what is on the clipboard: files with
+    count and size (with a note when only what is visible goes along) or
+    other content with MIME type and size. A click unfolds a card, as with
+    the search: all formats as a table (Format, MIME type, Size) and the
+    selected one as a view (HTML, picture, file list) or as source or hex
+    dump.
+- **Context menu in Windows 11 style:**
+  - A toolbar at the top (Cut, Copy, Paste, Rename, Delete).
+  - Below "Open" come "Copy as path", archiving and extracting, then the
+    entries of Explorer and of installed programs (7-Zip, Git,
+    Notepad++ …).
+  - Plus "Open with", "Copy as path", "New" (folder, text, Markdown, JSON,
+    empty file) and "Properties".
+  - Customizable by right-clicking an entry: hide it (Platzwart's own as well
+    as Explorer's, if wanted with its whole submenu), add a program that
+    opens the selection, or show hidden entries again. This also works on
+    entries that open a submenu themselves ("New", "Include in library" …).
+- **Tiles:** Files appear as tiles with thumbnails from the Windows cache.
+  Their size can be set smoothly up to the full panel width (also with
+  Ctrl+mouse wheel); visible tiles load first.
+- **Locked folders:** Platzwart offers "Open as administrator". With
+  administrator rights it also reads folders that are closed even to
+  administrators (System Volume Information, other users' folders) – through
+  Windows' backup privilege, read-only. For this Platzwart restarts and
+  carries on where it was: the search (field, terms, chips, options),
+  exclusions on or off, flat view, the file lists with their folder, sort
+  order and pinning, Back and Forward and the window position all come
+  along; the settings are the same. The old window closes only once the new
+  one is open – if it does not start, the old one stays and says so. Other
+  windows stay open.
+- **Instead of Explorer (optional):** Platzwart opens folders (and on older
+  Windows versions Win+E too). This applies only to the current user, needs
+  no admin rights and can be switched off again. Win+E has a checkbox of its
+  own (see below): with that one alone, Win+E opens Platzwart, while
+  a double-click on a folder in Explorer stays in Explorer.
+- **Win+E through a small helper (optional):** Newer Windows 11 versions
+  (from late 2026) start Explorer directly on Win+E and no longer consult the
+  registry entry. So Platzwart takes the key away from Explorer
+  (`DisabledHotkeys`, takes effect after the next sign-in), and a small
+  helper starts at sign-in: `platzwart-win-e.exe` (about 200 KB, under 1 MB
+  of memory), with no window and only Win+E as an ordinary keyboard
+  shortcut – no keyboard hook, it sees no other keys. On Win+E it starts
+  `platzwart.exe`, which opens a window in the running Platzwart; if the exe
+  is gone, it opens Explorer. The helper is embedded in `platzwart.exe` and
+  unpacked to `%LOCALAPPDATA%\Platzwart` – so it never locks
+  `platzwart.exe`, and updating stays possible: replace the exe (windows
+  closed), start Platzwart; it unpacks and starts a newer helper by itself.
+  Switching it off removes the helper, the autostart and the key block;
+  other disabled keys stay.
+
+### Search and filter
+
+- **Name search instantly in the index, content search in the background:**
+  - several terms, regular expressions, match case, whole words;
+  - contents that were read stay in memory, compressed (zstd), so the next
+    search does not read the disk again; the size of this cache can be
+    set.
+- **Chips narrow the search**, independently of the search text:
+  - `*.pdf` for extensions, `Projects/` for folders;
+  - `@code`, `@img` … for type groups; search groups of your own can be saved
+    and managed;
+  - `&1` for file lists (see Marks);
+  - while you type, a list suggests matching chips.
+- **Exclusions:** The same chips plus a size range hide files and folders
+  everywhere, even without a search: in the tree, lists, treemap, Details and
+  when archiving. They apply per window: the index only remembers what the
+  window hides, and its totals (about 2.6 MB for 1.1 million entries); it
+  still keeps hidden files up to date.
+- **Pasting lists:** Pasted text is split at every whitespace (space, tab,
+  line break): in the search terms each part becomes a term or chip, in the
+  exclusions a chip (there `,` and `;` separate too). What is in quotes stays
+  together (`"Program Files/"`). A list over several lines in the search line
+  opens the search terms; words separated only by spaces stay a single search
+  text there.
+- **Only the matches count:** During a search the tree, lists, treemap and
+  Details show only what was found, with the matching sizes. The preview
+  pages through matches only.
+- **Esc turns everything off:** Search, chips, exclusions and a list from the
+  Details panel are gone with one press; Esc again brings them back, the
+  search in the same folder.
+
+### Preview
+
+- **Text and source code:** with syntax highlighting for about 200 languages.
+  Files are read up to a size that can be set (100 MB at first); it also
+  applies to the clipboard card.
+- **Markdown, HTML and SVG:** rendered, or as source at the push of a button.
+- **JSON and XML** (also JSONC, JSON Lines, MusicXML, csproj …) appear
+  formatted – one entry or element per line, indented – or in the original
+  at the push of a button. Even truncated or not quite valid files can be
+  read this way.
+- **Pictures** fit the panel; when you page through, the preview loads the
+  next ones in advance.
+- **Archives** show their contents as a table.
+- **Documents:**
+  - PDF, Office and Outlook go through the Windows preview handlers.
+  - Platzwart also shows Word, Excel, PowerPoint and OpenDocument as text
+    without Office installed.
+- **Full screen for pictures:**
+  - Open with Space, a double-click or the icon; in the preview and Details
+    also with F. Borderless on black.
+  - Arrow keys, Space or the mouse wheel page through.
+  - Holding the mouse button shows 100 %, moving the mouse pans the view.
+  - Photo data with I or at the right edge of the picture; F or Esc ends.
+
+### Photos and marks
+
+- **Photo data (EXIF):** from JPEG, TIFF and raw, HEIF, PNG and WebP.
+  - Columns for date taken, camera and dimensions.
+  - Sorting by date taken as soon as a folder contains photos.
+- **Marks:**
+  - [^] and [1] … [9] put files on lists or take them off again.
+  - Each list is a small `.filelist` file in the same folder; lists written
+    by hand count too.
+  - Marked files carry colored badges in the list, the tiles and the preview.
+  - `&1` searches for these files or excludes them; an opened `.filelist`
+    shows its files.
+
+### Editing files
+
+- **Rename many:**
+  - by replace, template or regular expression, on names or whole paths;
+  - with a preview, conflicts included, before anything at all changes on
+    disk;
+  - when replacing, a small button to the left of the search field takes the
+    shared beginning of all names into both fields, and the cursor then sits
+    at the end of the new one;
+  - the preview table behaves like the file list: column borders can be
+    dragged (the width is kept), a click on a column header sorts, a second
+    one reverses, a third goes back to the original order – which is also
+    what [#] numbers by.
+- **Undo (Ctrl+Z):** Renaming, moving, copying, creating new items and moving
+  to the Recycle Bin can be undone. What has landed in the Recycle Bin comes
+  back from there.
+- **Deleting with confirmation:**
+  - Before deleting, Platzwart says what goes, how many files are in it and
+    how big it is.
+  - Del moves to the Recycle Bin, Shift+Del deletes for good. The Recycle Bin
+    prompt also offers "Delete for good" on the left.
+  - The highlighted button is the one Enter triggers – at first the main
+    action; ← and → (or Tab) highlight another one, Esc cancels. When
+    "Delete for good" is highlighted, the note "Ctrl+Z brings it back" is
+    struck through.
+  - Only what is visible right now goes: whatever exclusions or a search
+    hide stays, along with its folders, and the prompt says so.
+
+### Archives and encryption
+
+- **Packing:**
+  - as ZIP, 7z, tar.gz or tar.zst, with progress and cancel;
+  - the main window's filters apply to the archive too.
+- **Extracting:**
+  - "Extract here" or "Extract to …", also for ZIP containers such as docx,
+    epub, jar or apk;
+  - safe: nothing lands outside the target folder, nothing is overwritten,
+    cancelling cleans up.
+- **Encrypting with GnuPG:**
+  - with a password or for keys; decrypting works the same way;
+  - key management for creating, importing, exporting and deleting;
+  - Platzwart uses the installed `gpg` (Gpg4win, Git for Windows,
+    Homebrew); it asks for passwords itself.
+
+### Network
+
+- **Remote hosts over SSH:**
+  - SFTP, or SCP for hosts without SFTP;
+  - profiles can be taken over from `~/.ssh/config`; Platzwart asks about
+    the host key and stores no passwords;
+  - upload by drag & drop, download, rename, delete;
+  - folder sizes and search run directly on the host, without copying
+    anything.
+- **LocalSend (protocol v2):**
+  - find devices nearby, send them files and receive files from them;
+  - it only starts when you ask for it; received files land in "Downloads";
+  - one for all windows: each shows the same devices. An incoming offer asks
+    only the window that was last in front; how a send turned out is shown
+    in the window it was sent from.
+
+### Console
+
+- **Built-in console with tabs:**
+  - on Windows: PowerShell, PowerShell 7, Command Prompt and Git Bash;
+  - elsewhere the login shell, zsh, bash or fish.
+- **Select, copy and paste** as in the Windows console.
+- **Tab completes** commands and paths in the shell, Shift+Tab goes back.
+- **Tabs as panels of their own:** A click detaches the tab shown as a panel,
+  and the shell keeps running; it can be moved like any panel.
+- **"Open in console"** or in a terminal window of its own.
+
+### Interface
+
+- **Dockable panels:**
+  - Folders, any number of file lists, Treemap, Details, Preview, Console,
+    Remote hosts and "Rename many";
+  - they can be moved by the grip, the title or the gray bar;
+  - layout and sizes are kept across restarts;
+  - when the last panel of a dock is closed (the console, say), the dock
+    collapses completely without leaving an empty strip;
+  - when the command bar runs out of room, the buttons for Treemap, Details,
+    Preview and Console disappear – the panels stay within reach through
+    "View"; with enough room the buttons come back.
+- **Appearance:** Light, Dark or the same as the system. Zoom with Ctrl+mouse
+  wheel, touchpad pinch or slider; separator lines as you like.
+- **Seven languages:** German, English, French, Italian, Dutch, Polish and
+  Spanish. The language follows the system and can be chosen in the
+  settings.
+- **What Platzwart can do:** On first start an overview shows thirteen
+  features as tiles – title, a cropped snippet, two bullet points. Platzwart
+  draws the snippets itself, so they follow the language, light/dark and
+  zoom. A click on a tile puts all tiles in a scrollable column (where they
+  can be chosen too) and shows next to it how the feature is used: one
+  sentence on what it is about, a drawn screenshot of the feature and
+  numbered steps in which keys and buttons are highlighted. The X or `Esc`
+  leads back to the tiles, `Esc` there closes the overview.
+  Later it opens from the bottom of the settings; in a small window fewer
+  tiles sit side by side, and it scrolls.
+- **Dialogs:** In every dialog exactly one button is filled – the one Enter
+  triggers. At first that is the main action, even while you type in a text
+  field (rename, new, password …); ← and → or Tab highlight another button,
+  Space triggers it as well, Esc closes. Enter in the editors for search
+  groups and remote hosts saves instead of discarding the changes.
+- **Crash report:** If a program error ends Platzwart, its message can be
+  found afterwards in `absturz.txt` in the settings folder (on Windows
+  `%APPDATA%\Platzwart`).
+
+### Known limitations
+
+- **macOS:**
+  - Still missing: system icons, the file clipboard, the properties dialog,
+    preview handlers and thumbnails.
+  - The Explorer context menu and restoring from the Trash are missing there
+    too.
+- **Drag & drop:** Dragging from Platzwart into Explorer does not work yet
+  (gpui does not support it on Windows yet).
