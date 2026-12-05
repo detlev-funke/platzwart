@@ -8,6 +8,15 @@ by the date and time it was made, as `YYYY.MMDD.HHMM`: 2026.1205.1523 is
 workspace's `Cargo.toml`; Platzwart shows it at the bottom of the settings and
 in the file properties of `platzwart.exe`.
 
+## [Unreleased]
+
+### Added
+
+- **Lines in the folder tree:** As in Explorer's navigation pane, thin lines
+  set the groups apart: Quick access, the frequent and recent folders,
+  "This PC" with the network, the remote hosts with LocalSend. The arrow keys
+  pass over them and over the section headings.
+
 ## [2026.1205.1523] – 2026-12-05
 
 The first version. Platzwart is a file manager for Windows (and, in parts,

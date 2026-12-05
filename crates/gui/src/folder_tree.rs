@@ -227,6 +227,18 @@ enum Row {
     /// Below the computers of the network: look for them (or that it does,
     /// or found none).
     FindComputers,
+    /// A line between groups – Quick access, the visited folders, "This PC"
+    /// with the network, the remote hosts with LocalSend –, as in
+    /// Explorer's navigation pane.
+    Separator,
+}
+
+impl Row {
+    /// Whether it can be selected: the arrow keys pass over the others –
+    /// separators and headings.
+    fn takes_selection(self) -> bool {
+        !matches!(self, Row::Separator | Row::Heading(_))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -499,8 +511,14 @@ impl FolderTree {
             let shown: Vec<&Visit> = frequent_nodes.iter().map(|&(_, ix)| frequent[ix]).collect();
             let recent = self.visits.recent(VISITS_SHOWN * 3, &shown);
             let recent_nodes = resolve(&recent);
+            // Frequent and recent folders are one group.
+            let mut separated = false;
             for (section, nodes) in [(Section::Frequent, frequent_nodes), (Section::Recent, recent_nodes)] {
                 if !nodes.is_empty() && !self.sections.hidden.contains(&section) {
+                    if !separated {
+                        self.rows.push(Row::Separator);
+                        separated = true;
+                    }
                     self.rows.push(Row::Heading(section));
                     if !self.sections.folded.contains(&section) {
                         self.rows.extend(nodes.into_iter().map(|(n, _)| Row::Visit(n)));
@@ -508,10 +526,11 @@ impl FolderTree {
                 }
             }
 
+            self.rows.push(Row::Separator);
             self.push_nodes(&tree, vec![tree.root()]);
 
             // Beside "This PC", as in Explorer: the network, its computers
-            // and what of them is opened.
+            // and what of them is opened – in the same group.
             if let Some(network) = tree.network()
                 && !self.sections.hidden.contains(&Section::Network)
             {
@@ -550,6 +569,9 @@ impl FolderTree {
     /// LocalSend's devices.
     fn push_places(&mut self, cx: &mut Context<Self>) {
         self.hosts = crate::hosts::all();
+        if !self.sections.hidden.contains(&Section::Remote) || !self.sections.hidden.contains(&Section::Nearby) {
+            self.rows.push(Row::Separator);
+        }
         if !self.sections.hidden.contains(&Section::Remote) {
             self.rows.push(Row::Heading(Section::Remote));
             if !self.sections.folded.contains(&Section::Remote) {
@@ -592,7 +614,7 @@ impl FolderTree {
                 Row::Visit(node) => (2, tree.display_name(node)),
                 Row::Node { node, .. } => (3, tree.display_name(node)),
                 Row::Host(ix) => (4, self.hosts.get(ix).map_or("", |h| h.name.as_str())),
-                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers => (0, ""),
+                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers | Row::Separator => (0, ""),
             })
             .collect();
         let current = self.selected_row();
@@ -620,7 +642,7 @@ impl FolderTree {
 
     fn activate_row(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
-            Row::Heading(_) => {}
+            Row::Heading(_) | Row::Separator => {}
             Row::Host(ix) => {
                 self.selected = Some(Selection::Host(ix));
                 if let Some(host) = self.hosts.get(ix) {
@@ -767,6 +789,14 @@ impl FolderTree {
             }
             _ => return,
         };
+        // Past separators and headings, the way the key went (Home goes
+        // down to the first row that takes the selection, End up to the
+        // last); where there is none that way, the other way.
+        let back = matches!(event.keystroke.key.as_str(), "up" | "pageup" | "end");
+        let takes = |ix: &usize| self.rows.get(*ix).is_some_and(|row| row.takes_selection());
+        let ahead = if back { (0..=target).rev().find(takes) } else { (target..self.rows.len()).find(takes) };
+        let behind = || if back { (target..self.rows.len()).find(takes) } else { (0..=target).rev().find(takes) };
+        let Some(target) = ahead.or_else(behind) else { return };
         if let Some(row) = self.rows.get(target).copied() {
             self.activate_row(row, cx);
             self.scroll.scroll_to_item(target, ScrollStrategy::Center);
@@ -793,8 +823,27 @@ impl FolderTree {
                 (Row::StartNearby, _) => self.render_start_nearby(ix, cx),
                 (Row::Device(device), _) => self.render_device(ix, device, cx),
                 (Row::FindComputers, _) => self.render_find_computers(ix, cx),
+                (Row::Separator, _) => self.render_separator(ix, cx),
             })
             .collect()
+    }
+
+    /// A thin line across the panel in a row of its own, as Explorer sets its
+    /// groups apart.
+    fn render_separator(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let line = cx.theme().border;
+        h_flex()
+            .id(("folder-separator", ix))
+            .debug_selector(move || format!("folder-separator-{ix}"))
+            .h(crate::zoom::scaled(ROW_HEIGHT, cx))
+            .w_full()
+            .pl_2()
+            .pr(Scrollbar::width() + px(4.))
+            .child(div().debug_selector(move || format!("folder-separator-line-{ix}")).h(px(1.)).flex_1().bg(line))
+            // A right click here is on no row: not on the one right-clicked
+            // before.
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Separator)))
+            .into_any_element()
     }
 
     fn row_base(&self, ix: usize, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1525,6 +1574,55 @@ mod place_tests {
             let nearby = t.rows.iter().position(|r| *r == Row::Heading(Section::Nearby)).unwrap();
             assert!(last_folder < remote && remote < nearby, "{:?}", t.rows);
         });
+    }
+
+    /// Lines set the groups apart, as in Explorer: Quick access, "This PC"
+    /// with the network, the remote hosts with LocalSend – each line a row
+    /// of its own, drawn across the panel, never first, last or twice. The
+    /// arrow keys pass over them (drawn in a window never shown; the
+    /// favorite is only in the tree, nothing is saved).
+    #[gpui_kit::test]
+    fn lines_between_the_groups(cx: &mut TestAppContext) {
+        use gpui_kit::{Focusable as _, px};
+        use platzwart_core::network::NETWORK;
+        use std::path::Path;
+        cx.update(gpui_kit::init);
+        let drive = std::env::temp_dir();
+        let whole = platzwart_core::FsTree::with_on_demand([(drive.as_path(), "Laufwerk")], [(Path::new(NETWORK), "Network", true)]);
+        let shared = crate::model::SharedTree::new(whole, platzwart_core::ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.favorites.push(crate::favorites::Favorite { label: "Temp".into(), path: drive.clone() });
+            tree.set_tree(shared.clone(), cx);
+            tree
+        });
+        let (separators, this_pc) = tree.read_with(cx, |t, _| {
+            let rows = &t.rows;
+            let position = |row: Row| rows.iter().position(|r| *r == row).unwrap();
+            let separators: Vec<usize> = (0..rows.len()).filter(|&ix| rows[ix] == Row::Separator).collect();
+            let this_pc = rows.iter().position(|r| matches!(r, Row::Node { depth: 0, .. })).unwrap();
+            assert_eq!(rows[1], Row::Favorite(0), "{rows:?}");
+            assert_eq!(separators, [this_pc - 1, position(Row::Heading(Section::Remote)) - 1], "{rows:?}");
+            assert_ne!(rows[position(Row::Heading(Section::Network)) - 1], Row::Separator, "the network belongs to “This PC”");
+            (separators, this_pc)
+        });
+
+        cx.run_until_parked();
+        let width = cx.update(|window, _| window.viewport_size().width);
+        for ix in separators {
+            let row = cx.debug_bounds(format!("folder-separator-{ix}").leak()).expect("the separator's row is drawn");
+            let line = cx.debug_bounds(format!("folder-separator-line-{ix}").leak()).expect("its line is drawn");
+            assert_eq!(line.size.height, px(1.));
+            assert!(line.size.width > width / 2., "across the panel: {line:?} of {width:?}");
+            assert!(line.top() > row.top() && line.bottom() < row.bottom(), "inside its row: {line:?} in {row:?}");
+        }
+
+        cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
+        tree.update(cx, |t, cx| t.activate_row(Row::Node { node: shared.borrow().root(), depth: 0 }, cx));
+        cx.simulate_keystrokes("up");
+        assert_eq!(tree.read_with(cx, |t, _| t.selected_row()), Some(1), "↑ from “This PC” to the favorite, past the line");
+        cx.simulate_keystrokes("down");
+        assert_eq!(tree.read_with(cx, |t, _| t.selected_row()), Some(this_pc), "↓ back");
     }
 
     /// The network has a section of its own below "This PC" (not among its
