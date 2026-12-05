@@ -58,7 +58,17 @@ mod imp {
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey};
 
-    use crate::default_explorer::{delete_value, get, set};
+    use platzwart_shell::registry::get;
+
+    /// A value of the user's registry; what fails, as text.
+    fn set(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
+        platzwart_shell::registry::set(key, value, data).map_err(|e| e.to_string())
+    }
+
+    /// Gone already is as good.
+    fn delete_value(key: &str, value: Option<&str>) {
+        let _ = platzwart_shell::registry::delete_value(key, value);
+    }
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE: &str = "Platzwart Win+E";

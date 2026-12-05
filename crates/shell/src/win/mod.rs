@@ -6,11 +6,17 @@ mod context_menu;
 mod drag;
 mod fileop;
 pub(crate) mod icon;
+mod launch;
 mod network;
 mod path;
 mod preview;
 mod program;
+pub(crate) mod registry;
 mod thumbnail;
+
+pub(crate) use launch::{
+    Handle, enable_backup_reading, is_elevated, open, open_with_dialog, properties, start_elevated, start_in_front, wait,
+};
 
 pub(crate) use context_menu::ShellMenu;
 pub(crate) use drag::drag_out;

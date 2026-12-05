@@ -118,3 +118,62 @@ pub(crate) fn network_entries() -> io::Result<Vec<String>> {
 pub(crate) fn network_shares(_server: &str) -> io::Result<Vec<String>> {
     Err(unsupported())
 }
+
+/// No process is ever started here.
+pub(crate) enum Handle {}
+
+pub(crate) fn wait(_process: Option<&Handle>, pause: std::time::Duration) -> bool {
+    std::thread::sleep(pause);
+    false
+}
+
+pub(crate) fn open(_path: &Path, _show: crate::Show) -> io::Result<Option<Handle>> {
+    Err(unsupported())
+}
+
+pub(crate) fn start_elevated(_program: &Path, _arguments: &std::ffi::OsStr, _owner: isize) -> io::Result<Option<Handle>> {
+    Err(unsupported())
+}
+
+pub(crate) fn open_with_dialog(_path: &Path) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn properties(_path: &Path) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn start_in_front(mut command: std::process::Command) -> io::Result<()> {
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
+}
+
+pub(crate) fn is_elevated() -> bool {
+    false
+}
+
+pub(crate) fn enable_backup_reading() -> io::Result<bool> {
+    Ok(false)
+}
+
+pub(crate) mod registry {
+    use std::io;
+
+    pub(crate) fn get(_key: &str, _value: Option<&str>) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn set(_key: &str, _value: Option<&str>, _data: &str) -> io::Result<()> {
+        Err(super::unsupported())
+    }
+
+    pub(crate) fn delete_value(_key: &str, _value: Option<&str>) -> io::Result<()> {
+        Err(super::unsupported())
+    }
+
+    pub(crate) fn delete_tree(_key: &str) -> io::Result<()> {
+        Err(super::unsupported())
+    }
+
+    pub(crate) fn associations_changed() {}
+}

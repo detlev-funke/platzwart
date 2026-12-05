@@ -16,73 +16,15 @@ fn open_command(exe: &str) -> String {
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
-    };
-    use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    use platzwart_shell::registry::{associations_changed, delete_tree, delete_value, get};
 
     /// Win+E opens this shell folder ("Home" / "This PC") in a new window.
     const WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
     const VERB: &str = "platzwart";
     const CLASSES: [&str; 2] = ["Directory", "Drive"];
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    pub(crate) fn set(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
-        let (key, data) = (wide(key), wide(data));
-        let name = value.map(wide);
-        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
-        // SAFETY: all pointers are valid, NUL-terminated UTF-16 for the call.
-        let status = unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name_ptr, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32)
-        };
-        if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status as i32).to_string()) }
-    }
-
-    pub(crate) fn get(key: &str, value: Option<&str>) -> Option<String> {
-        let key = wide(key);
-        let name = value.map(wide);
-        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
-        let mut buffer = vec![0u16; 2048];
-        let mut size = (buffer.len() * 2) as u32;
-        // SAFETY: the buffer holds `size` bytes; the other pointers are valid.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                key.as_ptr(),
-                name_ptr,
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        (status == 0).then(|| {
-            let len = (size as usize / 2).saturating_sub(1);
-            String::from_utf16_lossy(&buffer[..len])
-        })
-    }
-
-    fn delete_tree(key: &str) {
-        let key = wide(key);
-        // SAFETY: valid NUL-terminated UTF-16.
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
-    }
-
-    /// A value of `key` (`None`: its default value).
-    pub(crate) fn delete_value(key: &str, value: Option<&str>) {
-        let key = wide(key);
-        let name = value.map(wide);
-        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
-        // SAFETY: valid NUL-terminated UTF-16; a null value name is the default value.
-        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name_ptr) };
-    }
-
-    fn notify() {
-        // SAFETY: SHCNE_ASSOCCHANGED takes no items.
-        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+    fn set(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
+        platzwart_shell::registry::set(key, value, data).map_err(|e| e.to_string())
     }
 
     fn exe() -> Result<String, String> {
@@ -110,25 +52,23 @@ mod imp {
                 set(&shell, None, VERB)?;
             }
         } else {
-            delete_tree(WIN_E);
+            // Gone already is as good.
+            let _ = delete_tree(WIN_E);
             for class in CLASSES {
                 let shell = format!(r"Software\Classes\{class}\shell");
-                delete_tree(&format!(r"{shell}\{VERB}"));
+                let _ = delete_tree(&format!(r"{shell}\{VERB}"));
                 if get(&shell, None).as_deref() == Some(VERB) {
-                    delete_value(&shell, None);
+                    let _ = delete_value(&shell, None);
                 }
             }
         }
-        notify();
+        associations_changed();
         Ok(())
     }
 }
 
 #[cfg(windows)]
 pub use imp::{is_enabled, set_enabled};
-// HKEY_CURRENT_USER, also for `crate::win_e`.
-#[cfg(windows)]
-pub(crate) use imp::{delete_value, get, set};
 
 #[cfg(not(windows))]
 pub fn is_enabled() -> bool {

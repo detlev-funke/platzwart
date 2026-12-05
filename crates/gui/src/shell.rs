@@ -1,4 +1,7 @@
 //! Desktop integration: open, open with, reveal, properties, recycle bin.
+//!
+//! The app's layer: which thread a call runs on, the texts, what tests see.
+//! Talking to the system (Win32) is the shell crate's (`platzwart_shell`).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,12 @@ pub fn open(path: &Path, cx: &App) {
     #[cfg(windows)]
     {
         let _ = cx;
-        windows::open(path);
+        // On a thread of its own: the shell may take a while to answer;
+        // what fails, it says itself.
+        let path = path.to_path_buf();
+        let _ = std::thread::Builder::new().name("open".into()).spawn(move || {
+            let _ = platzwart_shell::open(&path, platzwart_shell::Show::Normal);
+        });
     }
     #[cfg(not(windows))]
     cx.open_with_system(path);
@@ -36,8 +44,9 @@ pub fn reveal(path: &Path, cx: &App) {
     {
         let _ = cx;
         let command = reveal_command(path);
+        // Its window may come to the front: this one was clicked.
         #[cfg(not(test))]
-        windows::start_explorer(command);
+        let _ = platzwart_shell::start_in_front(command);
         #[cfg(test)]
         REVEALED.with_borrow_mut(|revealed| revealed.push(command));
     }
@@ -147,212 +156,6 @@ fn same_file_name_ignoring_case(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
-#[cfg(windows)]
-mod windows {
-    use std::os::windows::ffi::OsStrExt as _;
-    use std::path::Path;
-
-    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows_sys::Win32::UI::Shell::{
-        OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog,
-    };
-
-    fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-        s.as_ref().encode_wide().chain([0]).collect()
-    }
-
-    /// Whether the process runs with administrator rights.
-    pub fn is_elevated() -> bool {
-        // SAFETY: no arguments; it only reads the process token.
-        unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
-    }
-
-    /// Switches the backup privilege on for this process, if its token has
-    /// it (with administrator rights): folders then read whatever their
-    /// permissions say – System Volume Information, other users' folders.
-    /// Reading only: the restore privilege (writing past them) stays off.
-    /// `false` if the token does not have it.
-    pub fn enable_backup_reading() -> std::io::Result<bool> {
-        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID};
-        use windows_sys::Win32::Security::{
-            AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
-            TOKEN_PRIVILEGES, TOKEN_QUERY,
-        };
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        let name = wide("SeBackupPrivilege");
-        let mut token: HANDLE = std::ptr::null_mut();
-        let mut luid = LUID { LowPart: 0, HighPart: 0 };
-        // SAFETY: plain out-parameters; the token handle is closed below.
-        unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let result = if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                let privileges = TOKEN_PRIVILEGES {
-                    PrivilegeCount: 1,
-                    Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
-                };
-                if AdjustTokenPrivileges(token, 0, &privileges, 0, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    // It "succeeds" without the privilege too, and says so here.
-                    Ok(GetLastError() != ERROR_NOT_ALL_ASSIGNED)
-                }
-            };
-            CloseHandle(token);
-            result
-        }
-    }
-
-    /// Waits until the user has answered Windows' question, then until the
-    /// new Platzwart has taken the handover – on a thread of its own, never
-    /// the window's (see `super::open_elevated`). `owner`: the native handle
-    /// of the window asking.
-    pub fn open_elevated(path: &Path, handover: &Path, owner: isize) -> std::io::Result<bool> {
-        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-        use windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE;
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        const ERROR_CANCELLED: i32 = 1223;
-        let exe = std::env::current_exe()?;
-        let arguments =
-            format!("{} {} {}", super::quoted_argument(path), crate::handover::FLAG, super::quoted_argument(handover));
-        let (verb, file, parameters) = (wide("runas"), wide(&exe), wide(arguments));
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
-            hwnd: owner as _,
-            lpVerb: verb.as_ptr(),
-            lpFile: file.as_ptr(),
-            lpParameters: parameters.as_ptr(),
-            nShow: SW_SHOWNORMAL,
-            ..Default::default()
-        };
-        // SAFETY: COM as ShellExecuteEx asks for it, on this thread only;
-        // `info` is filled as documented, its strings are NUL-terminated
-        // UTF-16 and outlive the call.
-        unsafe {
-            let initialized = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0;
-            let started = ShellExecuteExW(&mut info) != 0;
-            let err = std::io::Error::last_os_error();
-            if initialized {
-                CoUninitialize();
-            }
-            if started {
-                let process = info.hProcess;
-                let taken = crate::handover::wait_taken(handover, crate::handover::WITHIN, |pause| {
-                    if process.is_null() {
-                        std::thread::sleep(pause);
-                        return false;
-                    }
-                    WaitForSingleObject(process, pause.as_millis() as u32) == WAIT_OBJECT_0
-                });
-                if !process.is_null() {
-                    CloseHandle(process);
-                }
-                return Ok(taken);
-            }
-            if err.raw_os_error() == Some(ERROR_CANCELLED) {
-                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
-            }
-            Err(err)
-        }
-    }
-
-    /// Opens `path` on a thread of its own (the shell may take a while to
-    /// answer), in its own folder; what fails, the shell says itself.
-    pub fn open(path: &Path) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let path = path.to_path_buf();
-        let _ = std::thread::Builder::new().name("open".into()).spawn(move || {
-            let _ = execute(&path, SW_SHOWNORMAL);
-        });
-    }
-
-    /// `path` started with its default verb (`open` where it has none), its
-    /// folder the working folder; `show` as for `ShowWindow`. The process
-    /// started, where the shell tells it (not when a running program takes
-    /// the file).
-    pub fn execute(path: &Path, show: i32) -> std::io::Result<Option<std::os::windows::io::OwnedHandle>> {
-        use std::os::windows::io::FromRawHandle as _;
-        use windows_sys::Win32::System::Com::COINIT_DISABLE_OLE1DDE;
-        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-        let file = wide(path);
-        let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty()).map(wide);
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
-            lpFile: file.as_ptr(),
-            lpDirectory: folder.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr()),
-            nShow: show,
-            ..Default::default()
-        };
-        // SAFETY: COM as ShellExecuteEx asks for it, on this thread only;
-        // `info` is filled as documented, its strings are NUL-terminated
-        // UTF-16 and outlive the call; the process handle it gives is ours
-        // to close (the `OwnedHandle` does).
-        unsafe {
-            let initialized = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0;
-            let started = ShellExecuteExW(&mut info) != 0;
-            let err = std::io::Error::last_os_error();
-            if initialized {
-                CoUninitialize();
-            }
-            if !started {
-                return Err(err);
-            }
-            Ok((!info.hProcess.is_null()).then(|| std::os::windows::io::OwnedHandle::from_raw_handle(info.hProcess)))
-        }
-    }
-
-    /// The system's "Open with" chooser; it opens the file with the program
-    /// picked. (The verb "openas" for ShellExecute does nothing on current
-    /// Windows for files that have a program already.) The dialog is modal,
-    /// so it runs on a thread of its own and the window stays responsive.
-    pub fn open_with(path: &Path) {
-        let file = wide(path);
-        let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
-            let info = OPENASINFO {
-                pcszFile: file.as_ptr(),
-                pcszClass: std::ptr::null(),
-                oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
-            };
-            // SAFETY: the dialog needs a single-threaded apartment on this
-            // thread; `file` (NUL-terminated UTF-16) outlives the call.
-            unsafe {
-                let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-                SHOpenWithDialog(std::ptr::null_mut(), &info);
-                if initialized {
-                    CoUninitialize();
-                }
-            }
-        });
-    }
-
-    /// Starts `explorer` (see `reveal_command`). Its window is the shell
-    /// process's, which may come to the front: this one was clicked.
-    #[cfg(not(test))]
-    pub fn start_explorer(mut explorer: std::process::Command) {
-        use std::process::Stdio;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-        // SAFETY: no pointers.
-        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        let _ = explorer.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    }
-
-    pub fn properties(path: &Path) {
-        let file = wide(path);
-        // SAFETY: NUL-terminated UTF-16 path that outlives the call. The shell
-        // shows the dialog on its own thread.
-        unsafe {
-            SHObjectProperties(std::ptr::null_mut(), SHOP_FILEPATH as u32, file.as_ptr(), std::ptr::null());
-        }
-    }
-}
-
 /// Whether the folder may not be read (access denied, not just missing).
 pub fn is_locked(path: &Path) -> bool {
     matches!(std::fs::read_dir(path), Err(err) if err.kind() == io::ErrorKind::PermissionDenied)
@@ -361,40 +164,19 @@ pub fn is_locked(path: &Path) -> bool {
 /// Whether Platzwart can start itself with administrator rights: on
 /// Windows, unless it runs with them already.
 pub fn can_elevate() -> bool {
-    #[cfg(windows)]
-    {
-        !windows::is_elevated()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    cfg!(windows) && !is_elevated()
 }
 
 /// Whether Platzwart runs with administrator rights (Windows only).
 pub fn is_elevated() -> bool {
-    #[cfg(windows)]
-    {
-        windows::is_elevated()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    platzwart_shell::is_elevated()
 }
 
 /// With administrator rights: lets this process read every folder, past
 /// its permissions (the backup privilege; reading only). Without them
 /// nothing changes. Whether it is on now.
 pub fn enable_backup_reading() -> bool {
-    #[cfg(windows)]
-    {
-        windows::is_elevated() && windows::enable_backup_reading().unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    is_elevated() && platzwart_shell::enable_backup_reading().unwrap_or(false)
 }
 
 /// Starts Platzwart once more, with administrator rights, showing `path`
@@ -412,15 +194,11 @@ pub fn enable_backup_reading() -> bool {
 /// the new one waits, held by Windows.)
 pub fn open_elevated(path: PathBuf, handover: PathBuf, owner: isize) -> impl Future<Output = io::Result<bool>> {
     on_own_thread("elevate", move || {
-        #[cfg(windows)]
-        {
-            windows::open_elevated(&path, &handover, owner)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (path, handover, owner);
-            Err(io::Error::from(io::ErrorKind::Unsupported))
-        }
+        let exe = std::env::current_exe()?;
+        let arguments = format!("{} {} {}", quoted_argument(&path), crate::handover::FLAG, quoted_argument(&handover));
+        let process = platzwart_shell::start_elevated(&exe, arguments.as_ref(), owner)?;
+        // Until the new one has taken the handover, or has ended without.
+        Ok(crate::handover::wait_taken(&handover, crate::handover::WITHIN, |pause| process.wait(pause)))
     })
 }
 
@@ -446,51 +224,28 @@ fn quoted_argument(path: &Path) -> String {
     if text.ends_with('\\') { format!("\"{text}\\\"") } else { format!("\"{text}\"") }
 }
 
-/// The "Open with" chooser. Does nothing where unsupported.
+/// The "Open with" chooser, on a thread of its own (it is modal, the
+/// window stays responsive). Does nothing where unsupported.
 pub fn open_with(path: &Path) {
-    #[cfg(windows)]
-    windows::open_with(path);
-    #[cfg(not(windows))]
-    let _ = path;
+    if HAS_OPEN_WITH {
+        let path = path.to_path_buf();
+        let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
+            let _ = platzwart_shell::open_with_dialog(&path);
+        });
+    }
 }
 
 /// The file's properties dialog. Does nothing where unsupported.
 pub fn properties(path: &Path) {
-    #[cfg(windows)]
-    windows::properties(path);
-    #[cfg(not(windows))]
-    let _ = path;
+    if HAS_PROPERTIES {
+        let _ = platzwart_shell::properties(path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{is_locked, on_own_thread, program_command, quoted_argument};
     use std::path::{Path, PathBuf};
-
-    /// A batch file opened runs in its own folder, as from Explorer: a
-    /// relative path in it finds what lies next to it (started hidden and
-    /// waited for; it writes where it ran next to itself).
-    #[cfg(windows)]
-    #[test]
-    fn a_batch_file_runs_in_its_folder() {
-        use std::os::windows::io::AsRawHandle as _;
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-        let dir = std::env::temp_dir().join(format!("platzwart-open-in-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("where.cmd");
-        std::fs::write(&script, "@echo %CD%> \"%~dp0here.txt\"\r\n").unwrap();
-        let process = super::windows::execute(&script, SW_HIDE).unwrap().expect("cmd.exe started");
-        // SAFETY: a process handle held until the end of the test.
-        let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), 30_000) };
-        let here = std::fs::read_to_string(dir.join("here.txt"));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(waited, WAIT_OBJECT_0, "done in time");
-        let here = here.expect("it ran");
-        assert_eq!(here.trim().trim_end_matches('\\').to_lowercase(), dir.to_string_lossy().to_lowercase());
-    }
 
     /// The work runs on another thread – started at once, not when the
     /// result is first asked for – and its result, errors too, comes back.
@@ -533,9 +288,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn backup_reading_only_with_administrator_rights() {
-        let elevated = super::windows::is_elevated();
-        assert_eq!(super::windows::enable_backup_reading().unwrap(), elevated);
-        assert_eq!(super::enable_backup_reading(), elevated);
+        assert_eq!(super::enable_backup_reading(), super::is_elevated());
     }
 
     /// A program added to the menu gets the selection as its arguments and

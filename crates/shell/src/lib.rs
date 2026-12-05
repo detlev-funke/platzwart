@@ -18,6 +18,12 @@
 //! * **Explorer's context menu** – [`ShellMenu`] reads the entries Explorer
 //!   shows for files (also those of installed programs, like "Edit with
 //!   Notepad++") and runs one on request.
+//! * **Starting programs** – [`open`] (as a double-click does),
+//!   [`open_with_dialog`], [`properties`], [`start_elevated`] (User Account
+//!   Control), [`start_in_front`]; [`is_elevated`] and
+//!   [`enable_backup_reading`] for a process with administrator rights.
+//! * **Registry** – [`registry`]: the current user's string values, for
+//!   putting an app into Explorer's verbs.
 //!
 //! # Threads and COM
 //!
@@ -530,6 +536,129 @@ pub fn network_entries() -> io::Result<Vec<String>> {
 /// longer if it does not answer. Call it on a background thread.
 pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
     sys::network_shares(server)
+}
+
+// ---------------------------------------------------------------------------
+// Starting programs
+// ---------------------------------------------------------------------------
+
+/// How the window of a program started first shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// As it normally does.
+    Normal,
+    /// Not at all (for a script run in the background).
+    Hidden,
+}
+
+/// A program started by [`open`] or [`start_elevated`]: its process, where
+/// the shell tells it (not when a program already running takes the file).
+pub struct Process(Option<sys::Handle>);
+
+impl Process {
+    /// Whether the shell said which process it started.
+    pub fn started(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Waits up to `at_most` for the process to end; `true` if it has.
+    /// Without a process it waits all that time and says `false`.
+    pub fn wait(&self, at_most: std::time::Duration) -> bool {
+        sys::wait(self.0.as_ref(), at_most)
+    }
+}
+
+/// Opens `path` as Explorer does on a double-click: with its default verb,
+/// in its own folder (a batch file with relative paths finds what lies next
+/// to it). What fails, the shell may also say itself.
+///
+/// Blocks until the shell has started it, which can take a while: call it
+/// on a background thread. Initializes COM on that thread if needed.
+pub fn open(path: &Path, show: Show) -> io::Result<Process> {
+    sys::open(path, show).map(Process)
+}
+
+/// Starts `program` with `arguments` (one command line) with administrator
+/// rights: Windows asks first (User Account Control), owned by the window
+/// `owner` (its native handle, or 0). `Interrupted` if the user said no.
+///
+/// While Windows asks, the calling thread keeps handling its windows'
+/// messages – never call it on a UI thread in the middle of an event.
+pub fn start_elevated(program: &Path, arguments: &std::ffi::OsStr, owner: isize) -> io::Result<Process> {
+    sys::start_elevated(program, arguments, owner).map(Process)
+}
+
+/// The system's "Open with" chooser; it opens the file with the program
+/// picked. (The verb "openas" does nothing on current Windows for files
+/// that have a program already.) Modal: it blocks until it is closed, so
+/// call it on a thread of its own.
+pub fn open_with_dialog(path: &Path) -> io::Result<()> {
+    sys::open_with_dialog(path)
+}
+
+/// The properties dialog of `path`; the shell shows it on a thread of its
+/// own and returns at once.
+pub fn properties(path: &Path) -> io::Result<()> {
+    sys::properties(path)
+}
+
+/// Starts `command` (output to nowhere) and lets it bring its window to
+/// the front – for a program the user just asked for, like Explorer.
+pub fn start_in_front(command: std::process::Command) -> io::Result<()> {
+    sys::start_in_front(command)
+}
+
+/// Whether this process runs with administrator rights.
+pub fn is_elevated() -> bool {
+    sys::is_elevated()
+}
+
+/// Switches the backup privilege on for this process, if its token has it
+/// (with administrator rights): folders then read whatever their
+/// permissions say – System Volume Information, other users' folders.
+/// Reading only: the restore privilege (writing past them) stays off.
+/// `Ok(false)` if the token does not have it.
+pub fn enable_backup_reading() -> io::Result<bool> {
+    sys::enable_backup_reading()
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+/// The current user's registry (`HKEY_CURRENT_USER`, no administrator
+/// rights needed), string values only – how an app puts itself into
+/// Explorer's menus and verbs. `value: None` is a key's default value.
+pub mod registry {
+    use std::io;
+
+    use crate::sys;
+
+    /// The string `value` of `key`; `None` if either is missing.
+    pub fn get(key: &str, value: Option<&str>) -> Option<String> {
+        sys::registry::get(key, value)
+    }
+
+    /// Sets the string `value` of `key` to `data`, creating the key.
+    pub fn set(key: &str, value: Option<&str>, data: &str) -> io::Result<()> {
+        sys::registry::set(key, value, data)
+    }
+
+    /// Removes the `value` of `key`.
+    pub fn delete_value(key: &str, value: Option<&str>) -> io::Result<()> {
+        sys::registry::delete_value(key, value)
+    }
+
+    /// Removes `key` with everything below it.
+    pub fn delete_tree(key: &str) -> io::Result<()> {
+        sys::registry::delete_tree(key)
+    }
+
+    /// Tells Explorer that file or folder associations changed, so it reads
+    /// its verbs again.
+    pub fn associations_changed() {
+        sys::registry::associations_changed()
+    }
 }
 
 #[cfg(test)]
