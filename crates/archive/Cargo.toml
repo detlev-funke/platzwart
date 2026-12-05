@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 # Local time for the DOS timestamps in ZIP headers.
+platzwart-names.workspace = true
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }

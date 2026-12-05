@@ -1,0 +1,9 @@
+[package]
+name = "platzwart-names"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Names from elsewhere (a server, a phone, an archive) made safe as local
+# file names. No dependencies: the crates that receive files all use it.
+[dependencies]

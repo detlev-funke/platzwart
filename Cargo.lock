@@ -6219,6 +6219,7 @@ dependencies = [
  "platzwart-archive",
  "platzwart-core",
  "platzwart-localsend",
+ "platzwart-names",
  "platzwart-remote",
  "platzwart-shell",
  "raw-window-handle",
@@ -6236,6 +6237,7 @@ version = "2026.1205.1523"
 dependencies = [
  "chrono",
  "flate2",
+ "platzwart-names",
  "sevenz-rust2",
  "tar",
  "tempfile",
@@ -6265,6 +6267,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "platzwart-names",
  "rcgen",
  "rustls",
  "serde",
@@ -6275,6 +6278,10 @@ dependencies = [
  "tokio",
  "tokio-rustls",
 ]
+
+[[package]]
+name = "platzwart-names"
+version = "2026.1205.1523"
 
 [[package]]
 name = "platzwart-remote"

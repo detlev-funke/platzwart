@@ -282,23 +282,30 @@ impl Output<'_> {
     }
 }
 
-/// `name` as a path below the target folder: only plain components, any of
-/// `/` and `\` as separator; `None` for absolute paths, `..`, drive letters
-/// or an empty name.
+/// `name` as a path below the target folder, any of `/` and `\` as
+/// separator, each part made a local name ([`platzwart_names::local_name`]:
+/// `a:b` → `a_b`, `CON` → `_CON`); `None` for absolute paths, `..`, a drive
+/// (`C:…`) at the start or an empty name.
 fn safe_relative(name: &str) -> Option<PathBuf> {
+    if name.starts_with(['/', '\\']) {
+        return None;
+    }
     let mut path = PathBuf::new();
-    for part in name.split(['/', '\\']) {
+    for (ix, part) in name.split(['/', '\\']).enumerate() {
         match part {
             "" | "." => continue,
             ".." => return None,
-            part if part.contains(':') || part.contains('\0') => return None,
-            part => path.push(part),
+            part if ix == 0 && is_drive(part) => return None,
+            part => path.push(platzwart_names::local_name(part)?),
         }
     }
-    if name.starts_with(['/', '\\']) || path.as_os_str().is_empty() {
-        return None;
-    }
-    Some(path)
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+
+/// `C:` or `c:x` – a part that names a drive on Windows.
+fn is_drive(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// An entry of an archive, as listed without extracting it.
@@ -493,9 +500,11 @@ mod tests {
         assert_eq!(Kind::stem(Path::new("Bericht.DOCX")), "Bericht (DOCX)");
         assert_eq!(safe_relative("a/b\\c.txt"), Some(PathBuf::from("a").join("b").join("c.txt")));
         assert_eq!(safe_relative("./a//b"), Some(PathBuf::from("a").join("b")));
-        for bad in ["../x", "a/../../x", "/etc/passwd", "\\x", "C:\\x", "c:x", "", "./"] {
+        for bad in ["../x", "a/../../x", "/etc/passwd", "\\x", "C:\\x", "c:x", "", "./", "a/.../b"] {
             assert_eq!(safe_relative(bad), None, "{bad}");
         }
+        // What Windows cannot hold is replaced, not skipped.
+        assert_eq!(safe_relative("a/b:c/CON.txt"), Some(PathBuf::from("a").join("b_c").join("_CON.txt")));
     }
 
     /// Everything [`create`] writes comes out the same, in every format;

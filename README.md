@@ -144,6 +144,7 @@ crates/archive   platzwart-archive: ZIP/7z/tar.gz/tar.zst
 crates/shell     platzwart-shell: Windows shell (icons, clipboard, copying)
 crates/remote    platzwart-remote: SSH hosts (SFTP, SCP, search on the host)
 crates/localsend platzwart-localsend: LocalSend protocol v2
+crates/names     platzwart-names: names from elsewhere made safe as local file names
 crates/win-e     platzwart-win-e: small helper for Win+E (embedded in platzwart.exe)
 crates/gui       platzwart: the user interface
 tools/make-icon  renders assets/platzwart.svg to .ico/.png

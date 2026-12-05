@@ -411,7 +411,9 @@ impl RemotePanel {
     fn open_file(&mut self, entry: Entry, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
         let dir = std::env::temp_dir().join("platzwart-remote").join(sanitize(&self.profile.name));
-        let local = dir.join(&entry.name);
+        // The server's name, made safe: the file goes into our temporary
+        // folder and nowhere else.
+        let Some(local) = platzwart_names::join(&dir, &entry.name) else { return };
         self.run(tr!("Downloading …"), cx, move || {
             std::fs::create_dir_all(&dir).map_err(|e| Error::Other(e.to_string()))?;
             let _ = std::fs::remove_file(&local);
@@ -712,11 +714,13 @@ fn sanitize(name: &str) -> String {
 }
 
 /// Downloads entries (folders with all they hold) into `folder`; existing
-/// local files are not replaced. Returns the bytes.
+/// local files are not replaced. Returns the bytes. The server's names are
+/// made local names ([`platzwart_names::join`]), so nothing lands outside
+/// `folder`; an entry with nothing left of its name (`.`, `..`) is left out.
 fn download_all(session: &Session, entries: &[Entry], folder: &Path, progress: &AtomicU64) -> Result<u64, Error> {
     let mut total = 0;
     for entry in entries {
-        let target = folder.join(&entry.name);
+        let Some(target) = platzwart_names::join(folder, &entry.name) else { continue };
         if entry.is_dir {
             std::fs::create_dir_all(&target).map_err(|e| Error::Other(e.to_string()))?;
             let inner = session.list(&entry.path)?;

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+platzwart-names.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "fs", "macros"] }
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

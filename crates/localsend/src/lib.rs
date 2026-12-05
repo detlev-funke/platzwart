@@ -244,8 +244,11 @@ pub struct Config {
 
 struct Receiving {
     id: String,
-    /// File id → (name, size, token).
+    /// File id → (name, size, token) of the files not yet received; an
+    /// upload takes its file out, so each id is good for one upload.
     files: HashMap<String, (String, u64, String)>,
+    /// How many files were accepted, and how many of them arrived.
+    total: usize,
     done: usize,
 }
 
@@ -740,7 +743,7 @@ async fn prepare(shared: &Arc<Shared>, from: IpAddr, request: Request<IncomingBo
         known.insert(file_id, (meta.file_name, meta.size, token));
     }
     if let Ok(mut receiving) = shared.receiving.lock() {
-        *receiving = Some(Receiving { id: session.clone(), files: known, done: 0 });
+        *receiving = Some(Receiving { id: session.clone(), total: known.len(), files: known, done: 0 });
     }
     let response = PrepareResponse { session_id: session, files: tokens };
     reply(StatusCode::OK, serde_json::to_vec(&response).unwrap_or_default())
@@ -748,28 +751,33 @@ async fn prepare(shared: &Arc<Shared>, from: IpAddr, request: Request<IncomingBo
 
 async fn upload(shared: &Arc<Shared>, request: Request<IncomingBody>) -> Response<Full<Bytes>> {
     let params = query(&request);
-    let (session, file_id, token) = (params.get("sessionId"), params.get("fileId"), params.get("token"));
-    let name = {
-        let Ok(receiving) = shared.receiving.lock() else { return reply(StatusCode::INTERNAL_SERVER_ERROR, "") };
-        match (receiving.as_ref(), session, file_id, token) {
-            (Some(r), Some(s), Some(f), Some(t)) if &r.id == s => match r.files.get(f) {
-                Some((name, _, wanted)) if wanted == t => name.clone(),
-                _ => return reply(StatusCode::FORBIDDEN, ""),
-            },
-            _ => return reply(StatusCode::FORBIDDEN, ""),
+    let (Some(session), Some(file_id), Some(token)) = (params.get("sessionId"), params.get("fileId"), params.get("token")) else {
+        return reply(StatusCode::FORBIDDEN, "");
+    };
+    // The file is taken out of those still to come: a second upload with the
+    // same id and token finds nothing.
+    let (name, size, wanted) = {
+        let Ok(mut receiving) = shared.receiving.lock() else { return reply(StatusCode::INTERNAL_SERVER_ERROR, "") };
+        let Some(r) = receiving.as_mut().filter(|r| r.id == *session) else { return reply(StatusCode::FORBIDDEN, "") };
+        match r.files.remove(file_id) {
+            Some((name, size, wanted)) if wanted == *token => (name, size, wanted),
+            Some(other) => {
+                r.files.insert(file_id.clone(), other);
+                return reply(StatusCode::FORBIDDEN, "");
+            }
+            None => return reply(StatusCode::FORBIDDEN, ""),
         }
     };
-    let path = free_path(&shared.config.download_dir, &name);
-    let written = write_body(request.into_body(), &path).await;
-    match written {
-        Ok(size) => {
+    let received = receive_file(&shared.config.download_dir, &name, size, &wanted, request.into_body()).await;
+    match received {
+        Ok(path) => {
             shared.emit(Event::Received { path, size });
             let finished = {
                 let mut receiving = shared.receiving.lock().unwrap_or_else(|e| e.into_inner());
                 match receiving.as_mut() {
                     Some(r) => {
                         r.done += 1;
-                        (r.done >= r.files.len()).then_some(r.done)
+                        (r.done >= r.total).then_some(r.done)
                     }
                     None => None,
                 }
@@ -783,34 +791,86 @@ async fn upload(shared: &Arc<Shared>, request: Request<IncomingBody>) -> Respons
             reply(StatusCode::OK, "")
         }
         Err(_) => {
-            let _ = tokio::fs::remove_file(&path).await;
+            // Failed: the file may come again (its own .part is gone).
+            if let Ok(mut receiving) = shared.receiving.lock()
+                && let Some(r) = receiving.as_mut().filter(|r| r.id == *session)
+            {
+                r.files.insert(file_id.clone(), (name, size, wanted));
+            }
             reply(StatusCode::INTERNAL_SERVER_ERROR, "")
         }
     }
 }
 
-async fn write_body(mut body: IncomingBody, path: &Path) -> io::Result<u64> {
-    if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
+/// Receives one file of `size` bytes into `dir`, named after `name`: it is
+/// written to a `.part` file of its own and only then given a free name,
+/// never replacing a file. On a failure only that `.part` file is removed.
+async fn receive_file(dir: &Path, name: &str, size: u64, token: &str, body: IncomingBody) -> io::Result<PathBuf> {
+    tokio::fs::create_dir_all(dir).await?;
+    let safe = platzwart_names::local_name(name.rsplit(['/', '\\']).next().unwrap_or_default()).unwrap_or_else(|| "datei".into());
+    let part = dir.join(format!("{safe}.{}.part", &token[..token.len().min(8)]));
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&part).await?;
+    // From here on the .part file is ours.
+    let written = write_body(body, &mut file, size).await;
+    drop(file);
+    let placed = match written {
+        Ok(()) => place(&part, dir, name),
+        Err(err) => Err(err),
+    };
+    if placed.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
     }
-    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(path).await?;
-    let mut size = 0u64;
+    placed
+}
+
+/// Writes the body to `file`; more or fewer bytes than `size` (what the
+/// sender announced) is an error.
+async fn write_body(mut body: IncomingBody, file: &mut tokio::fs::File, size: u64) -> io::Result<()> {
+    let mut written = 0u64;
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(io::Error::other)?;
         if let Some(data) = frame.data_ref() {
+            written += data.len() as u64;
+            if written > size {
+                return Err(io::Error::other(format!("more than the {size} bytes announced")));
+            }
             file.write_all(data).await?;
-            size += data.len() as u64;
         }
     }
-    file.flush().await?;
-    Ok(size)
+    if written != size {
+        return Err(io::Error::other(format!("{written} of the {size} bytes announced")));
+    }
+    file.flush().await
+}
+
+/// Gives the received `part` its name in `dir`: a free one after `name`,
+/// never replacing a file – a hard link fails where the name is taken (on
+/// a drive without links: a rename, after a check).
+fn place(part: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    for _ in 0..8 {
+        let path = free_path(dir, name);
+        match std::fs::hard_link(part, &path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(path);
+            }
+            // Taken in the meantime: the next free name.
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) if !path.exists() => {
+                std::fs::rename(part, &path)?;
+                return Ok(path);
+            }
+            Err(_) => continue,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("no free name for {name}")))
 }
 
 /// `dir/name`, or `name (2)` and so on where that is taken; the name loses
-/// any folders in it.
+/// any folders in it and is made a local name ([`platzwart_names::local_name`]).
 fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let name = name.rsplit(['/', '\\']).next().filter(|n| !n.is_empty() && *n != "." && *n != "..").unwrap_or("datei");
-    let first = dir.join(name);
+    let name = name.rsplit(['/', '\\']).next().and_then(platzwart_names::local_name).unwrap_or_else(|| "datei".into());
+    let first = dir.join(&name);
     if !first.exists() {
         return first;
     }
@@ -888,6 +948,10 @@ mod tests {
         assert_eq!(free_path(dir.path(), "../x.txt"), dir.path().join("x.txt"));
         std::fs::write(dir.path().join("x.txt"), "").unwrap();
         assert_eq!(free_path(dir.path(), "x.txt"), dir.path().join("x (2).txt"));
+        assert_eq!(free_path(dir.path(), "C:boot.ini"), dir.path().join("C_boot.ini"));
+        assert_eq!(free_path(dir.path(), "a.txt:stream"), dir.path().join("a.txt_stream"));
+        assert_eq!(free_path(dir.path(), "CON"), dir.path().join("_CON"));
+        assert_eq!(free_path(dir.path(), "x/.."), dir.path().join("datei"));
         let identity = Identity::generate().unwrap();
         assert_eq!(identity.fingerprint().unwrap().len(), 64);
     }
