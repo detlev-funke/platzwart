@@ -286,6 +286,8 @@ struct Preview {
     sort: Option<(usize, bool)>,
     /// What the column borders were dragged to (empty: as they start).
     widths: Vec<Pixels>,
+    /// How wide texts are drawn here (fitting a column to its content).
+    measure: crate::column_fit::Measure,
 }
 
 impl Preview {
@@ -396,7 +398,10 @@ impl TableDelegate for Preview {
         div().id(("rename-row", row_ix)).when(!crate::lines::enabled(cx), |row| row.border_color(transparent_black()))
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        if col_ix == 0 {
+            self.measure.remember(window);
+        }
         let color = match (col_ix, self.row(row_ix)) {
             (1 | 3, Some(row)) => row.status.color(cx),
             _ => cx.theme().muted_foreground,
@@ -414,6 +419,18 @@ impl TableDelegate for Preview {
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         Some(self.text(row_ix, col_ix).into())
+    }
+
+    /// Double-click on the border after a title: as wide as the widest of
+    /// all its cells (the status in the smaller type) and its title.
+    fn fit_column(&mut self, col_ix: usize, window: &mut Window, _: &mut Context<TableState<Self>>) -> Option<Pixels> {
+        let size = (col_ix == 3).then_some(0.75);
+        let cells = (0..self.order.len()).map(|row_ix| self.measure.styled(&self.text(row_ix, col_ix), size, false, window));
+        let mut title = self.measure.text(Self::title(col_ix), window);
+        if self.sort.is_some_and(|(col, _)| col == col_ix) {
+            title += self.measure.sort_arrow(window);
+        }
+        crate::column_fit::widest(cells.chain([title]))
     }
 }
 
@@ -669,6 +686,36 @@ mod tests {
         click_head(cx);
         assert_eq!(cx.debug_bounds("rename-cell-0-0").unwrap().size.width, cell, "the width stays when sorted");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A double-click on the border after a title makes the column just as
+    /// wide as its longest name (in a window never shown).
+    #[gpui_kit::test]
+    fn a_double_click_fits_a_column(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseDownEvent, MouseUpEvent};
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-fit-{}", std::process::id()));
+        let long = "ein ziemlich langer Dateiname, länger als die Spalte breit ist, mit Wörtern.txt";
+        let entries = vec![dir.join("a.txt"), dir.join(long)];
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| panel.set_entries(entries.clone(), window, cx));
+        cx.simulate_resize(size(px(1600.), px(600.)));
+        cx.run_until_parked();
+        let before = cx.debug_bounds("rename-cell-0-0").unwrap().size.width;
+
+        // The next title starts a cell padding (8 px) after the border.
+        let next = cx.debug_bounds("rename-head-1").unwrap();
+        let border = point(next.left() - px(8.), next.center().y);
+        for click_count in 1..=2 {
+            cx.simulate_event(MouseDownEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count });
+        }
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |panel, _| panel.table.clone());
+        let needed = table.update_in(cx, |t, window, _| t.delegate().measure.text(long, window));
+        let after = cx.debug_bounds("rename-cell-0-0").unwrap().size.width;
+        assert!(after > before, "wider: {before:?} → {after:?}");
+        assert!((after - needed).abs() <= px(1.), "as wide as the long name: {after:?} for {needed:?}");
     }
 
     /// The small button left of the search field puts the beginning all

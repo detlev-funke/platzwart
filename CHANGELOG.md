@@ -30,6 +30,9 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   Explorer: drop them in Explorer, on the desktop or in any program, with
   copy, move or link as the keys held and the target decide. Results of a
   search from several folders go together.
+- **Fitting a column:** A double-click on the border after a column's title
+  makes the column just as wide as its widest entry and its title, as in
+  Explorer – in the file lists and in the rename preview.
 
 ### Changed
 

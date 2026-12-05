@@ -22,6 +22,7 @@ use crate::photos;
 use crate::entry_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::folder_views;
+use crate::column_fit::{self, widest};
 use crate::model::{
     self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, RenameHandler,
     SharedTree,
@@ -120,6 +121,8 @@ pub struct FileList {
     tiles: bool,
     /// The folder whose own view settings are in effect.
     view_of: Option<PathBuf>,
+    /// How wide texts are drawn here (fitting a column to its content).
+    measure: column_fit::Measure,
     hidden_cols: HashSet<Col>,
     /// The order of the columns in a folder and in a flat list; moving a
     /// column title changes it.
@@ -168,6 +171,7 @@ impl FileList {
             grouped: false,
             tiles: false,
             view_of: None,
+            measure: column_fit::Measure::default(),
             hidden_cols: HIDDEN_AT_FIRST.iter().copied().collect(),
             folder_order: FOLDER_COLUMNS.to_vec(),
             flat_order: FLAT_COLUMNS.to_vec(),
@@ -1267,6 +1271,68 @@ impl TableDelegate for FileList {
         cx.notify();
     }
 
+    /// Double-click on the border after a title: as wide as the widest of
+    /// the column's cells – everything in it, not only the rows in view –
+    /// and its title, each as `render_td` and `render_th` draw them.
+    fn fit_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
+        let col = self.col_at(col_ix);
+        let tree = self.tree.clone()?;
+        let tree = tree.borrow();
+        let measure = &self.measure;
+        let rem = |rems: f32| measure.rems(rems, window);
+        let cells = self.rows.iter().filter_map(|row| match row {
+            Row::Entry(node) => Some(*node),
+            Row::Group { .. } => None,
+        });
+        let cells = cells.map(|node_id| {
+            let node = tree.node(node_id);
+            let text = self.text(&tree, node_id, col);
+            match col {
+                Col::Name => {
+                    let suffix = match node.kind {
+                        NodeKind::Link => " ↗",
+                        _ if node.has_errors => " ⚠",
+                        _ => "",
+                    };
+                    // The icon, the name, the mark of a repository, the lists
+                    // it is on; indented under a date group.
+                    // The system's icon is 16 pixels, a symbol instead of it 0.875 rem.
+                    let icon = match self.icons.as_ref().and_then(|i| IconCache::for_node(i, &tree, node_id, false, cx)) {
+                        Some(_) => px(16.),
+                        None => rem(0.875),
+                    };
+                    let mut width = icon + rem(0.375) + measure.text(&format!("{text}{suffix}"), window);
+                    if node.repository {
+                        width += rem(0.375) + rem(0.75);
+                    }
+                    let lists = if node.is_dir() { Vec::new() } else { crate::marks::lists_of(&tree.path(node_id)) };
+                    if !lists.is_empty() {
+                        width += rem(0.375) + rem(0.125) * (lists.len() - 1) as f32;
+                        for list in &lists {
+                            width += (measure.styled(list, Some(0.75), false, window) + rem(0.5)).max(px(14.));
+                        }
+                    }
+                    if self.grouped {
+                        width += px(14.);
+                    }
+                    width
+                }
+                Col::Share => px(50.) + rem(0.5) + measure.text(&text, window),
+                Col::Size | Col::Files => measure.styled(&text, None, node.is_dir() && !node.is_complete(), window),
+                Col::Modified => measure.styled(&text, None, node.is_dir(), window),
+                Col::Folder | Col::Type | Col::Created | Col::Taken | Col::Camera | Col::Dimensions => measure.text(&text, window),
+            }
+        });
+        let mut title = measure.text(col.title(), window);
+        if self.value_filters.contains_key(&col) {
+            title += rem(0.25) + rem(0.75);
+        }
+        if col == self.sort.col {
+            title += measure.sort_arrow(window);
+        }
+        widest(cells.chain([title]))
+    }
+
     fn render_header(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
         // Clicks on the column titles (sorting) keep the selection.
         div().id("header").on_mouse_down(
@@ -1361,8 +1427,11 @@ impl TableDelegate for FileList {
             })
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let col = self.col_at(col_ix);
+        if col_ix == 0 {
+            self.measure.remember(window);
+        }
         let node_id = match self.rows.get(row_ix).copied() {
             Some(Row::Entry(node)) => node,
             Some(Row::Group { group, count, size }) => {
@@ -1866,6 +1935,85 @@ mod menu_tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("th-0").unwrap().size.width, wider, "the width stays");
+    }
+
+    /// A double-click on the border after a title fits the column to the
+    /// widest of its cells: wider for a long name (all of it shown), back
+    /// narrower for short ones, and the same when asked again (in a window
+    /// never shown).
+    #[gpui_kit::test]
+    fn a_double_click_on_the_border_fits_the_column(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseDownEvent, MouseUpEvent, point};
+        use gpui_kit::component::{Sizable as _, Size, table::DataTable};
+        // As in the app: rows of a given height, the text as around the table.
+        struct SizedHost(Entity<TableState<FileList>>);
+        impl Render for SizedHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(DataTable::new(&self.0).with_size(Size::Size(px(26.))))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let long = "ein-ziemlich-langer-dateiname-der-nicht-in-die-schmale-spalte-passt.txt";
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["a.txt", long].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            cx.subscribe(&table, |_, table, event: &gpui_kit::component::table::TableEvent, cx| {
+                if let gpui_kit::component::table::TableEvent::ColumnWidthsChanged(widths) = event {
+                    table.update(cx, |t, _| t.delegate_mut().remember_widths(widths));
+                }
+            })
+            .detach();
+            SizedHost(table)
+        });
+        cx.simulate_resize(size(px(1600.), px(500.)));
+        cx.run_until_parked();
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        let fit = |cx: &mut gpui_kit::VisualTestContext| {
+            // The next title starts a cell padding (8 px) after the border.
+            let next = cx.debug_bounds("th-1").unwrap();
+            let border = point(next.left() - px(8.), next.center().y);
+            for click_count in 1..=2 {
+                let down = MouseDownEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false };
+                cx.simulate_event(down);
+                cx.simulate_event(MouseUpEvent { position: border, button: MouseButton::Left, modifiers: Modifiers::none(), click_count });
+            }
+            cx.run_until_parked();
+            cx.debug_bounds("th-0").unwrap().size.width
+        };
+        let before = cx.debug_bounds("th-0").unwrap().size.width;
+
+        let wide = fit(cx);
+        assert!(wide > before, "wider for the long name: {before:?} → {wide:?}");
+        // The long name (second by name) is drawn whole: as wide as its
+        // text needs, inside its cell.
+        let border = |cx: &mut gpui_kit::VisualTestContext| cx.debug_bounds("th-1").unwrap().left() - px(8.);
+        let room = border(cx) - cx.debug_bounds("name-1").unwrap().right();
+        assert!((room - px(8.)).abs() <= px(1.), "inside the column, just its padding beside it: {room:?}");
+        assert_eq!(fit(cx), wide, "fitted already");
+
+        // Only the short name left: narrower again.
+        table.update(cx, |t, cx| {
+            let a = tree.borrow().find_path(&Path::new(root).join("a.txt")).unwrap();
+            t.delegate_mut().set_mode(ListMode::Flat(vec![a]));
+            t.refresh(cx);
+        });
+        cx.run_until_parked();
+        let narrow = fit(cx);
+        assert!(narrow < before, "narrower for short names: {narrow:?}");
+        let room = border(cx) - cx.debug_bounds("name-0").unwrap().right();
+        assert!((room - px(8.)).abs() <= px(1.), "the name still fits, just so: {room:?}");
     }
 }
 
