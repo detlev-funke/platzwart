@@ -88,9 +88,9 @@ impl FilesPanel {
         self.thumbs = Some(thumbs);
     }
 
-    /// Whether the entries show as tiles (not in "This PC").
+    /// Whether the entries show as tiles (chosen per folder, not in "This PC").
     fn shows_tiles(&self, cx: &App) -> bool {
-        tiles::view().tiles && !self.table.read(cx).delegate().is_this_pc()
+        self.table.read(cx).delegate().shows_tiles()
     }
 
     pub fn set_drop_handler(&mut self, handler: DropHandler) {
@@ -1008,13 +1008,8 @@ mod tests {
     /// As tiles, the entries of a folder are drawn in rows as wide as the
     /// panel (in a window that is never shown); a click selects one tile,
     /// Ctrl+click adds another.
-    /// The tile view is one setting for the whole app: tests that depend on
-    /// it take turns.
-    pub(super) static VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[gpui_kit::test]
     fn tiles_fill_rows_and_select(cx: &mut TestAppContext) {
-        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -1029,7 +1024,7 @@ mod tests {
         tree.apply(Listing { token: 0, entries: (0..10).map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
-        tiles::set_view(tiles::View { tiles: true, share: 20. });
+        tiles::set_view(tiles::View { share: 20. });
 
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
@@ -1037,6 +1032,7 @@ mod tests {
                 let list = t.delegate_mut();
                 list.set_tree(tree.clone());
                 list.set_mode(ListMode::Folder(folder));
+                list.choose_tiles(true);
                 list.rebuild();
                 t.refresh(cx);
             });
@@ -1073,7 +1069,6 @@ mod tests {
     /// double-click opens it (made-up drives, drawn in a window never shown).
     #[gpui_kit::test]
     fn drives_open_with_a_double_click(cx: &mut TestAppContext) {
-        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
         cx.update(gpui_kit::init);
         let roots = if cfg!(windows) { ["C:\\", "D:\\"] } else { ["/", "/Volumes/Daten"] };
         let tree = FsTree::new([(Path::new(roots[0]), "System"), (Path::new(roots[1]), "Daten")]);
@@ -1127,8 +1122,6 @@ mod tests {
     /// a window never shown).
     #[gpui_kit::test]
     fn arrows_move_the_selection(cx: &mut TestAppContext) {
-        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
-        tiles::set_view(tiles::View { tiles: false, ..tiles::view() });
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -1196,8 +1189,6 @@ mod tests {
     /// titles drags a column wider (in a window never shown).
     #[gpui_kit::test]
     fn the_head_sorts_and_resizes_in_the_panel(cx: &mut TestAppContext) {
-        let _view = VIEW.lock().unwrap_or_else(|e| e.into_inner());
-        tiles::set_view(tiles::View { tiles: false, ..tiles::view() });
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -1282,8 +1273,6 @@ mod fullscreen_key_tests {
     /// in a window never shown).
     #[gpui_kit::test]
     fn space_and_steps_through_files(cx: &mut TestAppContext) {
-        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
-        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -1350,8 +1339,6 @@ mod fullscreen_key_tests {
     /// never shown; "a pause" clears the word).
     #[gpui_kit::test]
     fn letters_jump_to_the_name(cx: &mut TestAppContext) {
-        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
-        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
@@ -1453,8 +1440,6 @@ mod mark_tests {
     /// says so; [1] again takes it off (drawn in a window never shown).
     #[gpui_kit::test]
     fn keys_mark_files(cx: &mut TestAppContext) {
-        let _view = super::tests::VIEW.lock().unwrap_or_else(|e| e.into_inner());
-        crate::tiles::set_view(crate::tiles::View { tiles: false, ..crate::tiles::view() });
         let dir = std::env::temp_dir().join(format!("platzwart-mark-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

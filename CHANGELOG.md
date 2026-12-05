@@ -26,6 +26,14 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   scanned at startup but when first opened – and then in full. On macOS the
   same goes for mounted SMB, AFP, NFS and WebDAV volumes.
 
+### Changed
+
+- **View per folder:** Details or tiles, the sort order and the date groups
+  are remembered for each folder, as in Explorer: a folder opens the way it
+  was left, a folder without settings of its own shows details sorted by
+  name. A flat list starts from its folder's view; what is chosen there
+  stays there. The tile size still applies to all lists.
+
 ### Known limitations
 
 - **Network:** Folders on the network and on network drives are not

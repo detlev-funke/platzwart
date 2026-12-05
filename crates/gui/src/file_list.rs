@@ -4,6 +4,7 @@
 //! grouping by recency like Windows' Downloads folder.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use crate::explorer_menu;
 use crate::photos;
 use crate::entry_menu;
 use crate::icons::{self, IconCache, SharedIcons};
+use crate::folder_views;
 use crate::model::{
     self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, RenameHandler,
     SharedTree,
@@ -82,6 +84,9 @@ struct SortOrder {
     descending: bool,
 }
 
+/// How a folder without a sort order of its own is sorted.
+const DEFAULT_SORT: SortOrder = SortOrder { col: Col::Name, descending: false };
+
 /// Marking a range by dragging from outside the names.
 struct Marquee {
     /// The row it started on; `None`: the empty area below the last row.
@@ -111,6 +116,10 @@ pub struct FileList {
     rows: Vec<Row>,
     sort: SortOrder,
     grouped: bool,
+    /// Large tiles instead of the table (set per folder, see `folder_views`).
+    tiles: bool,
+    /// The folder whose own view settings are in effect.
+    view_of: Option<PathBuf>,
     hidden_cols: HashSet<Col>,
     /// The order of the columns in a folder and in a flat list; moving a
     /// column title changes it.
@@ -155,8 +164,10 @@ impl FileList {
             matched: None,
             entries: Vec::new(),
             rows: Vec::new(),
-            sort: SortOrder { col: Col::Name, descending: false },
+            sort: DEFAULT_SORT,
             grouped: false,
+            tiles: false,
+            view_of: None,
             hidden_cols: HIDDEN_AT_FIRST.iter().copied().collect(),
             folder_order: FOLDER_COLUMNS.to_vec(),
             flat_order: FLAT_COLUMNS.to_vec(),
@@ -217,6 +228,7 @@ impl FileList {
             self.clear_selection();
         }
         self.mode = mode;
+        self.take_folder_view();
         self.rebuild();
     }
 
@@ -260,6 +272,72 @@ impl FileList {
             self.sort = SortOrder { col: Col::Modified, descending: true };
         }
         self.rebuild();
+    }
+
+    /// Large tiles instead of the table (not in "This PC").
+    pub fn shows_tiles(&self) -> bool {
+        self.tiles && !self.is_this_pc()
+    }
+
+    /// The folder shown, unless "This PC" or a flat list.
+    fn folder_path(&self) -> Option<PathBuf> {
+        let ListMode::Folder(id) = self.mode else { return None };
+        let tree = self.tree.as_ref()?.borrow();
+        (id != tree.root()).then(|| tree.path(id))
+    }
+
+    /// Into another folder: what was set in it, the rest as a folder starts
+    /// (details, by name, ungrouped). "This PC" and flat lists keep the
+    /// view as it is; back from a flat list, the folder's own returns.
+    fn take_folder_view(&mut self) {
+        if matches!(self.mode, ListMode::Flat(_)) {
+            self.view_of = None;
+        }
+        let Some(path) = self.folder_path() else { return };
+        if self.view_of.as_ref() == Some(&path) {
+            return;
+        }
+        let view = folder_views::get(&path);
+        self.tiles = view.tiles.unwrap_or(false);
+        self.grouped = view.grouped.unwrap_or(false);
+        self.sort = view
+            .sort
+            .and_then(|(id, descending)| self.all_columns().iter().find(|col| col.id() == id).map(|&col| SortOrder { col, descending }))
+            .unwrap_or(DEFAULT_SORT);
+        self.collapsed.clear();
+        self.view_of = Some(path);
+    }
+
+    fn remember(&self, change: impl FnOnce(&mut folder_views::FolderView)) {
+        if let Some(path) = self.folder_path() {
+            folder_views::update(&path, change);
+        }
+    }
+
+    /// Details or tiles, chosen here: remembered for the folder.
+    pub fn choose_tiles(&mut self, tiles: bool) {
+        self.tiles = tiles;
+        self.remember(|view| view.tiles = Some(tiles));
+    }
+
+    /// The sort order was chosen here: remembered for the folder.
+    pub fn remember_sort(&self) {
+        let sort = (self.sort.col.id().to_string(), self.sort.descending);
+        self.remember(|view| view.sort = Some(sort));
+    }
+
+    /// Date groups on or off, chosen here: remembered for the folder (and
+    /// the sort order, where grouping changed it).
+    pub fn choose_grouped(&mut self, grouped: bool) {
+        let col = self.sort.col;
+        self.set_grouped(grouped);
+        let sort = (col != self.sort.col).then(|| (self.sort.col.id().to_string(), self.sort.descending));
+        self.remember(|view| {
+            view.grouped = Some(grouped);
+            if sort.is_some() {
+                view.sort = sort;
+            }
+        });
     }
 
     fn toggle_group(&mut self, group: DateGroup) {
@@ -1163,6 +1241,7 @@ impl TableDelegate for FileList {
             })
             .on_click(cx.listener(move |table, _: &ClickEvent, _, cx| {
                 table.delegate_mut().sort_by(col);
+                table.delegate().remember_sort();
                 table.refresh(cx);
                 cx.notify();
             }))
@@ -1184,6 +1263,7 @@ impl TableDelegate for FileList {
             ColumnSort::Descending => SortOrder { col, descending: true },
         };
         self.rebuild();
+        self.remember_sort();
         cx.notify();
     }
 
@@ -1592,6 +1672,62 @@ mod tests {
         assert_eq!(rows, [klein, gross], "by the size of the matches");
         sort_rows(&tree.view(platzwart_core::ALL), &mut rows, SortOrder { col: Col::Size, descending: true }, None);
         assert_eq!(rows, [gross, klein]);
+    }
+
+    /// Each folder keeps its own view: tiles, sort order and date groups
+    /// chosen in one come back there and nowhere else. A flat list starts
+    /// from the folder's view, and leaving it brings the folder's own back.
+    #[test]
+    fn each_folder_keeps_its_view() {
+        use super::{FileList, ListMode};
+        use crate::folder_views::{self, FolderView};
+        let root = std::env::temp_dir().join(format!("platzwart-folder-views-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Fotos")).unwrap();
+        std::fs::create_dir_all(root.join("Code")).unwrap();
+        std::fs::write(root.join("Fotos/a.jpg"), b"x").unwrap();
+        std::fs::write(root.join("Code/b.rs"), b"x").unwrap();
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (fotos, code) = (tree.find_path(&root.join("Fotos")).unwrap(), tree.find_path(&root.join("Code")).unwrap());
+        let a = tree.find_path(&root.join("Fotos/a.jpg")).unwrap();
+        let mut list = FileList::new();
+        list.set_tree(crate::model::SharedTree::new(tree, platzwart_core::ALL));
+        let view = |list: &FileList| (list.shows_tiles(), list.is_grouped(), list.sort.col, list.is_descending());
+
+        list.set_mode(ListMode::Folder(fotos));
+        assert_eq!(view(&list), (false, false, Col::Name, false), "as a folder starts");
+        list.choose_tiles(true);
+        list.sort_by_title("Size");
+        list.set_descending(false);
+        list.remember_sort();
+        list.choose_grouped(true);
+        assert_eq!(view(&list), (true, true, Col::Size, false), "grouping keeps a sort order chosen");
+
+        list.set_mode(ListMode::Folder(code));
+        assert_eq!(view(&list), (false, false, Col::Name, false), "another folder starts afresh");
+        list.set_mode(ListMode::Folder(fotos));
+        assert_eq!(view(&list), (true, true, Col::Size, false), "back: as chosen there");
+
+        list.set_mode(ListMode::Flat(vec![a]));
+        assert_eq!(view(&list), (true, true, Col::Size, false), "a flat list starts from the folder's view");
+        list.sort_by_title("Name");
+        list.remember_sort();
+        list.choose_tiles(false);
+        list.set_mode(ListMode::Folder(fotos));
+        assert_eq!(view(&list), (true, true, Col::Size, false), "what was chosen in the flat list stays there");
+
+        // Grouping a folder sorted by name sorts it newest first: both kept.
+        list.set_mode(ListMode::Folder(code));
+        list.choose_grouped(true);
+        list.set_mode(ListMode::Folder(fotos));
+        list.set_mode(ListMode::Folder(code));
+        assert_eq!(view(&list), (false, true, Col::Modified, true));
+        assert_eq!(
+            folder_views::get(&root.join("Code")),
+            FolderView { tiles: None, sort: Some(("Date modified".into(), true)), grouped: Some(true) }
+        );
+        assert_eq!(folder_views::get(&root.join("Fotos")).tiles, Some(true));
     }
 }
 

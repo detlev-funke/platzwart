@@ -36,8 +36,9 @@ Written in Rust with [GPUI](https://gpui.rs) via [GPUI Kit](https://gpui-kit.com
   and exclusions that apply everywhere; while searching, sizes and treemap count
   only the matches.
 - **Views:** details with sortable, movable columns or large tiles with
-  thumbnails, groups by date, a flat list of all files below a folder, several
-  file lists side by side, dockable panels, light/dark theme, zoom.
+  thumbnails, groups by date (each remembered per folder), a flat list of all
+  files below a folder, several file lists side by side, dockable panels,
+  light/dark theme, zoom.
 - **Preview:** text and source code with syntax highlighting, images (also full
   screen), documents through the Windows preview handlers, contents of archives.
 - **Photos:** date taken, camera and dimensions (EXIF) as columns, marks with

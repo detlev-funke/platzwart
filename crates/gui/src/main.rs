@@ -38,6 +38,7 @@ mod content_memory;
 mod crash_log;
 mod file_list;
 mod files_panel;
+mod folder_views;
 mod folder_tree;
 mod group_dialog;
 mod handover;

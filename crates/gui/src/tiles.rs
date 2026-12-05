@@ -2,8 +2,9 @@
 //! large tiles with a picture of each file – a thumbnail from the system's
 //! thumbnail cache (images, videos, PDFs, Office files …) or its icon – in
 //! an adjustable size (also Ctrl + mouse wheel): the share of the list's
-//! width a tile takes, up to 100 % (one tile across). The choice is
-//! remembered.
+//! width a tile takes, up to 100 % (one tile across), the same in all
+//! lists and remembered. Details or tiles is chosen per folder
+//! (`folder_views`).
 //!
 //! The pictures are fetched on threads of their own, the files wanted last
 //! first: the tiles in view come before those scrolled past, and the
@@ -29,7 +30,6 @@ pub const MIN_EDGE: f32 = 48.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    pub tiles: bool,
     /// The share of the list's width a tile takes, in percent: 50 is two
     /// tiles a row, 100 one.
     pub share: f32,
@@ -37,7 +37,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { tiles: false, share: DEFAULT_SHARE }
+        Self { share: DEFAULT_SHARE }
     }
 }
 
@@ -45,7 +45,7 @@ impl View {
     /// Larger (`steps` > 0) or smaller by wheel steps: a fifth each, so
     /// small tiles change as noticeably as large ones.
     pub fn scaled(self, steps: f32) -> Self {
-        Self { share: (self.share * 1.2f32.powf(steps)).clamp(MIN_SHARE, MAX_SHARE), ..self }
+        Self { share: (self.share * 1.2f32.powf(steps)).clamp(MIN_SHARE, MAX_SHARE) }
     }
 
     /// The edge of a tile's picture in a list `width` wide, with `pad`
@@ -67,9 +67,9 @@ pub fn view() -> View {
     VIEW.lock().map(|v| *v).unwrap_or_default()
 }
 
-/// Changes the view of all file lists and remembers it.
+/// Changes the tile size of all file lists and remembers it.
 pub fn set_view(view: View) {
-    let view = View { share: view.share.clamp(MIN_SHARE, MAX_SHARE), ..view };
+    let view = View { share: view.share.clamp(MIN_SHARE, MAX_SHARE) };
     if let Ok(mut current) = VIEW.lock() {
         *current = view;
     }
@@ -85,14 +85,13 @@ fn settings_file() -> Option<PathBuf> {
 }
 
 fn text(view: View) -> String {
-    format!("ansicht={}\nkachelanteil={:.1}\n", if view.tiles { "kacheln" } else { "details" }, view.share)
+    format!("kachelanteil={:.1}\n", view.share)
 }
 
 fn parse(text: &str) -> View {
     let mut view = View::default();
     for line in text.lines() {
         match line.split_once('=') {
-            Some(("ansicht", value)) => view.tiles = value.trim() == "kacheln",
             Some(("kachelanteil", value)) => {
                 view.share = value.trim().parse::<f32>().map_or(DEFAULT_SHARE, |s| s.clamp(MIN_SHARE, MAX_SHARE));
             }
@@ -367,7 +366,7 @@ mod tests {
 
     #[test]
     fn settings_and_sizes() {
-        let view = View { tiles: true, share: 25. };
+        let view = View { share: 25. };
         assert_eq!(parse(&text(view)), view);
         assert_eq!(parse("kachelanteil=9999\n").share, super::MAX_SHARE);
         assert_eq!(parse(""), View::default());
@@ -382,17 +381,17 @@ mod tests {
     fn shares_of_the_width() {
         let (width, pad, gap) = (1000., 10., 6.);
         let columns = |share: f32| {
-            let edge = View { tiles: true, share }.edge(width, pad, gap, 48.);
+            let edge = View { share }.edge(width, pad, gap, 48.);
             ((width - 2. * pad + gap) / (edge + 2. * pad + gap)).floor()
         };
         assert_eq!(columns(50.), 2.);
         assert_eq!(columns(100.), 1.);
         assert_eq!(columns(25.), 4.);
-        assert_eq!(View { tiles: true, share: 100. }.edge(width, pad, gap, 48.), width - 4. * pad);
-        assert_eq!(View { tiles: true, share: 3. }.edge(width, pad, gap, 48.), 48.);
-        let bigger = View { tiles: true, share: 10. }.scaled(1.);
+        assert_eq!(View { share: 100. }.edge(width, pad, gap, 48.), width - 4. * pad);
+        assert_eq!(View { share: 3. }.edge(width, pad, gap, 48.), 48.);
+        let bigger = View { share: 10. }.scaled(1.);
         assert!((bigger.share - 12.).abs() < 0.01);
-        assert_eq!(View { tiles: true, share: 90. }.scaled(3.).share, 100.);
+        assert_eq!(View { share: 90. }.scaled(3.).share, 100.);
     }
 
     /// The file wanted last is fetched first; one not wanted for a while

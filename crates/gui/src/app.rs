@@ -551,7 +551,7 @@ impl Platzwart {
                 if let SliderValue::Single(share) = value
                     && (*share - tiles::view().share).abs() >= 0.5
                 {
-                    tiles::set_view(tiles::View { share: *share, ..tiles::view() });
+                    tiles::set_view(tiles::View { share: *share });
                     this.refresh_views(cx);
                 }
             }),
@@ -2825,10 +2825,20 @@ impl Platzwart {
         cx.notify();
     }
 
-    /// Details or tiles, for all file lists.
+    /// Details or tiles, in the active file list: remembered for its folder.
     fn set_tiles(&mut self, on: bool, cx: &mut Context<Self>) {
-        tiles::set_view(tiles::View { tiles: on, ..tiles::view() });
+        if let Some(table) = self.table().cloned() {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().choose_tiles(on);
+                cx.notify();
+            });
+        }
         self.refresh_views(cx);
+    }
+
+    /// Whether the active file list shows tiles.
+    fn shows_tiles(&self, cx: &App) -> bool {
+        self.table().is_some_and(|t| t.read(cx).delegate().shows_tiles())
     }
 
     fn refresh_views(&mut self, cx: &mut Context<Self>) {
@@ -2842,7 +2852,7 @@ impl Platzwart {
         if let Some(table) = self.table().cloned() {
             table.update(cx, |t, cx| {
                 let grouped = !t.delegate().is_grouped();
-                t.delegate_mut().set_grouped(grouped);
+                t.delegate_mut().choose_grouped(grouped);
                 t.refresh(cx);
                 cx.notify();
             });
@@ -3344,6 +3354,7 @@ impl Platzwart {
     /// Details or large tiles, and with tiles their size.
     fn render_view_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = tiles::view();
+        let tiled = self.shows_tiles(cx);
         // Ctrl + wheel over the tiles changes the size too: the slider follows.
         if let SliderValue::Single(share) = self.tile_slider.read(cx).value()
             && (share - view.share).abs() >= 0.5
@@ -3357,7 +3368,7 @@ impl Platzwart {
                     .ghost()
                     .icon(Icon::new(IconName::LayoutList))
                     .tooltip(tr!("Details"))
-                    .selected(!view.tiles)
+                    .selected(!tiled)
                     .on_click(cx.listener(|this, _, _, cx| this.set_tiles(false, cx))),
             )
             .child(
@@ -3365,10 +3376,10 @@ impl Platzwart {
                     .ghost()
                     .icon(Icon::new(IconName::Images))
                     .tooltip(tr!("Large tiles with previews – Ctrl + mouse wheel changes their size"))
-                    .selected(view.tiles)
+                    .selected(tiled)
                     .on_click(cx.listener(|this, _, _, cx| this.set_tiles(true, cx))),
             )
-            .when(view.tiles, |this| this.child(div().w(zoom::scaled(90., cx)).child(Slider::new(&self.tile_slider))))
+            .when(tiled, |this| this.child(div().w(zoom::scaled(90., cx)).child(Slider::new(&self.tile_slider))))
             .into_any_element()
     }
 
@@ -4179,6 +4190,7 @@ impl Platzwart {
                     menu.item(PopupMenuItem::new(title).checked(on).on_click(move |_, _, cx| {
                         table.update(cx, |t, cx| {
                             t.delegate_mut().sort_by_title(title);
+                            t.delegate().remember_sort();
                             t.refresh(cx);
                             cx.notify();
                         });
@@ -4189,6 +4201,7 @@ impl Platzwart {
                     menu.item(PopupMenuItem::new(label).checked(descending == down).on_click(move |_, _, cx| {
                         table.update(cx, |t, cx| {
                             t.delegate_mut().set_descending(down);
+                            t.delegate().remember_sort();
                             t.refresh(cx);
                             cx.notify();
                         });
@@ -4197,6 +4210,7 @@ impl Platzwart {
             });
 
         let grouped = self.table().is_some_and(|t| t.read(cx).delegate().is_grouped());
+        let tiled = self.shows_tiles(cx);
         let panels = PanelKind::ALL.map(|kind| (kind, self.panel_open(kind, cx)));
         // The network has a section where it is in the tree (Windows).
         let network = self.tree.as_ref().is_some_and(|tree| tree.borrow().network().is_some());
@@ -4214,7 +4228,6 @@ impl Platzwart {
             .dropdown_menu({
                 let weak = weak.clone();
                 move |menu, window, cx| {
-                    let tiled = tiles::view().tiles;
                     let (w1, w2) = (weak.clone(), weak.clone());
                     let percent = (zoom::factor(cx) * 100.0).round() as u32;
                     let zoom_menu = move |menu: gpui_kit::component::menu::PopupMenu, _: &mut Window, _: &mut Context<gpui_kit::component::menu::PopupMenu>| {
