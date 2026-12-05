@@ -5,12 +5,15 @@
 //! Safe by construction: entry paths that would leave the target folder
 //! (absolute paths, `..`, drive letters) are skipped, links are not created,
 //! and existing files are never overwritten (they are reported as skipped).
-//! On an error or on cancellation everything this call created is removed
-//! again, so a half-extracted archive never stays behind.
+//! Cancelling only stops: the file being written is finished, nothing after
+//! it is extracted, and nothing already written is removed. An error stops
+//! there too, and leaves the file it broke off in as far as it got: this
+//! never deletes anything.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::{ArchiveError, Phase, Progress};
@@ -103,7 +106,9 @@ pub struct Extracted {
     pub files: u64,
     /// Their size.
     pub bytes: u64,
-    /// What this call created directly in the target folder (for undo).
+    /// What this call created (for undo): the target folder if it was new,
+    /// else each topmost new folder and each new file in a folder that was
+    /// there before – never something that existed already.
     pub created: Vec<PathBuf>,
     /// Entries left out, with the reason (exists already, unsafe path, link).
     pub skipped: Vec<(PathBuf, String)>,
@@ -126,7 +131,7 @@ pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extra
     let dest_existed = dest.exists();
     fs::create_dir_all(dest).map_err(io_err(dest))?;
 
-    let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default() };
+    let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default(), new_dirs: HashSet::new() };
     let source = Counting { inner: file, progress };
     let result = match kind {
         Kind::Zip => read_zip(source, &mut out),
@@ -138,27 +143,15 @@ pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extra
             Err(err) => Err(ArchiveError::Io(archive.to_path_buf(), err)),
         },
     };
-    match result {
-        Ok(()) => {
-            progress.set_current(String::new());
-            progress.set_phase(Phase::Finished);
-            let mut done = out.done;
-            if !dest_existed {
-                done.created = vec![dest.to_path_buf()];
-            }
-            Ok(done)
-        }
-        Err(err) => {
-            // Leave nothing half-done behind.
-            for path in out.done.created.iter().rev() {
-                let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-            }
-            if !dest_existed {
-                let _ = fs::remove_dir_all(dest);
-            }
-            Err(err)
-        }
+    // Cancelled or failed: what is written stays, as it is.
+    result?;
+    progress.set_current(String::new());
+    progress.set_phase(Phase::Finished);
+    let mut done = out.done;
+    if !dest_existed {
+        done.created = vec![dest.to_path_buf()];
     }
+    Ok(done)
 }
 
 /// Counts what is read from the archive file into the progress.
@@ -186,6 +179,8 @@ struct Output<'a> {
     dest: PathBuf,
     progress: &'a Progress,
     done: Extracted,
+    /// The folders among `done.created`, to find what lies inside one.
+    new_dirs: HashSet<PathBuf>,
 }
 
 impl Output<'_> {
@@ -203,16 +198,21 @@ impl Output<'_> {
         }
     }
 
-    /// Remembers `path` if it is the first thing made directly in `dest`.
-    fn note_created(&mut self, path: &Path) {
-        if let Ok(relative) = path.strip_prefix(&self.dest)
-            && let Some(Component::Normal(first)) = relative.components().next()
-        {
-            let top = self.dest.join(first);
-            if !self.done.created.contains(&top) {
-                self.done.created.push(top);
-            }
+    /// Remembers `path`, which this call has just made, unless it lies in a
+    /// folder this call made (that one stands for it).
+    fn note_created(&mut self, path: &Path, is_dir: bool) {
+        let in_new_dir = path
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != self.dest)
+            .any(|dir| self.new_dirs.contains(dir));
+        if in_new_dir {
+            return;
         }
+        if is_dir {
+            self.new_dirs.insert(path.to_path_buf());
+        }
+        self.done.created.push(path.to_path_buf());
     }
 
     fn dir(&mut self, name: &str) -> Result<(), ArchiveError> {
@@ -238,7 +238,7 @@ impl Output<'_> {
         let created_top = !top.exists();
         fs::create_dir_all(dir).map_err(|e| ArchiveError::Io(dir.to_path_buf(), e))?;
         if created_top {
-            self.note_created(top);
+            self.note_created(top, true);
         }
         Ok(())
     }
@@ -254,11 +254,12 @@ impl Output<'_> {
         self.progress.set_current(name.to_string());
         let io_err = |e: io::Error| ArchiveError::Io(path.clone(), e);
         let mut file = File::create_new(&path).map_err(io_err)?;
-        self.note_created(&path);
+        self.note_created(&path, false);
         let mut buffer = vec![0u8; 256 * 1024];
         let mut written = 0u64;
+        // No cancel check in here: a file once begun is finished, so a
+        // cancel never leaves a cut-off file behind.
         loop {
-            self.progress.check_cancel()?;
             let n = match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => n,
@@ -535,8 +536,10 @@ mod tests {
         }
     }
 
+    /// Cancelling stops before the next file and deletes nothing – not even
+    /// the folder that is already there.
     #[test]
-    fn cancelling_leaves_nothing_behind() {
+    fn cancelling_only_stops() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x").unwrap();
         let archive = dir.path().join("a.zip");
@@ -548,10 +551,41 @@ mod tests {
             entries: vec![dir.path().join("a.txt")],
         };
         create(&spec, None, &Progress::new()).unwrap();
+        let dest = dir.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("vorher.txt"), "bleibt").unwrap();
         let progress = Progress::new();
         progress.cancel();
-        let dest = dir.path().join("out");
-        assert!(extract(&archive, &dest, &progress).is_err());
-        assert!(!dest.exists());
+        assert!(matches!(extract(&archive, &dest, &progress), Err(crate::ArchiveError::Cancelled)));
+        assert_eq!(fs::read_to_string(dest.join("vorher.txt")).unwrap(), "bleibt");
+        assert!(!dest.join("a.txt").exists());
+    }
+
+    /// Into a folder that has some of the archive's folders already: only
+    /// what is new counts as created (undo takes only that away).
+    #[test]
+    fn created_is_only_what_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Projekt");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "Hallo").unwrap();
+        fs::write(src.join("sub/b.txt"), "Welt").unwrap();
+        let archive = dir.path().join("p.zip");
+        let spec = ArchiveSpec {
+            output: archive.clone(),
+            format: Format::Zip,
+            level: Format::Zip.default_level(),
+            base: dir.path().to_path_buf(),
+            entries: vec![src.clone()],
+        };
+        create(&spec, None, &Progress::new()).unwrap();
+
+        let dest = dir.path().join("hier");
+        fs::create_dir_all(dest.join("Projekt")).unwrap();
+        fs::write(dest.join("Projekt/eigen.txt"), "fremd").unwrap();
+        let done = extract(&archive, &dest, &Progress::new()).unwrap();
+        let mut created = done.created.clone();
+        created.sort();
+        assert_eq!(created, vec![dest.join("Projekt").join("a.txt"), dest.join("Projekt").join("sub")]);
     }
 }
