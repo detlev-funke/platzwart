@@ -6,6 +6,9 @@
 //! back and forward, where the window is. The new one reads the file and
 //! deletes it once its window is open – which tells this one it may go.
 //!
+//! Not to be confused with `crate::single_instance`, which only sends a
+//! later start's folder to the Platzwart already running.
+//!
 //! One line per thing, `key<TAB>value…`; the German keys are the file
 //! format, like those of the settings files.
 

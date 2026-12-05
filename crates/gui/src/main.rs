@@ -114,11 +114,11 @@ fn main() {
     // The folder from the command line (Win+E / "Open folder" when
     // Platzwart replaces Explorer).
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| p.exists());
-    // One Platzwart is enough: a later start hands its folder to the one
+    // One Platzwart is enough: a later start sends its folder to the one
     // running – which opens a window for it – and ends.
     let single = single_instance::applies(handover.is_some());
     let restarted = std::env::args_os().any(|arg| arg == single_instance::RESTARTED);
-    if single && !restarted && single_instance::hand_over(folder.as_deref()) {
+    if single && !restarted && single_instance::send_to_running(folder.as_deref()) {
         return;
     }
     crash_log::install();

@@ -1,8 +1,8 @@
 //! One Platzwart per user and session: a later start (Win+E, "Open folder"
-//! when Platzwart replaces Explorer, a double click) hands its folder to the
+//! when Platzwart replaces Explorer, a double click) forwards its folder to the
 //! one running, which opens a window for it, and ends – the windows then
 //! share one index. One with administrator rights stays on its own, and
-//! hands nothing over.
+//! forwards nothing.
 //!
 //! On Windows through a named pipe only this user can write to; elsewhere
 //! (macOS hands a running app what it should open itself) nothing is
@@ -26,12 +26,12 @@ pub fn applies(handed_over: bool) -> bool {
     !handed_over && !crate::shell::is_elevated()
 }
 
-/// Hands the request to the Platzwart running: true once it has it (this
+/// Sends the request to the Platzwart running: true once it has it (this
 /// one may end), false if none runs or it did not take it.
-pub fn hand_over(folder: Option<&Path>) -> bool {
+pub fn send_to_running(folder: Option<&Path>) -> bool {
     #[cfg(windows)]
     {
-        windows::hand_over(&windows::pipe_name(), folder)
+        windows::send_to_running(&windows::pipe_name(), folder)
     }
     #[cfg(not(windows))]
     {
@@ -142,7 +142,7 @@ mod windows {
         Some(Request { folder })
     }
 
-    pub fn hand_over(name: &str, folder: Option<&Path>) -> bool {
+    pub fn send_to_running(name: &str, folder: Option<&Path>) -> bool {
         // A folder given relative to where this one was started.
         let folder = folder.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_path_buf()));
         // A few tries, about three seconds: one serving another start is quick.
@@ -249,36 +249,36 @@ mod windows {
 
     #[cfg(test)]
     mod tests {
-        use super::{hand_over, listen};
+        use super::{listen, send_to_running};
         use std::path::Path;
 
         fn name(test: &str) -> String {
             format!(r"\\.\pipe\Platzwart-test-{test}-{}", std::process::id())
         }
 
-        /// A later start hands its folder over – one after another – and the
+        /// A later start sends its folder over – one after another – and the
         /// one running gets it; without one running nothing is handed over.
         #[test]
-        fn a_later_start_hands_its_folder_over() {
+        fn a_later_start_sends_its_folder_over() {
             let name = name("hand-over");
-            assert!(!hand_over(&name, None), "none running yet");
+            assert!(!send_to_running(&name, None), "none running yet");
             let requests = listen(name.clone(), false).expect("serving");
             assert!(listen(name.clone(), false).is_none(), "only one serves");
 
             let folder = Path::new(r"C:\Fotos\Ürlaub 2024");
-            assert!(hand_over(&name, Some(folder)));
+            assert!(send_to_running(&name, Some(folder)));
             assert_eq!(requests.recv_blocking().unwrap().folder.as_deref(), Some(folder));
-            assert!(hand_over(&name, None), "again, without a folder");
+            assert!(send_to_running(&name, None), "again, without a folder");
             assert_eq!(requests.recv_blocking().unwrap().folder, None);
 
             // A relative folder arrives absolute.
-            assert!(hand_over(&name, Some(Path::new("relativ"))));
+            assert!(send_to_running(&name, Some(Path::new("relativ"))));
             let got = requests.recv_blocking().unwrap().folder.unwrap();
             assert!(got.is_absolute() && got.ends_with("relativ"), "{got:?}");
 
             // Nobody listening any more: not taken.
             drop(requests);
-            assert!(!hand_over(&name, None));
+            assert!(!send_to_running(&name, None));
         }
     }
 }
