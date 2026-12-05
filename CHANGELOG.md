@@ -25,6 +25,11 @@ at the bottom of the settings and in the file properties of `platzwart.exe`.
   their target, such as `(Z:) Data (\\NAS)`, and can be opened. They are not
   scanned at startup but when first opened – and then in full. On macOS the
   same goes for mounted SMB, AFP, NFS and WebDAV volumes.
+- **Dragging out of the window (Windows):** Files and folders dragged past
+  the window's edge go on with Windows' own drag and drop, as from
+  Explorer: drop them in Explorer, on the desktop or in any program, with
+  copy, move or link as the keys held and the target decide. Results of a
+  search from several folders go together.
 
 ### Changed
 

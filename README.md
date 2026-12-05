@@ -150,7 +150,6 @@ packaging        packaging for Windows and macOS
 
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
-- Dragging from the app into Explorer (gpui doesn't support it on Windows yet)
 
 ## License
 

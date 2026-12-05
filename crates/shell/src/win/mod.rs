@@ -3,6 +3,7 @@
 mod clipboard;
 mod com;
 mod context_menu;
+mod drag;
 mod fileop;
 pub(crate) mod icon;
 mod network;
@@ -12,6 +13,7 @@ mod program;
 mod thumbnail;
 
 pub(crate) use context_menu::ShellMenu;
+pub(crate) use drag::drag_out;
 pub(crate) use preview::PreviewPane;
 pub(crate) use program::program_name;
 pub(crate) use clipboard::{

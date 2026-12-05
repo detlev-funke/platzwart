@@ -197,10 +197,10 @@ impl Drop for ShellMenu {
 }
 
 /// Absolute ID lists of paths, freed on drop.
-struct IdLists(Vec<*mut ITEMIDLIST>);
+pub(super) struct IdLists(pub(super) Vec<*mut ITEMIDLIST>);
 
 impl IdLists {
-    fn parse(paths: &[&PathBuf]) -> io::Result<Self> {
+    pub(super) fn parse(paths: &[&PathBuf]) -> io::Result<Self> {
         let mut lists = IdLists(Vec::with_capacity(paths.len()));
         for path in paths {
             let wide: Vec<u16> = OsStr::new(path.as_os_str()).encode_wide().chain([0]).collect();
@@ -270,7 +270,7 @@ fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     out
 }
 
-fn to_io(err: windows::core::Error) -> io::Error {
+pub(super) fn to_io(err: windows::core::Error) -> io::Error {
     io::Error::other(err.message())
 }
 

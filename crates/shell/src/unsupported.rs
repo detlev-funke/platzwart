@@ -94,6 +94,10 @@ pub(crate) fn clear_file_clipboard() -> io::Result<bool> {
     Err(unsupported())
 }
 
+pub(crate) fn drag_out(_paths: &[PathBuf], _window: isize) -> io::Result<bool> {
+    Err(unsupported())
+}
+
 pub(crate) fn file_operation(
     _op: FileOp,
     _sources: &[PathBuf],

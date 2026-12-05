@@ -1428,6 +1428,7 @@ impl TableDelegate for FileList {
                 // Only icon and name are the "file": they select and drag.
                 let name = h_flex()
                     .id(("name", row_ix))
+                    .debug_selector(move || format!("name-{row_ix}"))
                     .max_w_full()
                     .min_w(px(0.))
                     .gap_1p5()

@@ -48,7 +48,7 @@ use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};
 use crate::index::network::Trouble;
 use crate::index::{Index, NewTree};
-use crate::model::{Command, CommandHandler, DropHandler, DropTarget, NewKind, SharedTree};
+use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
 use crate::rename_panel::{RenameEvent, RenamePanel};
@@ -2848,6 +2848,28 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// Entries dragged past the window's edge, the left button held: Windows'
+    /// own drag and drop takes over, so they can be dropped in Explorer, on
+    /// the desktop or in any program (gpui does this itself on macOS).
+    /// Dropped back on the window, they arrive as files from outside.
+    fn drag_past_edge(&mut self, event: &DragMoveEvent<DragEntries>, window: &mut Window, cx: &mut Context<Self>) {
+        let mouse = &event.event;
+        if mouse.pressed_button != Some(MouseButton::Left) || Bounds::new(Point::default(), window.viewport_size()).contains(&mouse.position)
+        {
+            return;
+        }
+        let paths: Vec<PathBuf> = event.drag(cx).paths.iter().map(|(path, _)| path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        cx.stop_active_drag(window);
+        let handle = explorer_menu::window_handle(window);
+        // Windows' drag runs a message loop of its own until the button is
+        // let go: not inside this update, or the window's messages (painting,
+        // dropping back on it) could not get through meanwhile.
+        cx.spawn(async move |_, _| system_drag(&paths, handle)).detach();
+    }
+
     fn toggle_grouping(&mut self, cx: &mut Context<Self>) {
         if let Some(table) = self.table().cloned() {
             table.update(cx, |t, cx| {
@@ -4674,6 +4696,11 @@ impl Render for Platzwart {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.go_history(true, window, cx)),
             )
+            .when(cfg!(windows), |this| {
+                this.on_drag_move::<DragEntries>(cx.listener(|this, event: &DragMoveEvent<DragEntries>, window, cx| {
+                    this.drag_past_edge(event, window, cx)
+                }))
+            })
             .bg(theme.background)
             .text_color(theme.foreground)
             // First, so its capture listener sees Ctrl + wheel before any list.
@@ -4703,6 +4730,27 @@ fn free_name(dir: &std::path::Path, name: &str) -> String {
         .map(|n| format!("{stem} ({n}){ext}"))
         .find(|candidate| !dir.join(candidate).exists())
         .unwrap_or_else(|| name.to_string())
+}
+
+/// Hands `paths` to Windows' drag and drop until they are dropped (in tests
+/// only noted down, see `DRAGGED_OUT`).
+fn system_drag(paths: &[PathBuf], window: isize) {
+    #[cfg(not(test))]
+    {
+        // What fails, the drag simply doesn't start: nothing to undo.
+        let _ = platzwart_shell::drag_out(paths, window);
+    }
+    #[cfg(test)]
+    {
+        let _ = window;
+        DRAGGED_OUT.with_borrow_mut(|dragged| dragged.push(paths.to_vec()));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What tests dragged out of the window, drag by drag.
+    static DRAGGED_OUT: std::cell::RefCell<Vec<Vec<PathBuf>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Whether opening `node` leaves the folder `scope`: it is neither that
@@ -4814,6 +4862,49 @@ mod esc_tests {
         app.update(cx, |app, _| app.parked = None);
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx), (None, String::new(), 0, false, false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod drag_out_tests {
+    use super::{DRAGGED_OUT, Origin, app_in_window};
+    use gpui_kit::{Modifiers, MouseButton, TestAppContext, point, px, size};
+
+    /// A file dragged past the window's edge goes on to Windows' own drag
+    /// (here only noted down) and gpui's drag ends; inside the window it
+    /// stays gpui's (the whole app in a window never shown).
+    #[gpui_kit::test]
+    fn a_drag_past_the_edge_leaves_the_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-drag-out-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in ["fotos/notiz.txt", "fotos/strand.jpg"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let fotos = tree.find_path(&root.join("fotos")).unwrap();
+        let (app, mut cx) = app_in_window(cx, tree);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        app.update_in(cx, |app, window, cx| app.open_folder(fotos, Origin::Other, window, cx));
+        cx.run_until_parked();
+
+        let name = cx.debug_bounds("name-0").expect("the first name drawn");
+        cx.simulate_mouse_down(name.center(), MouseButton::Left, Modifiers::none());
+        for step in 1..=3 {
+            cx.simulate_mouse_move(name.center() + point(px(0.), px(8. * step as f32)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.has_active_drag()), "dragged inside the window");
+        assert!(DRAGGED_OUT.with_borrow(|d| d.is_empty()));
+
+        cx.simulate_mouse_move(point(px(-20.), name.center().y), Some(MouseButton::Left), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| cx.has_active_drag()), "gpui's drag ended");
+        assert_eq!(DRAGGED_OUT.with_borrow(|d| d.clone()), [vec![root.join("fotos").join("notiz.txt")]]);
     }
 }
 

@@ -126,7 +126,7 @@ fn drop_files_bytes(paths: &[PathBuf]) -> io::Result<Vec<u8>> {
 ///
 /// `hdrop` must be a valid HDROP (a global memory block holding `DROPFILES`)
 /// for the duration of the call.
-unsafe fn paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
+pub(super) unsafe fn paths_from_hdrop(hdrop: HDROP) -> Vec<PathBuf> {
     // SAFETY: valid HDROP (caller); index 0xFFFFFFFF asks for the file count.
     let count = unsafe { DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0) };
     let mut paths = Vec::with_capacity(count as usize);

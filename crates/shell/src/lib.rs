@@ -297,6 +297,24 @@ pub fn clear_file_clipboard() -> io::Result<bool> {
 }
 
 // ---------------------------------------------------------------------------
+// Dragging out of the window
+// ---------------------------------------------------------------------------
+
+/// Drags `paths` (files and folders, also from different folders) out of
+/// the window with Windows' own drag and drop, as Explorer does: with its
+/// drag image, copy, move or link as the keys held and the target decide.
+/// The target does the work. `window`: the window dragged from (`HWND`), or
+/// 0. Whether they were dropped somewhere.
+///
+/// Must be called on the window's thread while the left mouse button is
+/// held: it runs the drag's own message loop and only returns once the
+/// button is let go or Esc pressed – so not while that thread is inside
+/// code that the window's messages need (gpui: outside of an update).
+pub fn drag_out(paths: &[PathBuf], window: isize) -> io::Result<bool> {
+    sys::drag_out(paths, window)
+}
+
+// ---------------------------------------------------------------------------
 // Explorer's preview pane
 // ---------------------------------------------------------------------------
 
