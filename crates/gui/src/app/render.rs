@@ -21,7 +21,12 @@ impl Platzwart {
                 time = format::seconds(elapsed)
             ),
             (None, Some((time, true))) => {
-                tr!("Scan cancelled after {time} · {totals}", time = format::seconds(time), totals = totals)
+                // Folders the scan did not reach wait for it: F5 does nothing there.
+                tr!(
+                    "Scan cancelled after {time} · {totals} · F5 reads the folders not reached only after “Scan again”",
+                    time = format::seconds(time),
+                    totals = totals
+                )
             }
             (None, Some((time, false))) => {
                 tr!("{drives} scanned in {time} · {totals}", drives = drives, time = format::seconds(time), totals = totals)

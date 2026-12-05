@@ -60,7 +60,7 @@
   "{n} folders": "{n} Ordner",
   "{n} folders|one": "{n} Ordner",
   "Scanning {drives} … {totals} · {time}": "Scanne {drives} … {totals} · {time}",
-  "Scan cancelled after {time} · {totals}": "Scan abgebrochen nach {time} · {totals}",
+  "Scan cancelled after {time} · {totals} · F5 reads the folders not reached only after “Scan again”": "Scan abgebrochen nach {time} · {totals} · F5 liest nicht erreichte Ordner erst nach „Neu scannen“",
   "{drives} scanned in {time} · {totals}": "{drives} gescannt in {time} · {totals}",
   "{n} unreadable": "{n} nicht lesbar",
   "{n} unreadable|one": "{n} nicht lesbar",

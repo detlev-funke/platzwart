@@ -94,7 +94,7 @@
   "{n} folders|few": "{n} foldery",
   "{n} folders|many": "{n} folderów",
   "Scanning {drives} … {totals} · {time}": "Skanowanie: {drives} … {totals} · {time}",
-  "Scan cancelled after {time} · {totals}": "Skanowanie przerwane po {time} · {totals}",
+  "Scan cancelled after {time} · {totals} · F5 reads the folders not reached only after “Scan again”": "Skanowanie przerwane po {time} · {totals} · F5 odczyta nieosiągnięte foldery dopiero po „Skanuj ponownie”",
   "{drives} scanned in {time} · {totals}": "Przeskanowano {drives} w {time} · {totals}",
   "{n} unreadable": "{n} nieczytelnych",
   "{n} unreadable|one": "{n} nieczytelny",

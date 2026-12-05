@@ -60,7 +60,7 @@
   "{n} folders": "{n} dossiers",
   "{n} folders|one": "{n} dossier",
   "Scanning {drives} … {totals} · {time}": "Analyse de {drives} … {totals} · {time}",
-  "Scan cancelled after {time} · {totals}": "Analyse annulée après {time} · {totals}",
+  "Scan cancelled after {time} · {totals} · F5 reads the folders not reached only after “Scan again”": "Analyse annulée après {time} · {totals} · F5 ne relit les dossiers non atteints qu’après « Relancer l’analyse »",
   "{drives} scanned in {time} · {totals}": "Analyse de {drives} terminée en {time} · {totals}",
   "{n} unreadable": "{n} illisibles",
   "{n} unreadable|one": "{n} illisible",

@@ -60,7 +60,7 @@
   "{n} folders": "{n} mappen",
   "{n} folders|one": "{n} map",
   "Scanning {drives} … {totals} · {time}": "{drives} scannen … {totals} · {time}",
-  "Scan cancelled after {time} · {totals}": "Scan geannuleerd na {time} · {totals}",
+  "Scan cancelled after {time} · {totals} · F5 reads the folders not reached only after “Scan again”": "Scan geannuleerd na {time} · {totals} · F5 leest niet bereikte mappen pas na „Opnieuw scannen”",
   "{drives} scanned in {time} · {totals}": "{drives} gescand in {time} · {totals}",
   "{n} unreadable": "{n} onleesbaar",
   "{n} unreadable|one": "{n} onleesbaar",
