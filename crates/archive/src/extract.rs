@@ -606,7 +606,7 @@ mod tests {
         let fresh = dir.path().join("neu");
         let stopped = extract(&archive, &fresh, &progress).unwrap_err();
         assert!(matches!(stopped.error, crate::ArchiveError::Cancelled));
-        assert_eq!(stopped.done.created, [fresh.clone()]);
+        assert_eq!(stopped.done.created, std::slice::from_ref(&fresh));
         assert!(fresh.is_dir());
     }
 
