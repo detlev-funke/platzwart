@@ -132,7 +132,7 @@ pub enum Command {
 /// Runs a [`Command`]; set by the app on the views that offer menus.
 pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
 
-/// Renames an entry to a name typed in place (F2 in the file list).
+/// Renames an entry to a name typed in place (F2 in the Files panel).
 pub type RenameHandler = Rc<dyn Fn(NodeId, String, &mut Window, &mut App)>;
 
 /// Files or folders dragged inside the app. Dropped on a folder they are

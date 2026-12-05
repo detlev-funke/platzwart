@@ -149,7 +149,7 @@ struct ActiveSearch {
 /// What came over from the Platzwart that started this one and waits for
 /// the scan (see `Platzwart::take_over`).
 struct Arriving {
-    /// The other file lists' folders: list, folder.
+    /// The other Files panels' folders: list, folder.
     views: Vec<(usize, PathBuf)>,
     back: Vec<Option<PathBuf>>,
     forward: Vec<Option<PathBuf>>,
@@ -195,7 +195,7 @@ struct Parked {
     details: Option<(NodeId, Vec<NodeId>, String)>,
 }
 
-/// One "Files" panel and its table.
+/// One Files panel and its table.
 struct FileView {
     panel: Entity<FilesPanel>,
     table: Entity<TableState<FileList>>,
@@ -690,7 +690,7 @@ impl Platzwart {
         self.view().map(|v| &v.table)
     }
 
-    /// Open another "Files" panel next to the others; it becomes active.
+    /// Open another Files panel next to the others; it becomes active.
     fn new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
         let panel = cx.new(|cx| FilesPanel::new(table.clone(), cx));
@@ -1534,7 +1534,7 @@ impl Platzwart {
             self.flat = true;
             self.flat_by_search = false;
         }
-        // As many file lists, sorted the same way; the active one shows the
+        // As many Files panels, sorted the same way; the active one shows the
         // folder from the command line.
         while self.views.len() < handover.views.len() {
             self.new_view(window, cx);
@@ -2832,7 +2832,7 @@ impl Platzwart {
         cx.notify();
     }
 
-    /// Details or tiles, in the active file list: remembered for its folder.
+    /// Details or tiles, in the active Files panel: remembered for its folder.
     fn set_tiles(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(table) = self.table().cloned() {
             table.update(cx, |t, cx| {
@@ -2843,7 +2843,7 @@ impl Platzwart {
         self.refresh_views(cx);
     }
 
-    /// Whether the active file list shows tiles.
+    /// Whether the active Files panel shows tiles.
     fn shows_tiles(&self, cx: &App) -> bool {
         self.table().is_some_and(|t| t.read(cx).delegate().shows_tiles())
     }

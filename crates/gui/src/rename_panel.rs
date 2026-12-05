@@ -299,7 +299,7 @@ struct PreviewRow {
 /// The table's columns: current name, new name, folder, status.
 const COLUMNS: usize = 4;
 
-/// The table under the rule: like the file list, a column's border drags
+/// The table under the rule: like the Files panel's, a column's border drags
 /// it wider and a click on its title sorts by it.
 #[derive(Default)]
 struct Preview {

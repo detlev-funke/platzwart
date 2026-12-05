@@ -8,6 +8,9 @@
 //! - [`search`] finds entries by name or by content; [`content_cache`] keeps
 //!   what it read, compressed, for the next search; [`text`] decides what is
 //!   text, for the search and the preview alike.
+//! - [`treemap`] lays the tree out as squarified tiles for the treemap view.
+//! - [`photo`] reads what a photo tells about itself (EXIF): when, which
+//!   camera, how exposed.
 //! - [`format`] turns sizes and counts into display strings.
 //! - [`rename`] renames many entries at once by a rule, and undoes it.
 //! - [`watch`] notices changes made outside the app.

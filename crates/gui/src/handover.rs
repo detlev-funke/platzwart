@@ -2,7 +2,7 @@
 //! as soon as the new one is there. The settings are shared anyway (the
 //! new one keeps to this one's settings folder); what lives only in this
 //! run goes over in a file of its own, named after [`FLAG`] on the command
-//! line: the search, whether the exclusions apply, the file lists, the way
+//! line: the search, whether the exclusions apply, the Files panels, the way
 //! back and forward, where the window is. The new one reads the file and
 //! deletes it once its window is open – which tells this one it may go.
 //!
@@ -32,7 +32,7 @@ pub struct Handover {
     /// "Flat", switched on by hand (a search switches it on by itself).
     pub flat: bool,
     pub views: Vec<View>,
-    /// The file list navigation goes to.
+    /// The Files panel navigation goes to.
     pub active: usize,
     /// The folders to go back and forward to (`None`: "This PC").
     pub back: Vec<Option<PathBuf>>,
@@ -58,7 +58,7 @@ pub struct Search {
     pub scope: Option<Option<PathBuf>>,
 }
 
-/// One "Files" panel.
+/// One Files panel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     /// The folder shown (`None`: "This PC").

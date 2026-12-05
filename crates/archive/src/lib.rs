@@ -16,6 +16,13 @@
 //! Files that cannot be opened or read (permission denied, locked by another process, deleted
 //! after the scan) are skipped and reported in [`Summary::skipped`]. Errors while writing the
 //! archive abort the whole operation.
+//!
+//! Two neighbours live here because of what they share with archives:
+//!
+//! - [`read_document`] reads the text of Office and OpenDocument files (docx, pptx, xlsx, odt …)
+//!   for the preview – they are ZIP containers, read with the same ZIP reader.
+//! - [`gpg`] encrypts and decrypts files with the installed GnuPG – the archive dialog seals an
+//!   archive with it once it is written.
 
 mod document;
 pub mod gpg;

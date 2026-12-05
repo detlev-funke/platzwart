@@ -1,3 +1,5 @@
+//! Shared progress and cancellation of one [`crate::create`] or [`crate::extract`] call.
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 

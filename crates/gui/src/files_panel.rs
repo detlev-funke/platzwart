@@ -1,4 +1,4 @@
-//! The "Files" panel: the file table, or for "This PC" an overview of the
+//! The Files panel: the file table, or for "This PC" an overview of the
 //! drives with their used and free space.
 //!
 //! Keys (Explorer): ↑ ↓ Home End (with ⇧ to extend), Ctrl+A, Enter opens,

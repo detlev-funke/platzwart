@@ -139,8 +139,8 @@ bash packaging/macos/package.sh       # macOS   → dist/Platzwart-<version>-mac
 ## Layout
 
 ```
-crates/core      platzwart-core: scan (live), index, search, treemap layout
-crates/archive   platzwart-archive: ZIP/7z/tar.gz/tar.zst
+crates/core      platzwart-core: everything without UI (modules: see its lib.rs)
+crates/archive   platzwart-archive: archives (ZIP/7z/tar.gz/tar.zst), Office text, GPG
 crates/shell     platzwart-shell: Windows shell (icons, clipboard, copying)
 crates/remote    platzwart-remote: SSH hosts (SFTP, SCP, search on the host)
 crates/localsend platzwart-localsend: LocalSend protocol v2

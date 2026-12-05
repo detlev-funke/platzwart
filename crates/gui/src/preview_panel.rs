@@ -944,7 +944,7 @@ fn read_text(path: &Path, limit: u64) -> Option<(String, bool)> {
 const ARCHIVE_ROW: f32 = 22.0;
 
 impl PreviewPanel {
-    /// An archive's entries as a table like the file list's; above it a
+    /// An archive's entries as a table like the Files panel's; above it a
     /// line with what it holds.
     fn render_archive(&mut self, contents: Rc<Contents>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let table = match &self.archive_table {
@@ -1509,7 +1509,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// An archive shows what it holds in a table like the file list's:
+    /// An archive shows what it holds in a table like the Files panel's:
     /// sorted by folder, a click on a title sorts by it (sizes largest
     /// first), the cells line up under their titles, and a double-click on
     /// a border fits the column (in a window never shown).

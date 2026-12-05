@@ -1,4 +1,4 @@
-//! File lists on the clipboard in Explorer's format (`CF_HDROP` +
+//! Lists of files on the clipboard in Explorer's format (`CF_HDROP` +
 //! `"Preferred DropEffect"`).
 
 use std::ffi::OsString;

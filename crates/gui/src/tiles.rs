@@ -1,4 +1,4 @@
-//! How the file lists show their entries: as a table ("Details") or as
+//! How the Files panels show their entries: as a table ("Details") or as
 //! large tiles with a picture of each file – a thumbnail from the system's
 //! thumbnail cache (images, videos, PDFs, Office files …) or its icon – in
 //! an adjustable size (also Ctrl + mouse wheel): the share of the list's
@@ -67,7 +67,7 @@ pub fn view() -> View {
     VIEW.lock().map(|v| *v).unwrap_or_default()
 }
 
-/// Changes the tile size of all file lists and remembers it.
+/// Changes the tile size of all Files panels and remembers it.
 pub fn set_view(view: View) {
     let view = View { share: view.share.clamp(MIN_SHARE, MAX_SHARE) };
     if let Ok(mut current) = VIEW.lock() {

@@ -1,4 +1,4 @@
-//! What an archive holds, in the preview: a table like the file list's –
+//! What an archive holds, in the preview: a table like the Files panel's –
 //! name, folder, type, size. A click on a title sorts by it (again: the
 //! other way round), a column's border drags it wider and a double-click
 //! on the border fits it to its content.

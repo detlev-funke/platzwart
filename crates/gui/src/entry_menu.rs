@@ -1,4 +1,4 @@
-//! The context menu of files and folders (file list and folder tree), laid
+//! The context menu of files and folders (Files panel and folder tree), laid
 //! out like Windows 11's: the everyday commands as a row of symbols on top
 //! (cut, copy, paste, rename, delete), then opening (with the programs the
 //! user added), then paths and archives, then Explorer's own entries (also

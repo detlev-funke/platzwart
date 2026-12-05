@@ -50,7 +50,7 @@ pub enum FolderEvent {
     /// Start LocalSend (look for devices nearby).
     StartNearby,
     /// Send files to a LocalSend device (by fingerprint); no paths: the
-    /// selection of the file list.
+    /// selection of the Files panel.
     SendTo { device: String, paths: Vec<std::path::PathBuf> },
     /// A folder was unfolded: in the network it is read now, if it waits
     /// for that (see `Index::open`).
@@ -120,7 +120,7 @@ pub enum SortBy {
 impl SortBy {
     pub const ALL: [SortBy; 5] = [SortBy::Name, SortBy::Size, SortBy::Files, SortBy::Modified, SortBy::Created];
 
-    /// The titles of the file list's columns.
+    /// The titles of the Files panel's columns.
     pub fn label(self) -> &'static str {
         match self {
             SortBy::Name => tr!("Name"),
@@ -714,7 +714,7 @@ impl FolderTree {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: the folder
-        // selected, as in the file list.
+        // selected, as in the Files panel.
         let modifiers = event.keystroke.modifiers;
         let ctrl = (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift;
         let plain = !(modifiers.control || modifiers.platform || modifiers.alt);
@@ -1474,7 +1474,7 @@ impl Render for FolderTree {
     }
 }
 
-/// The context menu for a folder (also used by the file list).
+/// The context menu for a folder (also used by the Files panel).
 /// `new_item` ("New ▸") goes before the properties.
 pub fn folder_menu(
     menu: PopupMenu,
@@ -1681,7 +1681,7 @@ mod place_tests {
     }
 
     /// Ctrl+C, X and V, Del, Shift+Del and F2 in the tree go to the folder
-    /// selected, as in the file list; on "This PC" they do nothing. Other
+    /// selected, as in the Files panel; on "This PC" they do nothing. Other
     /// keys with Ctrl still move (only recorded: nothing copied or deleted).
     #[gpui_kit::test]
     fn keys_for_the_folder(cx: &mut TestAppContext) {

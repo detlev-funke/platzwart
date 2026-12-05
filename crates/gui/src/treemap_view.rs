@@ -2,7 +2,7 @@
 //! strip, files as tiles coloured by extension. Follows the live scan.
 //!
 //! - Hover shows path and size below the map.
-//! - Click selects the entry in the file list.
+//! - Click selects the entry in the Files panel.
 //! - Double-click on a directory zooms into it; right-click or ↑ zooms out.
 //! - While searching only the matches are drawn, by their sizes.
 
