@@ -33,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         Code,
         ExternalLink,
         Clock,
+        Hash,
         File,
         FileType,
         FileArchive,

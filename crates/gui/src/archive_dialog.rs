@@ -7,6 +7,7 @@
 //! `….gpg`; the unencrypted archive is removed once that worked.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,6 +30,103 @@ use platzwart_core::NodeId;
 
 const FORMATS: [(Format, &str); 4] =
     [(Format::Zip, "ZIP"), (Format::SevenZ, "7z"), (Format::TarGz, "tar.gz"), (Format::TarZst, "tar.zst")];
+
+/// What a button beside the destination file puts into its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stamp {
+    /// Today, as 2026-12-05.
+    Date,
+    /// The time, as 1523 for 15:23.
+    Time,
+    /// The number after the highest one already in the destination folder
+    /// at that place in the name; 1 if there is none.
+    Counter,
+}
+
+const STAMPS: [(Stamp, IconName); 3] =
+    [(Stamp::Date, IconName::CalendarDays), (Stamp::Time, IconName::Clock), (Stamp::Counter, IconName::Hash)];
+
+impl Stamp {
+    fn tooltip(self, now: chrono::NaiveDateTime) -> String {
+        match self {
+            Stamp::Date => tr!("Insert today's date: {date}", date = Stamp::Date.text(now)),
+            Stamp::Time => tr!("Insert the time: {time}", time = Stamp::Time.text(now)),
+            Stamp::Counter => tr!("Insert the next number not taken in the destination folder").into(),
+        }
+    }
+
+    /// The date or time; the counter depends on the folder (see `stamped`).
+    fn text(self, now: chrono::NaiveDateTime) -> String {
+        now.format(if self == Stamp::Time { "%H%M" } else { "%Y-%m-%d" }).to_string()
+    }
+}
+
+/// `text` without `suffix`, letters' case aside (Windows' file names).
+fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = text.len().checked_sub(suffix.len())?;
+    (text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(suffix)).then(|| &text[..at])
+}
+
+/// The file name `name` without an archive's extension (a `.gpg` behind
+/// it too), if it has one.
+fn archive_stem(name: &str) -> Option<&str> {
+    let name = strip_suffix_ignoring_case(name, ".gpg").unwrap_or(name);
+    FORMATS.iter().find_map(|(format, _)| strip_suffix_ignoring_case(name, &format!(".{}", format.extension())))
+}
+
+/// Where the file's name stands in the destination `output` (a path):
+/// after its folder, before the archive's extension.
+fn name_span(output: &str) -> Range<usize> {
+    let start = output.rfind(std::path::is_separator).map_or(0, |ix| ix + 1);
+    let end = archive_stem(&output[start..]).map_or(output.len(), |stem| start + stem.len());
+    start..end
+}
+
+/// What a button puts into the destination `output`: the range it replaces
+/// – the selection or the caret `at` where that lies in the file's name,
+/// else the name's end – and the text, set off with "-" from letters and
+/// digits beside it. `existing`: the file names in the destination folder,
+/// for the counter.
+fn stamped(output: &str, at: Range<usize>, stamp: Stamp, now: chrono::NaiveDateTime, existing: &[String]) -> (Range<usize>, String) {
+    let name = name_span(output);
+    let at = if name.start <= at.start && at.end <= name.end && at.start <= at.end { at } else { name.end..name.end };
+    let joins = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let before = if joins(output[name.start..at.start].chars().next_back()) { "-" } else { "" };
+    let after = if joins(output[at.end..name.end].chars().next()) { "-" } else { "" };
+    let value = match stamp {
+        Stamp::Counter => {
+            let (head, tail) = (&output[name.start..at.start], &output[at.end..name.end]);
+            next_number(&format!("{head}{before}"), &format!("{after}{tail}"), existing).to_string()
+        }
+        _ => stamp.text(now),
+    };
+    (at, format!("{before}{value}{after}"))
+}
+
+/// The number after the highest among the archives named `prefix`, a
+/// number, `suffix` (in any format, sealed or not); 1 if there is none.
+fn next_number(prefix: &str, suffix: &str, existing: &[String]) -> u64 {
+    let (prefix, suffix) = (prefix.to_lowercase(), suffix.to_lowercase());
+    existing
+        .iter()
+        .filter_map(|file| {
+            let stem = archive_stem(file)?.to_lowercase();
+            let number = stem.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            number.parse::<u64>().ok()
+        })
+        .max()
+        .map_or(1, |n| n.saturating_add(1))
+}
+
+/// The names of the files in `folder` (none if it cannot be read).
+fn file_names(folder: &Path) -> Vec<String> {
+    std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Strength {
@@ -206,6 +304,25 @@ impl ArchiveForm {
         cx.notify();
     }
 
+    /// A button beside the destination file: `stamp` into the file's name
+    /// (undone with Ctrl+Z), the caret behind it.
+    fn put_stamp(&mut self, stamp: Stamp, window: &mut Window, cx: &mut Context<Self>) {
+        let (output, at) = {
+            let input = self.output.read(cx);
+            (input.value().to_string(), input.selected_range())
+        };
+        let existing = match (stamp, Path::new(output.trim()).parent()) {
+            (Stamp::Counter, Some(folder)) => file_names(folder),
+            _ => Vec::new(),
+        };
+        let (range, text) = stamped(&output, at, stamp, chrono::Local::now().naive_local(), &existing);
+        self.output.update(cx, |input, cx| {
+            input.set_selected_range(range, cx);
+            input.replace(text, window, cx);
+        });
+        window.focus(&self.output.focus_handle(cx), cx);
+    }
+
     /// The archive spec, exclusions and encryption, or why they are not valid.
     pub fn spec(&self, cx: &App) -> Result<(ArchiveSpec, Exclusions, Option<Encryption>), String> {
         let output = PathBuf::from(self.output.read(cx).value().trim());
@@ -299,7 +416,21 @@ impl Render for ArchiveForm {
                         }))
                 }),
             )))
-            .child(v_flex().gap_1().child(label(tr!("Destination file"))).child(Input::new(&self.output).small()))
+            .child(v_flex().gap_1().child(label(tr!("Destination file"))).child({
+                let now = chrono::Local::now().naive_local();
+                h_flex().gap_1().child(div().flex_1().min_w_0().child(Input::new(&self.output).small())).children(
+                    STAMPS.iter().enumerate().map(|(ix, &(stamp, icon))| {
+                        div().debug_selector(move || format!("stamp-{ix}")).child(
+                            Button::new(("stamp", ix))
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(icon))
+                                .tooltip(stamp.tooltip(now))
+                                .on_click(cx.listener(move |this, _, window, cx| this.put_stamp(stamp, window, cx))),
+                        )
+                    }),
+                )
+            }))
             .child(v_flex().gap_1().child(label(tr!("Paths in the archive relative to"))).child(Input::new(&self.base).small()))
             .child(self.render_encryption(cx))
             .when(!self.exclusions.is_empty(), |this| {
@@ -564,5 +695,109 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("platzwart-pack-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::{ArchiveForm, Stamp, stamped};
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+    use platzwart_core::FsTree;
+    use platzwart_core::search::Exclusions;
+    use std::ops::Range;
+
+    fn now() -> chrono::NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap().and_hms_opt(9, 7, 0).unwrap()
+    }
+
+    /// `output` after the button `stamp`, the caret or selection at `at`.
+    fn after(output: &str, at: Range<usize>, stamp: Stamp, existing: &[&str]) -> String {
+        let existing: Vec<String> = existing.iter().map(|s| s.to_string()).collect();
+        let (range, text) = stamped(output, at, stamp, now(), &existing);
+        format!("{}{text}{}", &output[..range.start], &output[range.end..])
+    }
+
+    /// Date and time go to the end of the name, before the extension, set
+    /// off with "-"; where the caret is in the name, there – over what is
+    /// selected; a caret in the folder or behind the extension counts as
+    /// the name's end.
+    #[test]
+    fn date_and_time_in_the_name() {
+        let out = r"C:\Daten\Projekt.zip";
+        let end = out.len();
+        assert_eq!(after(out, end..end, Stamp::Date, &[]), r"C:\Daten\Projekt-2026-12-05.zip");
+        assert_eq!(after(out, end..end, Stamp::Time, &[]), r"C:\Daten\Projekt-0907.zip");
+        assert_eq!(after(out, 3..3, Stamp::Date, &[]), r"C:\Daten\Projekt-2026-12-05.zip", "the caret in the folder");
+        assert_eq!(after(out, 9..9, Stamp::Date, &[]), r"C:\Daten\2026-12-05-Projekt.zip", "the caret before the name");
+        assert_eq!(after(out, 12..12, Stamp::Time, &[]), r"C:\Daten\Pro-0907-jekt.zip", "the caret inside it");
+        assert_eq!(after(out, 9..16, Stamp::Date, &[]), r"C:\Daten\2026-12-05.zip", "over the selected name");
+        assert_eq!(after("/home/me/Fotos-.tar.zst", 23..23, Stamp::Date, &[]), "/home/me/Fotos-2026-12-05.tar.zst", "a dash there already");
+        assert_eq!(after(r"C:\Daten\Projekt", 16..16, Stamp::Time, &[]), r"C:\Daten\Projekt-0907", "no extension");
+        assert_eq!(after(r"C:\Daten\Ärger.ZIP", 18..18, Stamp::Date, &[]), r"C:\Daten\Ärger-2026-12-05.ZIP", "in capitals");
+    }
+
+    /// The counter looks at the destination folder: the number after the
+    /// highest at that place in the name, in any format, sealed too; 1 if
+    /// there is none.
+    #[test]
+    fn the_counter_takes_the_next_free_number() {
+        let out = r"C:\Daten\Projekt.zip";
+        let end = out.len();
+        assert_eq!(after(out, end..end, Stamp::Counter, &[]), r"C:\Daten\Projekt-1.zip");
+        let existing = ["Projekt-1.zip", "projekt-3.7Z.gpg", "Projekt-2.tar.gz", "Projekt-x.zip", "Projekt-9.txt", "Projekt-2026-12-05.zip"];
+        assert_eq!(after(out, end..end, Stamp::Counter, &existing), r"C:\Daten\Projekt-4.zip");
+        // Beside a date: counted where the caret is.
+        let dated = r"C:\Daten\Projekt-2026-12-05.zip";
+        let existing = ["Projekt-2026-12-05-1.zip", "Projekt-2026-12-05-2.zip", "Projekt-7.zip"];
+        assert_eq!(after(dated, dated.len()..dated.len(), Stamp::Counter, &existing), r"C:\Daten\Projekt-2026-12-05-3.zip");
+        let existing = ["Projekt-5-2026-12-05.zip"];
+        assert_eq!(after(dated, 17..17, Stamp::Counter, &existing), r"C:\Daten\Projekt-6-2026-12-05.zip");
+    }
+
+    /// The buttons beside the destination file put the date, the time and
+    /// the next number into its name; Ctrl+Z takes it out again (drawn in
+    /// a window never shown, on a folder of its own).
+    #[gpui_kit::test]
+    fn the_buttons_beside_the_destination(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-archive-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["notiz.txt", "notiz-1.zip", "notiz-3.7z.gpg"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        let tree = crate::model::SharedTree::new(FsTree::new([(dir.as_path(), "Test")]), platzwart_core::ALL);
+        let (form, cx) = cx.add_window_view(|window, cx| {
+            ArchiveForm::new(vec![dir.join("notiz.txt")], 1, &Exclusions::default(), tree.clone(), Vec::new(), window, cx)
+        });
+        cx.run_until_parked();
+        let output = |cx: &mut VisualTestContext| form.read_with(cx, |f, cx| f.output.read(cx).value().to_string());
+        let click = |ix: usize, cx: &mut VisualTestContext| {
+            let button = cx.debug_bounds(format!("stamp-{ix}").leak()).expect("the button is drawn");
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let plain = dir.join("notiz.zip").display().to_string();
+        assert_eq!(output(cx), plain);
+
+        click(2, cx);
+        assert_eq!(output(cx), dir.join("notiz-4.zip").display().to_string(), "after 3, sealed as 7z");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(output(cx), plain, "Ctrl+Z takes it out");
+
+        // Around midnight the day may change while clicking.
+        let today = || chrono::Local::now().format("%Y-%m-%d").to_string();
+        let before = today();
+        click(0, cx);
+        let dated = output(cx);
+        assert!(
+            [before, today()].iter().any(|day| dated == dir.join(format!("notiz-{day}.zip")).display().to_string()),
+            "{dated}"
+        );
+        click(1, cx);
+        let timed = output(cx);
+        let time = timed.strip_prefix(&dated[..dated.len() - 4]).and_then(|t| t.strip_suffix(".zip")).unwrap_or_default();
+        assert!(time.len() == 5 && time.starts_with('-') && time[1..].bytes().all(|b| b.is_ascii_digit()), "{timed}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

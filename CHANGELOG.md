@@ -18,6 +18,12 @@ in the file properties of `platzwart.exe`.
   pass over them and over the section headings.
 - **Recent folders can be dragged:** Into Quick access to pin them, or like
   any folder into another folder or out of the window.
+- **Date, time and a counter in the archive's name:** Three buttons beside the
+  destination file put today's date (2026-12-05), the time (1523 for 15:23)
+  or the next free number into the name – where the caret is in it, otherwise
+  before the extension, set off with "-". The counter looks into the
+  destination folder: next to `Projekt-1.zip` and `Projekt-3.7z.gpg` it
+  takes 4. Ctrl+Z takes it out again.
 
 ### Changed
 
