@@ -29,6 +29,17 @@ pub struct ScanRoot {
     pub label: String,
 }
 
+/// A top-level folder read only when it is opened (see [`list_on_demand`]):
+/// a network drive, or the network.
+#[derive(Clone, Debug)]
+pub struct OnDemandRoot {
+    pub path: PathBuf,
+    pub label: String,
+    /// Its folders are read one level at a time, each when it is opened
+    /// (the network); else the whole folder when it is opened.
+    pub shallow: bool,
+}
+
 /// The entries of one directory, as sent from the scanner to the tree.
 #[derive(Debug)]
 pub struct Listing {
@@ -154,11 +165,35 @@ impl Drop for Scanner {
 /// Start scanning `roots` in the background. Directories in `excluded` are
 /// skipped entirely (used to keep other mounts out of a scan of `/`).
 pub fn start(roots: Vec<ScanRoot>, excluded: Vec<PathBuf>) -> (FsTree, Scanner) {
-    let mut tree = FsTree::new(roots.iter().map(|r| (r.path.as_path(), r.label.as_str())));
+    start_with(roots, Vec::new(), excluded)
+}
+
+/// Like [`start`], with folders after the roots that are read only when
+/// opened (see [`list_on_demand`]).
+pub fn start_with(roots: Vec<ScanRoot>, on_demand: Vec<OnDemandRoot>, excluded: Vec<PathBuf>) -> (FsTree, Scanner) {
+    let mut tree = FsTree::with_on_demand(
+        roots.iter().map(|r| (r.path.as_path(), r.label.as_str())),
+        on_demand.iter().map(|r| (r.path.as_path(), r.label.as_str(), r.shallow)),
+    );
     tree.set_excluded(excluded);
-    let jobs = roots.into_iter().enumerate().map(|(i, r)| Job { path: r.path, token: i as DirToken, known: None }).collect();
+    let jobs = roots.into_iter().enumerate().map(|(i, r)| Job { path: r.path, token: i as DirToken, known: None, shallow: false }).collect();
     let scanner = spawn(jobs, &tree);
     (tree, scanner)
+}
+
+/// Reads the given folders of `tree` that are read only when opened (see
+/// [`FsTree::list_on_demand`]): whole, or in the network only their own
+/// entries (their subfolders then wait to be opened in turn). Folders read
+/// already or being read are skipped. `None` if nothing to do.
+pub fn list_on_demand(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner> {
+    let jobs: Vec<_> = dirs
+        .iter()
+        .filter_map(|&id| {
+            let (path, shallow) = (tree.path(id), tree.node(id).shallow);
+            tree.list_on_demand(id).map(|token| Job { path, token, known: None, shallow })
+        })
+        .collect();
+    (!jobs.is_empty()).then(|| spawn(jobs, tree))
 }
 
 /// Scan the given complete directories of `tree` again (after files were
@@ -169,8 +204,8 @@ pub fn rescan(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner
     let jobs: Vec<_> = dirs
         .iter()
         .filter_map(|&id| {
-            let path = tree.path(id);
-            tree.reset_dir(id).map(|token| Job { path, token, known: None })
+            let (path, shallow) = (tree.path(id), tree.node(id).shallow);
+            tree.reset_dir(id).map(|token| Job { path, token, known: None, shallow })
         })
         .collect();
     (!jobs.is_empty()).then(|| spawn(jobs, tree))
@@ -187,19 +222,20 @@ pub fn relist(tree: &mut FsTree, dirs: &[crate::tree::NodeId]) -> Option<Scanner
         .iter()
         .filter_map(|&id| {
             let known = tree.live_children(id).filter(|&c| tree.node(c).is_dir()).map(|c| name_key(tree.name(c))).collect();
-            let path = tree.path(id);
-            tree.relist_token(id).map(|token| Job { path, token, known: Some(known) })
+            let (path, shallow) = (tree.path(id), tree.node(id).shallow);
+            tree.relist_token(id).map(|token| Job { path, token, known: Some(known), shallow })
         })
         .collect();
     (!jobs.is_empty()).then(|| spawn(jobs, tree))
 }
 
 /// A directory to read: with everything below it, or – listed again – but
-/// the folders `known` in it.
+/// the folders `known` in it; shallow: only its own entries.
 struct Job {
     path: PathBuf,
     token: DirToken,
     known: Option<HashSet<String>>,
+    shallow: bool,
 }
 
 fn spawn(jobs: Vec<Job>, tree: &FsTree) -> Scanner {
@@ -214,6 +250,13 @@ fn spawn(jobs: Vec<Job>, tree: &FsTree) -> Scanner {
     std::thread::Builder::new()
         .name("platzwart-scan".into())
         .spawn(move || {
+            // One level of single folders (the network): no pool needed.
+            if jobs.iter().all(|job| job.shallow) {
+                for job in jobs {
+                    scan_dir(&job.path, job.token, job.known.as_ref(), job.shallow, &ctx);
+                }
+                return;
+            }
             // Directory reads mostly wait on the disk, so more threads than
             // cores keep the I/O queue full. A large stack covers deep trees,
             // because rayon may run stolen subtrees on top of a waiting one.
@@ -225,7 +268,7 @@ fn spawn(jobs: Vec<Job>, tree: &FsTree) -> Scanner {
                 .build()
                 .expect("scan thread pool");
             pool.install(|| {
-                jobs.into_par_iter().for_each(|job| scan_dir(&job.path, job.token, job.known.as_ref(), &ctx));
+                jobs.into_par_iter().for_each(|job| scan_dir(&job.path, job.token, job.known.as_ref(), job.shallow, &ctx));
             });
             // `ctx.tx` drops here, which tells the receiver the scan is over.
         })
@@ -272,8 +315,9 @@ struct Context {
 }
 
 /// Reads the directory `path` and every directory below it – those named in
-/// `known` (a directory listed again) excepted.
-fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, ctx: &Context) {
+/// `known` (a directory listed again) excepted. Shallow: only `path` itself;
+/// its folders come without a listing (they are read when opened).
+fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, shallow: bool, ctx: &Context) {
     if ctx.progress.is_cancelled() {
         return;
     }
@@ -316,7 +360,8 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, ctx: 
                 continue;
             }
             // Known (listed again): what lies below it is known as well.
-            if known.is_some_and(|known| known.contains(&name_key(&name))) {
+            // Shallow: read when it is opened.
+            if shallow || known.is_some_and(|known| known.contains(&name_key(&name))) {
                 entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, created, subdir: None });
                 continue;
             }
@@ -353,7 +398,7 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, ctx: 
     }
     subdirs
         .into_par_iter()
-        .for_each(|(path, token)| scan_dir(&path, token, None, ctx));
+        .for_each(|(path, token)| scan_dir(&path, token, None, false, ctx));
 }
 
 fn unix_seconds(time: std::time::SystemTime) -> i64 {
@@ -480,5 +525,61 @@ mod tests {
         assert_eq!((tree.node(0).size, tree.node(0).files), (41, 2));
         assert!(tree.find_path(&root.join("a/deep/two")).is_some());
         assert!(tree.find_path(&root.join("a/one")).is_none());
+    }
+
+    /// A folder read only when opened: nothing at first; opened, whole – or,
+    /// shallow (the network), one level, its folders each when opened, and
+    /// F5 or a change outside read that level again, still shallow.
+    #[test]
+    fn folders_read_when_opened() {
+        let base = std::env::temp_dir().join(format!("platzwart-on-demand-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for name in ["whole", "shallow"] {
+            fs::create_dir_all(base.join(name).join("a/deep")).unwrap();
+            write(&base.join(name).join("top.bin"), 10);
+            write(&base.join(name).join("a/one.bin"), 20);
+            write(&base.join(name).join("a/deep/two.bin"), 30);
+        }
+        let on_demand = |name: &str, shallow| OnDemandRoot { path: base.join(name), label: name.into(), shallow };
+        let (mut tree, mut scanner) = start_with(Vec::new(), vec![on_demand("whole", false), on_demand("shallow", true)], Vec::new());
+        scanner.finish_into(&mut tree);
+        let (whole, shallow) = (1, 2);
+        assert!(tree.is_complete());
+        assert_eq!(tree.live_children(whole).count() + tree.live_children(shallow).count(), 0, "nothing read yet");
+
+        // Opened: the whole folder.
+        let mut scanner = list_on_demand(&mut tree, &[whole]).expect("something to read");
+        assert!(list_on_demand(&mut tree, &[whole]).is_none(), "read already");
+        scanner.finish_into(&mut tree);
+        assert!(tree.is_complete());
+        assert_eq!((tree.node(whole).size, tree.node(whole).files), (60, 3));
+
+        // Shallow: one level at a time.
+        let mut scanner = list_on_demand(&mut tree, &[shallow]).unwrap();
+        scanner.finish_into(&mut tree);
+        assert!(tree.is_complete());
+        assert_eq!(tree.node(shallow).size, 10);
+        let a = tree.find_path(&base.join("shallow/a")).unwrap();
+        assert!(tree.node(a).on_demand && tree.node(a).shallow);
+        list_on_demand(&mut tree, &[a]).unwrap().finish_into(&mut tree);
+        let deep = tree.find_path(&base.join("shallow/a/deep")).unwrap();
+        assert!(tree.node(deep).on_demand, "the next level waits");
+        assert_eq!(tree.node(shallow).size, 30);
+
+        // Something new outside: listed again, the new folder waits as well.
+        fs::create_dir_all(base.join("shallow/b/inner")).unwrap();
+        relist(&mut tree, &[shallow]).unwrap().finish_into(&mut tree);
+        let b = tree.find_path(&base.join("shallow/b")).unwrap();
+        assert!(tree.node(b).on_demand && tree.node(b).shallow);
+        assert!(tree.find_path(&base.join("shallow/a/deep")).is_some(), "what was read stays");
+        // F5: read anew, still one level.
+        let a = tree.find_path(&base.join("shallow/a")).unwrap();
+        rescan(&mut tree, &[a]).unwrap().finish_into(&mut tree);
+        fs::remove_dir_all(&base).unwrap();
+        let a = tree.find_path(&base.join("shallow/a")).unwrap();
+        assert!(tree.node(a).shallow && tree.is_complete());
+        let deep = tree.find_path(&base.join("shallow/a/deep")).unwrap();
+        assert!(tree.node(deep).on_demand);
+        assert_eq!(tree.node(shallow).size, 30);
     }
 }

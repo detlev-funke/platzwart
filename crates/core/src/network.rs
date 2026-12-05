@@ -1,0 +1,197 @@
+//! The network as Explorer shows it: computers, their shares, and the
+//! folders on them – reached by UNC paths (`\\server\share\folder`).
+//!
+//! In the tree everything of the network hangs below one top-level folder
+//! named [`NETWORK`] (`\\`): the computers below it, their shares below
+//! them. So the path of a share is simply `\\` + `server` + `share`. Those
+//! folders are read only when opened, one level at a time (see
+//! [`FsTree::list_on_demand`](crate::FsTree::list_on_demand)); finding the
+//! computers and their shares is up to the platform (the shell crate).
+
+use std::path::PathBuf;
+
+/// The name of the network's folder in the tree: all UNC paths start so.
+pub const NETWORK: &str = r"\\";
+
+/// Characters that cannot be part of a computer's or a share's name.
+const NOT_IN_NAMES: &[char] = &['<', '>', ':', '"', '|', '?', '*'];
+
+/// A UNC path taken apart: `\\server\share\folder` is `[server, share,
+/// folder]`, `\\` alone the network itself (no parts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UncPath {
+    parts: Vec<String>,
+}
+
+/// What a UNC path stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetPlace {
+    /// `\\`: the computers of the network.
+    Network,
+    /// `\\server`: its shares.
+    Computer,
+    /// `\\server\share`.
+    Share,
+    /// `\\server\share\folder…`.
+    Inside,
+}
+
+impl UncPath {
+    /// Reads `\\server\share\…` – with `/` as well as `\`, or in the long
+    /// form `\\?\UNC\server\share\…`. `None` for anything else, also for
+    /// device paths (`\\.\…`, `\\?\C:\…`) and for names no computer or
+    /// share can have.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let is_sep = |c: char| c == '\\' || c == '/';
+        let mut chars = text.chars();
+        if !(chars.next().is_some_and(is_sep) && chars.next().is_some_and(is_sep)) {
+            return None;
+        }
+        let rest = &text[2..];
+        // The long form: \\?\UNC\server\share.
+        let rest = match rest.strip_prefix(['?', '.']) {
+            Some(device) => {
+                let device = device.strip_prefix(is_sep)?;
+                let (unc, after) = device.split_at_checked(3)?;
+                if !unc.eq_ignore_ascii_case("UNC") || !(after.is_empty() || after.starts_with(is_sep)) {
+                    return None;
+                }
+                after
+            }
+            None => rest,
+        };
+        let parts: Vec<String> = rest.split(is_sep).filter(|p| !p.is_empty()).map(str::to_string).collect();
+        let valid = |p: &String| p != "." && p != ".." && !p.contains(NOT_IN_NAMES) && !p.chars().any(char::is_control);
+        if !parts.iter().all(valid) {
+            return None;
+        }
+        Some(Self { parts })
+    }
+
+    /// The names after `\\`: computer, share, folders.
+    pub fn parts(&self) -> &[String] {
+        &self.parts
+    }
+
+    pub fn server(&self) -> Option<&str> {
+        self.parts.first().map(String::as_str)
+    }
+
+    pub fn share(&self) -> Option<&str> {
+        self.parts.get(1).map(String::as_str)
+    }
+
+    pub fn place(&self) -> NetPlace {
+        match self.parts.len() {
+            0 => NetPlace::Network,
+            1 => NetPlace::Computer,
+            2 => NetPlace::Share,
+            _ => NetPlace::Inside,
+        }
+    }
+
+    /// `\\server\share`, the folder that can be read (not for the network
+    /// or a computer).
+    pub fn share_path(&self) -> Option<PathBuf> {
+        (self.parts.len() >= 2).then(|| PathBuf::from(format!(r"\\{}\{}", self.parts[0], self.parts[1])))
+    }
+
+    /// The path written the usual way: `\\server\share\folder`.
+    pub fn path(&self) -> PathBuf {
+        PathBuf::from(format!(r"\\{}", self.parts.join(r"\")))
+    }
+}
+
+/// Shares whose name ends in `$` are hidden (`C$`, `ADMIN$`, `IPC$`):
+/// Explorer does not list them, but they can be opened by name.
+pub fn is_hidden_share(name: &str) -> bool {
+    name.ends_with('$')
+}
+
+/// Names as listed: without empty ones and doubles (case does not count),
+/// sorted like Explorer, case-insensitively.
+pub fn tidy_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    names.sort_by_cached_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+    names
+}
+
+/// The computers among the network's entries as the shell names them:
+/// `\\NAME` is a computer; media players, routers and the like have other
+/// names and are left out.
+pub fn computer_names(parsing_names: impl IntoIterator<Item = String>) -> Vec<String> {
+    tidy_names(
+        parsing_names
+            .into_iter()
+            .filter_map(|name| UncPath::parse(&name).filter(|unc| unc.place() == NetPlace::Computer))
+            .filter_map(|unc| unc.server().map(str::to_string)),
+    )
+}
+
+/// How Explorer names a network drive after what it is connected to:
+/// `Daten (\\NAS)` for `\\NAS\Daten`, `Fotos (\\NAS\Daten)` for
+/// `\\NAS\Daten\Fotos`. `None` if `remote` is no share.
+pub fn network_drive_name(remote: &str) -> Option<String> {
+    let unc = UncPath::parse(remote)?;
+    let (last, before) = unc.parts.split_last()?;
+    (unc.parts.len() >= 2).then(|| format!(r"{last} (\\{})", before.join(r"\")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(text: &str) -> Option<Vec<String>> {
+        UncPath::parse(text).map(|u| u.parts().to_vec())
+    }
+
+    #[test]
+    fn unc_paths_are_taken_apart() {
+        assert_eq!(parts(r"\\NAS\Daten\Fotos\2024"), Some(vec!["NAS".into(), "Daten".into(), "Fotos".into(), "2024".into()]));
+        assert_eq!(parts(r"\\NAS"), Some(vec!["NAS".into()]));
+        assert_eq!(parts(r"\\NAS\"), Some(vec!["NAS".into()]));
+        assert_eq!(parts(r"\\"), Some(vec![]));
+        // Slashes, mixed, doubled; blanks around the whole.
+        assert_eq!(parts("  //nas/daten\\a//b/  "), Some(vec!["nas".into(), "daten".into(), "a".into(), "b".into()]));
+        // The long form.
+        assert_eq!(parts(r"\\?\UNC\nas\daten\a"), Some(vec!["nas".into(), "daten".into(), "a".into()]));
+        assert_eq!(parts(r"\\?\unc\192.168.1.10\c$"), Some(vec!["192.168.1.10".into(), "c$".into()]));
+        // No UNC paths.
+        for text in [r"C:\Daten", r"\Daten", "Daten", r"\\?\C:\Daten", r"\\.\COM1", r"\\?\UNCX\a", "", r"\\nas\da:ten", r"\\nas\..\x", r"\\nas?"] {
+            assert_eq!(parts(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_a_unc_path_stands_for() {
+        let place = |t: &str| UncPath::parse(t).unwrap().place();
+        assert_eq!(place(r"\\"), NetPlace::Network);
+        assert_eq!(place(r"\\nas"), NetPlace::Computer);
+        assert_eq!(place(r"\\nas\daten"), NetPlace::Share);
+        assert_eq!(place(r"\\nas\daten\fotos"), NetPlace::Inside);
+        let unc = UncPath::parse("//nas/daten/fotos/").unwrap();
+        assert_eq!((unc.server(), unc.share()), (Some("nas"), Some("daten")));
+        assert_eq!(unc.share_path(), Some(PathBuf::from(r"\\nas\daten")));
+        assert_eq!(unc.path(), PathBuf::from(r"\\nas\daten\fotos"));
+        assert_eq!(UncPath::parse(r"\\nas").unwrap().share_path(), None);
+        assert_eq!(UncPath::parse(r"\\nas").unwrap().path(), PathBuf::from(r"\\nas"));
+    }
+
+    #[test]
+    fn computers_among_the_network_entries() {
+        let found = ["\\\\NAS", "\\\\pc-2", "uuid:1234-5678", "\\\\nas", "\\\\NAS\\Daten", "", "\\\\Alpha", "\\\\Drucker\\HP"].map(String::from);
+        assert_eq!(computer_names(found), ["Alpha", "NAS", "pc-2"]);
+        assert!(is_hidden_share("ADMIN$") && !is_hidden_share("Daten"));
+        assert_eq!(tidy_names(["b", "A", " a ", "", "B"].map(String::from)), ["A", "b"]);
+    }
+
+    #[test]
+    fn network_drives_are_named_like_explorer() {
+        assert_eq!(network_drive_name(r"\\NAS\Daten").as_deref(), Some(r"Daten (\\NAS)"));
+        assert_eq!(network_drive_name(r"\\NAS\Daten\Fotos").as_deref(), Some(r"Fotos (\\NAS\Daten)"));
+        assert_eq!(network_drive_name(r"\\NAS"), None);
+        assert_eq!(network_drive_name(r"C:\Daten"), None);
+    }
+}

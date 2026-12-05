@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::scan::ScanRoot;
+use crate::scan::{OnDemandRoot, ScanRoot};
 
 /// A subfolder as returned by [`list_subdirs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +52,36 @@ impl DriveInfo {
 /// All drives (Windows) or `/` plus mounted volumes (macOS, Linux).
 pub fn drives() -> Vec<DriveInfo> {
     platform::drives()
+}
+
+/// The folders read only when opened: network drives (whole, once opened)
+/// and on Windows the network (one level at a time; see
+/// [`crate::network`]). The startup scan leaves them out.
+pub fn on_demand_roots(drives: &[DriveInfo]) -> Vec<OnDemandRoot> {
+    let mut roots: Vec<OnDemandRoot> = drives
+        .iter()
+        .filter(|d| d.kind == DriveKind::Network)
+        .map(|d| OnDemandRoot { path: d.root.clone(), label: d.label.clone(), shallow: false })
+        .collect();
+    if cfg!(windows) {
+        roots.push(OnDemandRoot { path: PathBuf::from(crate::network::NETWORK), label: "Network".into(), shallow: true });
+    }
+    roots
+}
+
+/// The mount points of network volumes (SMB, AFP, NFS, WebDAV) in what
+/// macOS's `mount` prints: `//user@nas/Daten on /Volumes/Daten (smbfs, …)`.
+pub fn network_mounts(mount_output: &str) -> Vec<PathBuf> {
+    mount_output
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" on ")?;
+            let open = rest.rfind(" (")?;
+            let (point, options) = (&rest[..open], &rest[open + 2..]);
+            let kind = options.split([',', ')']).next()?.trim();
+            matches!(kind, "smbfs" | "afpfs" | "nfs" | "webdav" | "cifs").then(|| PathBuf::from(point))
+        })
+        .collect()
 }
 
 /// The drives the startup scan covers, and the folders it must skip so
@@ -235,6 +265,9 @@ mod platform {
                 DriveKind::Optical => "DVD Drive",
                 _ => "Local Disk",
             };
+            // A network drive is named after what it is connected to:
+            // `Daten (\\NAS)`.
+            let name = if kind == DriveKind::Network { remote_name(&letter).and_then(|r| crate::network::network_drive_name(&r)) } else { name };
             let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| default_name.into());
             drives.push(DriveInfo {
                 root: PathBuf::from(&root),
@@ -247,6 +280,20 @@ mod platform {
             });
         }
         drives
+    }
+
+    /// What the network drive `letter` (`Z:`) is connected to: `\\NAS\Daten`.
+    /// Asks only the local connection list, never the network.
+    fn remote_name(letter: &str) -> Option<String> {
+        use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+        const ERROR_CONNECTION_UNAVAIL: u32 = 1201;
+        let name = wide(letter);
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `name` is NUL-terminated; buffer and length match.
+        let result = unsafe { WNetGetConnectionW(name.as_ptr(), buf.as_mut_ptr(), &mut len) };
+        // Not connected right now, but remembered: the name is there all the same.
+        (result == 0 || result == ERROR_CONNECTION_UNAVAIL).then(|| from_wide(&buf)).filter(|r| !r.is_empty())
     }
 
     /// `subst X: C:\Folder` shows up as `\??\C:\Folder`.
@@ -333,10 +380,19 @@ mod platform {
         };
         let mut drives = vec![drive(PathBuf::from("/"), "/".into())];
         if cfg!(target_os = "macos") {
+            // Network volumes (SMB …) are read only when opened.
+            let network = std::process::Command::new("/sbin/mount")
+                .output()
+                .map(|out| super::network_mounts(&String::from_utf8_lossy(&out.stdout)))
+                .unwrap_or_default();
             // The boot volume also appears in /Volumes as a symlink to `/`;
             // list_subdirs skips symlinks, so it is not listed twice.
             if let Ok(volumes) = super::list_subdirs("/Volumes".as_ref()) {
-                drives.extend(volumes.into_iter().map(|v| drive(PathBuf::from("/Volumes").join(&v.name), v.name)));
+                drives.extend(volumes.into_iter().map(|v| {
+                    let root = PathBuf::from("/Volumes").join(&v.name);
+                    let kind = if network.contains(&root) { DriveKind::Network } else { DriveKind::Fixed };
+                    DriveInfo { kind, ..drive(root, v.name) }
+                }));
             }
         }
         drives
@@ -363,6 +419,40 @@ mod tests {
         assert_eq!(names, [".hidden", "Alpha", "beta", "gamma"]);
         assert!(dirs[0].hidden);
         assert!(!dirs[1].hidden);
+    }
+
+    #[test]
+    fn network_volumes_among_the_mounts() {
+        let output = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
+                      //jan@NAS._smb._tcp.local/Daten on /Volumes/Daten (smbfs, nodev, nosuid, mounted by jan)\n\
+                      /dev/disk4s1 on /Volumes/USB Stick (msdos, local, nodev, nosuid, noowners)\n\
+                      afp_0TQ@nas.local/Fotos on /Volumes/Fotos (afpfs, nodev, nosuid, mounted by jan)\n\
+                      nas:/export on /Volumes/export (nfs)\n\
+                      map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)\n";
+        assert_eq!(network_mounts(output), ["/Volumes/Daten", "/Volumes/Fotos", "/Volumes/export"].map(PathBuf::from));
+        assert!(network_mounts("").is_empty());
+    }
+
+    #[test]
+    fn network_drives_and_the_network_wait_to_be_opened() {
+        let drive = |root: &str, kind| DriveInfo {
+            root: root.into(),
+            label: format!("({root})"),
+            kind,
+            total: None,
+            free: None,
+            subst_of: None,
+            same_volume_as: None,
+        };
+        let drives = [drive("C:\\", DriveKind::Fixed), drive("Z:\\", DriveKind::Network), drive("E:\\", DriveKind::Optical)];
+        let roots = on_demand_roots(&drives);
+        let names: Vec<(&Path, bool)> = roots.iter().map(|r| (r.path.as_path(), r.shallow)).collect();
+        if cfg!(windows) {
+            assert_eq!(names, [(Path::new("Z:\\"), false), (Path::new(r"\\"), true)]);
+        } else {
+            assert_eq!(names, [(Path::new("Z:\\"), false)]);
+        }
+        assert!(!drives[1].scanned());
     }
 
     #[test]

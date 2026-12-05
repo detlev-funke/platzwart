@@ -27,6 +27,12 @@
 //!
 //! Node 0 is a virtual root ("This PC") whose children are the scanned
 //! drives or folders.
+//!
+//! Some folders are read only when opened ([`FsTree::list_on_demand`]):
+//! network drives (then whole, like any drive) and everything in the
+//! network (see [`crate::network`]), where only the folders opened are
+//! read, one level at a time ("shallow"). Until then such a folder is
+//! pending, but nobody waits for it: the folder above it can be complete.
 
 use std::cell::Ref;
 use std::collections::HashMap;
@@ -36,6 +42,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::scan::Listing;
+use crate::network::{NETWORK, UncPath};
 use crate::search::{ExclusionMatcher, Exclusions};
 
 pub type NodeId = u32;
@@ -89,6 +96,12 @@ pub struct Node {
     /// A folder with a `.git` entry: a Git repository (or a worktree or
     /// submodule of one).
     pub repository: bool,
+    /// A folder read only when it is opened, and not read yet (see
+    /// [`FsTree::list_on_demand`]).
+    pub on_demand: bool,
+    /// In the network: its subfolders are read only when opened, one level
+    /// at a time.
+    pub shallow: bool,
     /// Logical size in bytes; for a directory the sum of everything below it
     /// that the exclusions leave visible.
     pub size: u64,
@@ -124,6 +137,11 @@ const REMOVED: u8 = 1;
 const HAS_ERRORS: u8 = 1;
 /// `Folder::flags`: holds a `.git` entry.
 const REPOSITORY: u8 = 2;
+/// `Folder::flags`: read only when asked, and not asked yet.
+const ON_DEMAND: u8 = 4;
+/// `Folder::flags`: its subfolders are read only when asked, one level at a
+/// time (the network).
+const SHALLOW: u8 = 8;
 /// `Row::folder` of files and links.
 const NO_FOLDER: u32 = u32::MAX;
 
@@ -161,7 +179,7 @@ struct Folder {
     /// Newest modification of anything below it, like `Row::modified`.
     newest: u32,
     state: DirState,
-    /// [`HAS_ERRORS`], [`REPOSITORY`].
+    /// [`HAS_ERRORS`], [`REPOSITORY`], [`ON_DEMAND`], [`SHALLOW`].
     flags: u8,
 }
 
@@ -309,6 +327,17 @@ impl FsTree {
     /// A tree with the virtual root and one pending directory per scan root.
     /// Root `i` gets directory token `i`.
     pub fn new<'a>(roots: impl IntoIterator<Item = (&'a Path, &'a str)>) -> Self {
+        Self::with_on_demand(roots, [])
+    }
+
+    /// Like [`FsTree::new`], and after the roots more top-level folders
+    /// that are read only when opened (see [`FsTree::list_on_demand`]):
+    /// network drives, the network. Those with `true` are shallow: their
+    /// folders are read one level at a time, each when it is opened.
+    pub fn with_on_demand<'a>(
+        roots: impl IntoIterator<Item = (&'a Path, &'a str)>,
+        on_demand: impl IntoIterator<Item = (&'a Path, &'a str, bool)>,
+    ) -> Self {
         let mut tree = Self {
             rows: Vec::new(),
             folders: Vec::new(),
@@ -330,14 +359,177 @@ impl FsTree {
             tree.tokens.push(id);
             tree.labels.push(label.to_string());
         }
+        let scanned = tree.rows.len() as u32 - first;
+        tree.next_token.store(scanned, Ordering::Relaxed);
+        for (path, label, shallow) in on_demand {
+            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0, 0);
+            tree.folder_mut(id).flags |= if shallow { ON_DEMAND | SHALLOW } else { ON_DEMAND };
+            tree.labels.push(label.to_string());
+        }
         let count = tree.rows.len() as u32 - first;
-        tree.next_token.store(count, Ordering::Relaxed);
         let root = &mut tree.folders[0];
         root.first_child = first;
         root.child_count = count;
-        root.pending_subdirs = count;
-        root.state = if count == 0 { DirState::Complete } else { DirState::Listed };
+        root.pending_subdirs = scanned;
+        root.state = if scanned == 0 { DirState::Complete } else { DirState::Listed };
         tree
+    }
+
+    /// The token under which the folder `id` is to be listed now – one that
+    /// is read only when opened, and not yet (see [`Node::on_demand`]). From
+    /// now on the folders above it wait for it. `None` for anything else.
+    pub fn list_on_demand(&mut self, id: NodeId) -> Option<DirToken> {
+        let folder = self.folder(id)?;
+        if folder.state != DirState::Pending
+            || folder.flags & ON_DEMAND == 0
+            || self.ancestors_and_self(id).any(|a| self.row(a).removed())
+        {
+            return None;
+        }
+        self.folder_mut(id).flags &= !ON_DEMAND;
+        self.wait_for(id);
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        self.point_token(token, id);
+        self.version += 1;
+        self.structure += 1;
+        Some(token)
+    }
+
+    /// Adds the folders `names` to the folder `parent` – each read only when
+    /// opened (see [`FsTree::list_on_demand`]), shallow if `parent` is –;
+    /// names already there stay as they are. A `parent` not read yet counts
+    /// as read now. Something new needs a new block of rows: the entries
+    /// already there move along (see [`FsTree::moved`]). Returns the node of
+    /// each name. For the computers of the network and their shares; not for
+    /// the virtual root.
+    pub fn add_on_demand(&mut self, parent: NodeId, names: &[String]) -> Vec<NodeId> {
+        let Some(folder) = self.folder(parent).copied() else { return Vec::new() };
+        if parent == 0 || self.ancestors_and_self(parent).any(|a| self.row(a).removed()) {
+            return Vec::new();
+        }
+        let mut changed = folder.state == DirState::Pending;
+        if folder.state == DirState::Pending {
+            if folder.flags & ON_DEMAND != 0 {
+                // Nobody waits for it.
+                let f = self.folder_mut(parent);
+                f.flags &= !ON_DEMAND;
+                f.state = DirState::Complete;
+            } else {
+                // Its listing was asked for: the folders above wait for it.
+                self.folder_mut(parent).state = DirState::Listed;
+                self.complete(parent);
+            }
+        }
+        let mut seen: std::collections::HashSet<String> = self.live_children(parent).map(|c| name_key(self.name(c))).collect();
+        let fresh: Vec<&String> = names.iter().filter(|n| !n.is_empty() && seen.insert(name_key(n))).collect();
+        if !fresh.is_empty() {
+            changed = true;
+            if self.moved.len() > MOVES_KEPT {
+                self.moved.clear();
+            }
+            let old: Vec<NodeId> = self.live_children(parent).collect();
+            let first = self.rows.len() as NodeId;
+            grow(&mut self.rows, old.len() + fresh.len());
+            for child in old {
+                self.move_row(child);
+            }
+            let shallow = folder.flags & SHALLOW;
+            let added: Vec<NodeId> = fresh
+                .into_iter()
+                .map(|name| {
+                    let id = self.push(parent, name, NodeKind::Dir, 0, 0, 0);
+                    self.folder_mut(id).flags |= ON_DEMAND | shallow;
+                    id
+                })
+                .collect();
+            let count = self.rows.len() as u32 - first;
+            let f = self.folder_mut(parent);
+            f.first_child = first;
+            f.child_count = count;
+            // Each lens: what it leaves out; the rest counts as folders above.
+            let Self { rows, names, lenses, .. } = self;
+            for lens in kept(lenses) {
+                let parent_hidden = lens.hides(parent);
+                let mut dirs = 0;
+                for &child in &added {
+                    if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, &rows[child as usize]), true, 0)) {
+                        lens.hide(child);
+                    } else {
+                        dirs += 1;
+                    }
+                }
+                if dirs > 0 {
+                    lens.change(rows, parent, (0, 0, dirs), false);
+                }
+            }
+        }
+        if changed {
+            self.version += 1;
+            self.structure += 1;
+        }
+        let children: HashMap<String, NodeId> = self.live_children(parent).map(|c| (name_key(self.name(c)), c)).collect();
+        names.iter().filter_map(|n| children.get(&name_key(n)).copied()).collect()
+    }
+
+    /// The network's folder (see [`crate::network`]), if the tree has one.
+    pub fn network(&self) -> Option<NodeId> {
+        self.folders[0].children().find(|&top| self.name(top) == NETWORK)
+    }
+
+    /// How deep `id` lies in the network: 0 for the network itself, 1 for
+    /// a computer, 2 for a share, more for the folders on it. `None` outside.
+    pub fn network_depth(&self, id: NodeId) -> Option<usize> {
+        let network = self.network()?;
+        self.ancestors_and_self(id).position(|a| a == network)
+    }
+
+    /// Copies the entry `old` to a new row at the end of the table; its old
+    /// row counts as removed, [`FsTree::moved`] tells where it went. What lies
+    /// below it, and a listing still to come for it, follow it.
+    fn move_row(&mut self, old: NodeId) -> NodeId {
+        let new = self.rows.len() as NodeId;
+        let row = self.rows[old as usize];
+        self.rows.push(row);
+        self.rows[old as usize].flags |= REMOVED;
+        self.moved.insert(old, new);
+        if let Some(folder) = self.folder(new).copied() {
+            for below in folder.children() {
+                self.rows[below as usize].parent = new;
+            }
+            // Its listing is still to come: under the new row. (Folders read
+            // only on demand have no listing coming.)
+            if folder.state == DirState::Pending
+                && folder.flags & ON_DEMAND == 0
+                && let Some(token) = self.tokens.iter().rposition(|&t| t == old)
+            {
+                self.tokens[token] = new;
+            }
+        }
+        for lens in kept(&mut self.lenses) {
+            if lens.hides(old) {
+                lens.hide(new);
+            }
+        }
+        new
+    }
+
+    /// Every folder above `id` waits for it (again): counts it as not
+    /// complete, and those that were complete are not any more.
+    fn wait_for(&mut self, id: NodeId) {
+        let mut child = id;
+        loop {
+            let parent = self.row(child).parent;
+            if parent == NO_NODE {
+                break;
+            }
+            let p = self.folder_mut(parent);
+            p.pending_subdirs += 1;
+            if p.state != DirState::Complete {
+                break;
+            }
+            p.state = DirState::Listed;
+            child = parent;
+        }
     }
 
     fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64, created: i64) -> NodeId {
@@ -419,17 +611,24 @@ impl FsTree {
         let count = listing.entries.len() as u32;
         grow(&mut self.rows, listing.entries.len());
         let (mut subdirs, mut repository, mut newest) = (0u32, false, 0u32);
+        let shallow = self.folder(id).map_or(0, |f| f.flags & SHALLOW);
         for entry in listing.entries {
             repository |= entry.name == ".git";
             let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
             newest = newest.max(stamp(entry.modified));
-            if let Some(token) = entry.subdir {
-                let ix = token as usize;
-                if self.tokens.len() <= ix {
-                    self.tokens.resize(ix + 1, NO_NODE);
+            match entry.subdir {
+                Some(token) => {
+                    let ix = token as usize;
+                    if self.tokens.len() <= ix {
+                        self.tokens.resize(ix + 1, NO_NODE);
+                    }
+                    self.tokens[ix] = child;
+                    subdirs += 1;
                 }
-                self.tokens[ix] = child;
-                subdirs += 1;
+                // A folder no listing comes for (a shallow listing): read
+                // when it is opened.
+                None if entry.kind == NodeKind::Dir => self.folder_mut(child).flags |= ON_DEMAND | shallow,
+                None => {}
             }
         }
 
@@ -690,24 +889,12 @@ impl FsTree {
         let f = self.folder_mut(id);
         f.first_child = 0;
         f.child_count = 0;
-        f.flags = 0;
+        // In the network it stays shallow.
+        f.flags &= SHALLOW;
         f.state = DirState::Pending;
 
         // Every ancestor that was complete waits for this directory again.
-        let mut child = id;
-        loop {
-            let parent = self.row(child).parent;
-            if parent == NO_NODE {
-                break;
-            }
-            let p = self.folder_mut(parent);
-            p.pending_subdirs += 1;
-            if p.state != DirState::Complete {
-                break;
-            }
-            p.state = DirState::Listed;
-            child = parent;
-        }
+        self.wait_for(id);
 
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let ix = token as usize;
@@ -788,30 +975,11 @@ impl FsTree {
             let count = listing.entries.len() as u32;
             grow(&mut self.rows, listing.entries.len());
             let (mut subdirs, mut fresh) = (0u32, Vec::new());
+            let shallow = self.folder(id).map_or(0, |f| f.flags & SHALLOW);
             for (entry, child) in listing.entries.iter().zip(&continues) {
                 match *child {
                     Some(old) => {
-                        let new = self.rows.len() as NodeId;
-                        let row = self.rows[old as usize];
-                        self.rows.push(row);
-                        self.rows[old as usize].flags |= REMOVED;
-                        self.moved.insert(old, new);
-                        if let Some(folder) = self.folder(new).copied() {
-                            for below in folder.children() {
-                                self.rows[below as usize].parent = new;
-                            }
-                            // Its listing is still to come: under the new row.
-                            if folder.state == DirState::Pending
-                                && let Some(token) = self.tokens.iter().rposition(|&t| t == old)
-                            {
-                                self.tokens[token] = new;
-                            }
-                        }
-                        for lens in kept(&mut self.lenses) {
-                            if lens.hides(old) {
-                                lens.hide(new);
-                            }
-                        }
+                        let new = self.move_row(old);
                         continued.push((entry, new));
                     }
                     None => {
@@ -821,6 +989,10 @@ impl FsTree {
                             Some(token) => {
                                 self.point_token(token, new);
                                 subdirs += 1;
+                            }
+                            // In the network: read when it is opened.
+                            None if entry.kind == NodeKind::Dir && shallow != 0 => {
+                                self.folder_mut(new).flags |= ON_DEMAND | shallow;
                             }
                             // Known when it was read, gone from here since: what
                             // lies below is not known (F5 reads it).
@@ -864,20 +1036,7 @@ impl FsTree {
             // complete.
             if subdirs > 0 && folder.state == DirState::Complete {
                 folder.state = DirState::Listed;
-                let mut child = id;
-                loop {
-                    let parent = self.row(child).parent;
-                    if parent == NO_NODE {
-                        break;
-                    }
-                    let p = self.folder_mut(parent);
-                    p.pending_subdirs += 1;
-                    if p.state != DirState::Complete {
-                        break;
-                    }
-                    p.state = DirState::Listed;
-                    child = parent;
-                }
+                self.wait_for(id);
             }
         }
 
@@ -1010,6 +1169,8 @@ impl FsTree {
             removed: row.removed(),
             hidden: lens.hides(id),
             repository: false,
+            on_demand: false,
+            shallow: false,
             size: row.size,
             files: 0,
             dirs: 0,
@@ -1024,6 +1185,8 @@ impl FsTree {
             node.state = f.state;
             node.has_errors = f.flags & HAS_ERRORS != 0;
             node.repository = f.flags & REPOSITORY != 0;
+            node.on_demand = f.flags & ON_DEMAND != 0;
+            node.shallow = f.flags & SHALLOW != 0;
             node.size = t.size;
             node.files = u64::from(t.files);
             node.dirs = u64::from(t.dirs);
@@ -1099,8 +1262,20 @@ impl FsTree {
     /// The node for a path, if that part of the tree has been listed (and
     /// `lens` leaves it in). Compares case-insensitively on Windows and macOS.
     fn find_path_in(&self, lens: LensId, path: &Path) -> Option<NodeId> {
+        // `\\server\share\…` lies in the network: computer, share, folders.
+        let network = self.network();
+        if let Some(network) = network
+            && let Some(unc) = UncPath::parse(&path.to_string_lossy())
+        {
+            let mut id = network;
+            for part in unc.parts() {
+                id = self.live_children_in(lens, id).find(|&c| names_equal(self.name(c), part))?;
+            }
+            return Some(id);
+        }
         let (mut id, rest) = self.folders[0]
             .children()
+            .filter(|&top| Some(top) != network)
             .filter_map(|top| strip_prefix(path, Path::new(self.name(top))).map(|r| (top, r)))
             .min_by_key(|(_, rest)| rest.len())?;
         for part in rest {
@@ -1161,6 +1336,16 @@ impl<'a> TreeView<'a> {
 
     pub fn find_path(&self, path: &Path) -> Option<NodeId> {
         self.tree.find_path_in(self.lens, path)
+    }
+
+    /// See [`FsTree::network`].
+    pub fn network(&self) -> Option<NodeId> {
+        self.tree.network()
+    }
+
+    /// See [`FsTree::network_depth`].
+    pub fn network_depth(&self, id: NodeId) -> Option<usize> {
+        self.tree.network_depth(id)
     }
 
     /// See [`FsTree::moved`].
@@ -1590,5 +1775,134 @@ mod tests {
         tree.update_file(alt, 7, 1_800_000_000);
         assert_eq!((tree.node(alt).size, tree.node(alt).newest), (7, 1_800_000_000));
         assert_eq!(tree.node(0).size, 8);
+    }
+
+    /// Network drives and the network wait to be opened; the network's
+    /// computers and shares come in by name (with the computers already
+    /// there moving along), its folders one level at a time, and UNC paths
+    /// find them – with the totals adding up, with and without exclusions.
+    #[test]
+    fn the_network_is_read_when_opened() {
+        use crate::search::Exclusions;
+        const OWN: LensId = 1;
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let system = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::with_on_demand(
+            [(Path::new(system), "System")],
+            [(Path::new("Z:\\"), "(Z:) Daten (\\\\NAS)", false), (Path::new(NETWORK), "Network", true)],
+        );
+        tree.set_exclusions(OWN, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        let (drive, network) = (2, 3);
+        assert_eq!(tree.network(), Some(network));
+        assert_eq!((tree.display_name(drive), tree.display_name(network)), ("(Z:) Daten (\\\\NAS)", "Network"));
+        let z = tree.node(drive);
+        assert!(z.on_demand && !z.shallow && z.state == DirState::Pending);
+        assert!(tree.node(network).on_demand && tree.node(network).shallow);
+        // Only the scanned drive is waited for.
+        tree.apply(Listing { token: 0, entries: vec![file("f", 1)], errors: 0, relist: false });
+        assert!(tree.is_complete());
+
+        // Computers by name: the network counts as read now.
+        let found = tree.add_on_demand(network, &names(&["NAS", "pc"]));
+        assert_eq!(found.len(), 2);
+        assert!(!tree.node(network).on_demand && tree.node(network).is_complete());
+        let nas = found[0];
+        assert!(tree.node(nas).on_demand && tree.node(nas).shallow && tree.node(nas).state == DirState::Pending);
+        assert_eq!(tree.node(network).dirs, 2);
+        // One more (the case of known names does not count): the others move.
+        let version = tree.structure_version();
+        let again = tree.add_on_demand(network, &names(&["nas", "Alpha"]));
+        assert!(tree.structure_version() > version);
+        let moved = tree.moved(nas).expect("NAS moved along");
+        assert_eq!(again[0], moved);
+        assert_eq!(tree.name(moved), "NAS");
+        assert!(tree.node(nas).removed && !tree.node(moved).removed);
+        assert_eq!(tree.live_children(network).count(), 3);
+        assert_eq!(tree.node(network).dirs, 3);
+        // Nothing new: nothing changes.
+        let version = tree.structure_version();
+        assert_eq!(tree.add_on_demand(network, &names(&["ALPHA"])), [again[1]]);
+        assert_eq!(tree.structure_version(), version);
+        let nas = moved;
+
+        // Its shares, then one of them opened: the folders above wait for it.
+        let shares = tree.add_on_demand(nas, &names(&["Daten", "Fotos"]));
+        let daten = shares[0];
+        assert!(tree.node(nas).is_complete() && tree.is_complete());
+        let token = tree.list_on_demand(daten).expect("read now");
+        assert_eq!(tree.list_on_demand(daten), None, "asked for already");
+        assert!(!tree.node(daten).on_demand && !tree.is_complete());
+        assert_eq!(tree.node(network).state, DirState::Listed);
+        // Its own entries; its folder waits to be opened in turn.
+        let entries = vec![
+            Entry { name: "Sub".into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None },
+            file("a.txt", 5),
+            file("x.log", 7),
+        ];
+        tree.apply(Listing { token, entries, errors: 0, relist: false });
+        assert!(tree.is_complete());
+        let sub = tree.live_children(daten).find(|&c| tree.name(c) == "Sub").unwrap();
+        assert!(tree.node(sub).on_demand && tree.node(sub).shallow);
+        assert_eq!((tree.node(network).size, tree.node(network).files), (12, 2));
+        assert_eq!(tree.view(OWN).node(network).size, 5);
+
+        // UNC paths, written any way.
+        let at = |p: &str| tree.find_path(Path::new(p));
+        assert_eq!(at(r"\\nas\daten\sub"), Some(sub));
+        assert_eq!(at("//NAS/Daten/"), Some(daten));
+        assert_eq!(at(r"\\?\UNC\nas\fotos"), Some(shares[1]));
+        assert_eq!((at(r"\\NAS"), at(r"\\")), (Some(nas), Some(network)));
+        assert_eq!(at(r"\\nas\nix"), None);
+        assert_eq!(at(r"\\unbekannt"), None);
+        assert_eq!(at(r"\NAS"), None, "not the network");
+        assert_eq!(
+            [network, nas, daten, sub].map(|n| tree.network_depth(n)),
+            [Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(tree.network_depth(1), None);
+        if cfg!(windows) {
+            assert_eq!(tree.path(sub), Path::new(r"\\NAS\Daten\Sub"));
+            assert_eq!(tree.path(nas), Path::new(r"\\NAS"));
+        }
+
+        // The network drive: read whole once opened.
+        let token = tree.list_on_demand(drive).unwrap();
+        tree.apply(Listing { token, entries: vec![dir("inner", 900), file("b", 2)], errors: 0, relist: false });
+        let inner = tree.live_children(drive).next().unwrap();
+        assert!(!tree.node(inner).on_demand, "a listing comes for it");
+        assert!(!tree.is_complete());
+        tree.apply(Listing { token: 900, entries: vec![file("c", 3)], errors: 0, relist: false });
+        assert!(tree.is_complete());
+
+        // Totals counted as they came are those counted anew.
+        let counted = |t: &FsTree, lens: LensId| [0, network, nas, daten, drive].map(|n| {
+            let n = t.view(lens).node(n);
+            (n.size, n.files, n.dirs)
+        });
+        let (all, own) = (counted(&tree, ALL), counted(&tree, OWN));
+        tree.set_exclusions(OWN, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        tree.set_exclusions(OWN, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
+        assert_eq!(counted(&tree, OWN), own);
+        assert_eq!(counted(&tree, ALL), all);
+    }
+
+    /// A share asked for before its computer's shares were found counts it
+    /// as read; the computer's folders above stop waiting once it is there.
+    #[test]
+    fn shares_come_in_while_one_is_read() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut tree = FsTree::with_on_demand([], [(Path::new(NETWORK), "Network", true)]);
+        let network = tree.network().unwrap();
+        let nas = tree.add_on_demand(network, &names(&["NAS"]))[0];
+        let daten = tree.add_on_demand(nas, &names(&["Daten"]))[0];
+        let token = tree.list_on_demand(daten).unwrap();
+        // More shares come while "Daten" is read: it moves, its listing follows.
+        let shares = tree.add_on_demand(nas, &names(&["Archiv", "Daten"]));
+        assert_eq!(shares[1], tree.moved(daten).unwrap());
+        tree.apply(Listing { token, entries: vec![file("a", 4)], errors: 0, relist: false });
+        assert!(tree.node(shares[1]).is_complete() && tree.is_complete());
+        assert_eq!(tree.node(network).size, 4);
+        // The virtual root takes no names.
+        assert!(tree.add_on_demand(0, &names(&["X"])).is_empty());
     }
 }

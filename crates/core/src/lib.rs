@@ -4,6 +4,7 @@
 //! - [`tree`] is the compact index the scan fills, live while it runs. It backs the
 //!   whole UI.
 //! - [`browse`] decides what to scan (all local drives).
+//! - [`network`] takes UNC paths apart: the network, its computers and shares.
 //! - [`search`] finds entries by name or by content; [`content_cache`] keeps
 //!   what it read, compressed, for the next search.
 //! - [`format`] turns sizes and counts into display strings.
@@ -13,6 +14,7 @@
 pub mod browse;
 pub mod content_cache;
 pub mod format;
+pub mod network;
 pub mod photo;
 pub mod rename;
 pub mod scan;
@@ -21,5 +23,5 @@ pub mod tree;
 pub mod treemap;
 pub mod watch;
 
-pub use scan::{Listing, Progress, ScanError, ScanRoot, Scanner, scan};
+pub use scan::{Listing, OnDemandRoot, Progress, ScanError, ScanRoot, Scanner, scan};
 pub use tree::{ALL, DirState, FsTree, LensId, Node, NodeId, NodeKind, TreeView};
