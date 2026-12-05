@@ -1,8 +1,10 @@
-//! Main window: toolbar with address and search, a dock area holding the
-//! panels (Folders, any number of Files, Treemap, Details), and the status
-//! bar.
+//! A window of Platzwart: toolbar with address and search, a dock area
+//! holding the panels (any number of Files, and those of [`PanelKind`]:
+//! Folders, Treemap, Details, Preview, Console), and the status bar.
 //!
-//! All local drives are scanned as soon as the window opens; every panel
+//! It reads the index of the process (see `crate::index`), which all
+//! windows share, through a lens of its own – what its exclusions leave
+//! out. The first window's index starts the scan of all drives; every panel
 //! shows the partial result and grows with it.
 
 use std::cell::Cell;

@@ -1,3 +1,32 @@
+//! platzwart.exe: the app. `main` decides how this start goes, then opens
+//! the first window.
+//!
+//! Ways in:
+//! - `--win-e` ([`win_e::ARG`]): the Win+E helper of before, started at
+//!   sign-in – it starts the helper of its own (`win_e`) and ends.
+//! - `--handover <file>` ([`handover::FLAG`]): "Open as administrator" – this
+//!   one takes over the settings folder, the search, the window of the one
+//!   before; that one ends once the window is open.
+//! - A later start (Win+E, a double click, "Open folder" while Platzwart
+//!   stands in for Explorer): its folder goes to the Platzwart already
+//!   running ([`single_instance`]), which opens a window for it; this one
+//!   ends. Not with administrator rights: that one stays on its own.
+//! - Otherwise: the first Platzwart of the session – it listens for later
+//!   starts and opens a window.
+//!
+//! The layers, from the bottom:
+//! - [`index`]: one per process – the tree of all drives and the scans that
+//!   fill it (`platzwart_core`), shared by every window.
+//! - [`app_window`] opens a window, [`app`] is one: the toolbar, the dock
+//!   and the status bar, and its own lens on the index (what its exclusions
+//!   leave out).
+//! - The panels in the dock ([`app::PanelKind`]): [`files_panel`] (with
+//!   [`file_list`] or [`tiles`]), [`folder_tree`], [`treemap_view`],
+//!   [`details_panel`], [`preview_panel`], [`console_panel`]; and beside
+//!   them [`remote_panel`] (SSH) and [`nearby`] (LocalSend).
+//! - The rest are dialogs, menus and helpers those use; file operations go
+//!   through `platzwart_shell` and [`undo`].
+
 // No console window for release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
