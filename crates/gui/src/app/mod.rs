@@ -500,7 +500,7 @@ impl Platzwart {
                 }
             }),
             cx.subscribe_in(&search_bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
-                SearchBarEvent::Changed { now: true } => this.run_search(cx),
+                SearchBarEvent::Changed { now: true } => this.refresh_filters(cx),
                 SearchBarEvent::Changed { now: false } => this.schedule_search(window, cx),
             }),
             cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {

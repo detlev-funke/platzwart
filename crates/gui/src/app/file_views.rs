@@ -133,7 +133,7 @@ impl Platzwart {
         let lists_in_use =
             !self.exclusion_editor.read(cx).lists().is_empty() || !self.search_bar.read(cx).lists().is_empty();
         if lists_in_use {
-            self.run_search(cx);
+            self.refresh_filters(cx);
         }
         for view in &self.views {
             view.table.update(cx, |_, cx| cx.notify());

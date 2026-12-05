@@ -460,7 +460,7 @@ impl Platzwart {
             Some(scope) if self.search.is_none() => {
                 let scope = find(&scope).unwrap_or_else(|| tree.borrow().root());
                 self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
-                self.run_search(cx);
+                self.refresh_filters(cx);
             }
             // Lists among the exclusions: their files, now all found.
             _ if self.exclusion_editor.read(cx).is_active() => {
@@ -599,10 +599,7 @@ impl Platzwart {
         let count = nodes.len() as u64;
         let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
         self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true });
-        if !self.flat {
-            self.flat = true;
-            self.flat_by_search = true;
-        }
+        self.flat_for_search();
         self.apply_search_filter(cx);
         self.views[ix].table.update(cx, |t, cx| {
             let list = t.delegate_mut();

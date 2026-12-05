@@ -32,7 +32,7 @@ fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
         line.update(cx, |input, cx| input.set_value("strand", window, cx));
         app.search_bar.update(cx, |bar, _| bar.chips.push(Chip { kind: search_chips::parse("*.jpg").expect("a chip"), on: true }));
         app.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
-        app.run_search(cx);
+        app.refresh_filters(cx);
         window.focus(&app.views[app.active].panel.focus_handle(cx), cx);
     });
     cx.run_until_parked();

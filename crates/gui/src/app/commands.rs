@@ -292,7 +292,7 @@ impl Platzwart {
                     self.open_folder(alive, Origin::Other, window, cx);
                 }
             }
-            self.tick(cx);
+            self.pull_tree_changes(cx);
         }
         cx.notify();
     }

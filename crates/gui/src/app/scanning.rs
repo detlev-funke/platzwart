@@ -68,7 +68,7 @@ impl Platzwart {
     pub(super) fn rescan(&mut self, dirs: &[NodeId], cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         self.index.update(cx, |index, _| index.rescan(&tree, dirs));
-        self.tick(cx);
+        self.pull_tree_changes(cx);
     }
 
     /// Follows changes made outside the app in the folders the lists show: a
@@ -237,30 +237,41 @@ impl Platzwart {
             self.network_search = search;
             self.folders.update(cx, |f, cx| f.refresh(cx));
         }
-        let version = tree.borrow().version();
-        if version != self.last_version {
-            self.last_version = version;
-            // Entries came or went: rebuild the lists (a flat one is rebuilt
-            // above, at its own pace). Only sizes changed: just draw again.
-            let rebuild = structure != self.last_structure;
-            self.last_structure = structure;
-            if rebuild {
-                self.folders.update(cx, |f, cx| f.refresh(cx));
-            }
-            for view in &self.views {
-                view.table.update(cx, |t, cx| {
-                    if rebuild && !matches!(t.delegate().mode(), ListMode::Flat(_)) {
-                        t.delegate_mut().rebuild();
-                    }
-                    cx.notify();
-                });
-            }
-            self.treemap.update(cx, |_, cx| cx.notify());
-            self.update_details(cx);
-            busy = true;
-        }
+        busy |= self.pull_tree_changes(cx);
         if busy {
             cx.notify();
         }
+    }
+
+    /// Shows what changed in the index's tree since the last look: entries
+    /// that came or went rebuild the lists (a flat one at its own pace, see
+    /// `tick`) and the folder tree; sizes alone only draw again. Whether
+    /// anything changed. Called by `tick`, and at once after an own change
+    /// (a rescan, a rename, exclusions).
+    pub(super) fn pull_tree_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tree) = self.tree.clone() else { return false };
+        let version = tree.borrow().version();
+        if version == self.last_version {
+            return false;
+        }
+        self.last_version = version;
+        let structure = tree.borrow().structure_version();
+        let rebuild = structure != self.last_structure;
+        self.last_structure = structure;
+        if rebuild {
+            self.folders.update(cx, |f, cx| f.refresh(cx));
+        }
+        for view in &self.views {
+            view.table.update(cx, |t, cx| {
+                if rebuild && !matches!(t.delegate().mode(), ListMode::Flat(_)) {
+                    t.delegate_mut().rebuild();
+                }
+                cx.notify();
+            });
+        }
+        self.treemap.update(cx, |_, cx| cx.notify());
+        self.update_details(cx);
+        cx.notify();
+        true
     }
 }

@@ -239,7 +239,7 @@ impl Platzwart {
                 self.history.push(tr!("Rename").to_string(), undo::moved(vec![(path.clone(), new_path)]));
                 tree.borrow_mut().rename(node, new_name.trim());
                 self.message = Some(tr!("Renamed to “{name}”", name = new_name.trim()).into());
-                self.tick(cx);
+                self.pull_tree_changes(cx);
                 if node == self.current {
                     self.set_address(node, window, cx);
                 }

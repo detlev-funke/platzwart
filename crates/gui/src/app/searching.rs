@@ -7,7 +7,7 @@ impl Platzwart {
     pub(super) fn schedule_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_search = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SEARCH_DELAY).await;
-            this.update(cx, |this, cx| this.run_search(cx)).ok();
+            this.update(cx, |this, cx| this.refresh_filters(cx)).ok();
         }));
     }
 
@@ -36,7 +36,7 @@ impl Platzwart {
         if let Some(tree) = &self.tree {
             tree.set_exclusions(self.exclusions.as_deref());
         }
-        self.tick(cx);
+        self.pull_tree_changes(cx);
     }
 
     /// The exclusions changed (also many times a second while the size
@@ -64,15 +64,32 @@ impl Platzwart {
 
     pub(super) fn apply_exclusions_now(&mut self, cx: &mut Context<Self>) {
         let started = std::time::Instant::now();
-        self.run_search(cx);
+        self.refresh_filters(cx);
         self.exclusions_cost = Some((std::time::Instant::now(), started.elapsed()));
     }
 
-    pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
-        self.pending_search = None;
-        let Some(tree) = self.tree.clone() else { return };
+    /// Everything that filters what is shown, applied anew: the exclusions
+    /// (the editor's), then the search (the search field's).
+    pub(super) fn refresh_filters(&mut self, cx: &mut Context<Self>) {
         let (options, exclusions) = self.search_options(cx);
         self.apply_exclusions(exclusions.clone(), cx);
+        self.run_query(options, &exclusions, cx);
+    }
+
+    /// "Flat" goes on for a search – matches are expected as one list – and
+    /// off again when it is cleared (unless it was switched on by hand).
+    pub(super) fn flat_for_search(&mut self) {
+        if !self.flat {
+            self.flat = true;
+            self.flat_by_search = true;
+        }
+    }
+
+    /// Searches for `options` (no search: ends the one there is), leaving
+    /// out what `exclusions` leave out.
+    fn run_query(&mut self, options: SearchOptions, exclusions: &Exclusions, cx: &mut Context<Self>) {
+        self.pending_search = None;
+        let Some(tree) = self.tree.clone() else { return };
         // `&1` in the search: only the files on those lists.
         let lists = self.search_bar.read(cx).lists();
         let query = match Query::new(&options) {
@@ -92,7 +109,7 @@ impl Platzwart {
         // Contents only with terms; chips alone are a matter of names.
         let active = match &query {
             Some(query) if options.contents && query.has_terms() => {
-                let files: Vec<_> = search::files_below(&tree.borrow(), scope, &exclusions)
+                let files: Vec<_> = search::files_below(&tree.borrow(), scope, exclusions)
                     .into_iter()
                     .filter(|(node, path)| on_lists(*node) && query.accepts_path(path))
                     .collect();
@@ -101,7 +118,7 @@ impl Platzwart {
                 ActiveSearch { scope, hits: Vec::new(), contents: Some(search::search_contents(files, query, content_memory::cache(cx))), summary, from_details: false }
             }
             Some(query) => {
-                let mut hits = search::find_by_name(&tree.borrow(), scope, query, &exclusions, usize::MAX);
+                let mut hits = search::find_by_name(&tree.borrow(), scope, query, exclusions, usize::MAX);
                 hits.retain(|&h| on_lists(h));
                 let summary = trn!(hits.len(), "{n} match in {folder}", "{n} matches in {folder}", folder = scope_name);
                 ActiveSearch { scope, hits, contents: None, summary, from_details: false }
@@ -120,12 +137,7 @@ impl Platzwart {
             }
         };
         self.search = Some(active);
-        // Matches are expected as one list: "Flat" goes on for the search
-        // (and off again when it is cleared, unless switched by hand).
-        if !self.flat {
-            self.flat = true;
-            self.flat_by_search = true;
-        }
+        self.flat_for_search();
         self.apply_search_filter(cx);
     }
 
@@ -214,10 +226,7 @@ impl Platzwart {
             match parked.details.filter(|(scope, ..)| tree_has(*scope)) {
                 Some((scope, hits, summary)) => {
                     self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true });
-                    if !self.flat {
-                        self.flat = true;
-                        self.flat_by_search = true;
-                    }
+                    self.flat_for_search();
                     let (_, exclusions) = self.search_options(cx);
                     self.apply_exclusions(exclusions, cx);
                     self.apply_search_filter(cx);
@@ -227,7 +236,7 @@ impl Platzwart {
                         self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
                     }
                     // Also the exclusions alone (no search: none runs).
-                    self.run_search(cx);
+                    self.refresh_filters(cx);
                 }
             }
             self.message = Some(tr!("Search and filters on again").into());
@@ -247,7 +256,7 @@ impl Platzwart {
         self.search_bar.update(cx, |bar, cx| bar.drop_gone_groups(cx));
         // Groups among the exclusions leave out what they hold now.
         self.exclusion_editor.update(cx, |e, cx| e.groups_changed(cx));
-        self.run_search(cx);
+        self.refresh_filters(cx);
         cx.notify();
     }
 
@@ -268,7 +277,7 @@ impl Platzwart {
     pub(super) fn toggle_flag(&mut self, flag: fn(&mut SearchFlags) -> &mut bool, cx: &mut Context<Self>) {
         self.search_bar.update(cx, |bar, cx| bar.toggle_flag(flag, cx));
         if self.search.is_some() || self.search_bar.read(cx).has_text(cx) {
-            self.run_search(cx);
+            self.refresh_filters(cx);
         }
         cx.notify();
     }
