@@ -266,6 +266,16 @@ impl FilesPanel {
             cx.stop_propagation();
             return;
         }
+        // Ctrl+C / X / V, Del (Shift+Del: for good) and F2, as in the folder
+        // tree: the entry at the cursor – pasting, into the folder shown.
+        if let Some(command) = crate::model::command_for_key(keystroke) {
+            let target = if command == Command::Paste { Some(current_folder) } else { cursor };
+            if let Some(node) = target {
+                self.run(command, node, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let command = match (keystroke.key.as_str(), ctrl) {
             ("a", true) => {
                 self.table.update(cx, |t, cx| {
@@ -282,14 +292,8 @@ impl FilesPanel {
                 });
                 return;
             }
-            ("c", true) => (Command::Copy, cursor),
-            ("x", true) => (Command::Cut, cursor),
-            ("v", true) => (Command::Paste, Some(current_folder)),
             ("backspace", _) => (Command::Up, Some(current_folder)),
             ("enter", _) => (Command::Open, cursor),
-            ("delete", _) if shift => (Command::Delete, cursor),
-            ("delete", _) => (Command::Trash, cursor),
-            ("f2", _) => (Command::Rename, cursor),
             _ => return,
         };
         if let (command, Some(node)) = command {

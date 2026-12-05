@@ -11,7 +11,7 @@
 //! helpers. Each area of its work is a file of its own with an `impl
 //! Platzwart` block: [`file_views`], [`scanning`], [`navigation`],
 //! [`commands`], [`rename_undo`], [`searching`], [`archive`],
-//! [`new_entries`], [`address_bar`], [`settings`], [`docks`], [`layout`],
+//! [`new_entries`], [`address_bar`], [`settings`], [`keys`], [`docks`], [`layout`],
 //! [`panel_kinds`] and [`render`] (with `Render`). The tests are in `tests/`.
 
 use std::cell::Cell;
@@ -83,6 +83,7 @@ mod archive;
 mod commands;
 mod docks;
 mod file_views;
+mod keys;
 mod layout;
 mod navigation;
 mod new_entries;

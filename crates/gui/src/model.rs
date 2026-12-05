@@ -129,6 +129,25 @@ pub enum Command {
     RunProgram(usize),
 }
 
+/// The file command a key stands for – the same in the Files panel and in
+/// the folder tree: Ctrl+C / X / V, Del (Shift+Del: for good) and F2. Ctrl
+/// (or ⌘) counts only without Alt (Ctrl+Alt is AltGr, which types) and
+/// without Shift.
+pub fn command_for_key(keystroke: &Keystroke) -> Option<Command> {
+    let m = keystroke.modifiers;
+    let ctrl = (m.control || m.platform) && !m.alt && !m.shift;
+    let plain = !(m.control || m.platform || m.alt);
+    match keystroke.key.as_str() {
+        "c" if ctrl => Some(Command::Copy),
+        "x" if ctrl => Some(Command::Cut),
+        "v" if ctrl => Some(Command::Paste),
+        "delete" if plain && m.shift => Some(Command::Delete),
+        "delete" if plain => Some(Command::Trash),
+        "f2" if plain && !m.shift => Some(Command::Rename),
+        _ => None,
+    }
+}
+
 /// Runs a [`Command`]; set by the app on the views that offer menus.
 pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
 
@@ -439,7 +458,25 @@ pub fn recency(tree: &TreeView, id: NodeId) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DateGroup, extension};
+    use super::{Command, DateGroup, command_for_key, extension};
+    use gpui_kit::Keystroke;
+
+    /// The same keys mean the same in the Files panel and the folder tree;
+    /// Ctrl with Alt (AltGr) or Shift is no command.
+    #[test]
+    fn keys_for_commands() {
+        let key = |text: &'static str| command_for_key(&Keystroke::parse(text).unwrap());
+        assert_eq!(key("ctrl-c"), Some(Command::Copy));
+        assert_eq!(key("ctrl-x"), Some(Command::Cut));
+        assert_eq!(key("ctrl-v"), Some(Command::Paste));
+        assert_eq!(key("delete"), Some(Command::Trash));
+        assert_eq!(key("shift-delete"), Some(Command::Delete));
+        assert_eq!(key("f2"), Some(Command::Rename));
+        assert_eq!(key("ctrl-shift-c"), None);
+        assert_eq!(key("ctrl-alt-v"), None, "AltGr types");
+        assert_eq!(key("ctrl-delete"), None);
+        assert_eq!(key("c"), None);
+    }
 
     #[test]
     fn date_groups() {

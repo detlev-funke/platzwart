@@ -816,44 +816,7 @@ impl Render for Platzwart {
                 if this.console_focused(window, cx) {
                     return;
                 }
-                let k = &event.keystroke;
-                let ctrl = k.modifiers.control || k.modifiers.platform;
-                // Ctrl+Z undoes the last file operation – unless a text field has
-                // the focus, where it undoes typing.
-                if ctrl && k.key == "z" && !k.modifiers.shift && !this.text_field_focused(window, cx) {
-                    this.undo_last(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                // F5 reads the folder shown again (on "This PC": everything).
-                if k.key == "f5" && !ctrl {
-                    let current = this.current;
-                    if this.tree.as_ref().is_some_and(|t| current == t.borrow().root()) {
-                        this.start_scan(cx);
-                    } else {
-                        this.rescan(&[current], cx);
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if k.modifiers.alt && !ctrl && matches!(k.key.as_str(), "left" | "right" | "up") {
-                    match k.key.as_str() {
-                        "left" => this.go_history(false, window, cx),
-                        "right" => this.go_history(true, window, cx),
-                        _ => this.go_up(window, cx),
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if ctrl && k.key == "n" && k.modifiers.shift {
-                    this.new_entry(NewKind::Folder, window, cx);
-                    cx.stop_propagation();
-                } else if ctrl && k.key == "n" && k.modifiers.alt {
-                    this.new_entry(NewKind::Text, window, cx);
-                    cx.stop_propagation();
-                } else if ctrl && k.key == "n" {
-                    // Like Explorer: another window, on the same folder.
-                    this.open_new_window(window, cx);
+                if this.on_global_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))

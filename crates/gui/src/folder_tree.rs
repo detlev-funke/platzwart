@@ -710,19 +710,7 @@ impl FolderTree {
         let Some(tree) = self.tree.clone() else { return };
         // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: the folder
         // selected, as in the Files panel.
-        let modifiers = event.keystroke.modifiers;
-        let ctrl = (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift;
-        let plain = !(modifiers.control || modifiers.platform || modifiers.alt);
-        let command = match event.keystroke.key.as_str() {
-            "c" if ctrl => Some(Command::Copy),
-            "x" if ctrl => Some(Command::Cut),
-            "v" if ctrl => Some(Command::Paste),
-            "delete" if plain && modifiers.shift => Some(Command::Delete),
-            "delete" if plain => Some(Command::Trash),
-            "f2" if plain && !modifiers.shift => Some(Command::Rename),
-            _ => None,
-        };
-        if let Some(command) = command {
+        if let Some(command) = crate::model::command_for_key(&event.keystroke) {
             if let (Some(node), Some(handler)) = (self.selected_folder(), self.on_command.clone()) {
                 // Deferred: the handler updates other views and may update this one.
                 window.defer(cx, move |window, cx| handler(command, node, window, cx));
