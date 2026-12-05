@@ -1,4 +1,5 @@
-//! The search: the search line and its chips, running it, showing and leaving the results.
+//! The search: running what the search field (`crate::search_bar`) asks
+//! for, showing the matches and leaving them; [Esc] putting it all aside.
 
 use super::*;
 
@@ -11,21 +12,7 @@ impl Platzwart {
     }
 
     pub(super) fn search_options(&self, cx: &App) -> (SearchOptions, Exclusions) {
-        let (extensions, folders) = search_chips::filters(&self.search_chips);
-        let terms = if self.search_expanded {
-            self.search_terms.read(cx).values(cx)
-        } else {
-            vec![self.search_line.read(cx).value().to_string()]
-        };
-        let options = SearchOptions {
-            terms,
-            regex: self.flags.regex,
-            case_sensitive: self.flags.case_sensitive,
-            whole_word: self.flags.whole_word,
-            contents: self.flags.contents,
-            extensions,
-            folders,
-        };
+        let options = self.search_bar.read(cx).options(cx);
         let editor = self.exclusion_editor.read(cx);
         let mut exclusions = editor.exclusions().clone();
         // `&1` among the exclusions: the files on those lists, found in this tree.
@@ -87,7 +74,7 @@ impl Platzwart {
         let (options, exclusions) = self.search_options(cx);
         self.apply_exclusions(exclusions.clone(), cx);
         // `&1` in the search: only the files on those lists.
-        let lists = search_chips::lists(&self.search_chips);
+        let lists = self.search_bar.read(cx).lists();
         let query = match Query::new(&options) {
             Ok(Some(query)) => Some(query),
             Ok(None) if !lists.is_empty() => None,
@@ -197,32 +184,21 @@ impl Platzwart {
     /// Whether a search, a chip, a list from the details panel or the
     /// exclusions restrict what is shown.
     pub(super) fn filters_on(&self, cx: &App) -> bool {
-        let typed = if self.search_expanded {
-            let (terms, typed) = self.search_terms.read(cx).state(cx);
-            !terms.is_empty() || !typed.is_empty()
-        } else {
-            !self.search_line.read(cx).value().is_empty()
-        };
-        typed || !self.search_chips.is_empty() || self.search.is_some() || self.exclusion_editor.read(cx).is_active()
+        self.search_bar.read(cx).is_set(cx) || self.search.is_some() || self.exclusion_editor.read(cx).is_active()
     }
 
     /// [Esc]: the search and all filters off, put aside; [Esc] again (with
     /// none set meanwhile) brings them back, the search where it was.
     pub(super) fn toggle_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filters_on(cx) {
-            let (terms, typed) = self.search_terms.read(cx).state(cx);
             let search = self.search.as_ref();
             self.parked = Some(Parked {
-                line: self.search_line.read(cx).value().to_string(),
-                terms,
-                typed,
-                chips: std::mem::take(&mut self.search_chips),
+                search: self.search_bar.read(cx).snapshot(cx),
                 exclusions_on: self.exclusion_editor.read(cx).is_active(),
                 scope: search.filter(|s| !s.from_details).map(|s| s.scope),
                 details: search.filter(|s| s.from_details).map(|s| (s.scope, s.hits.clone(), s.summary.clone())),
             });
-            self.search_line.update(cx, |input, cx| input.set_value("", window, cx));
-            self.search_terms.update(cx, |terms, cx| terms.clear(window, cx));
+            self.search_bar.update(cx, |bar, cx| bar.clear(window, cx));
             // Off, but kept as they are.
             self.exclusion_editor.update(cx, |e, cx| e.restore_active(false, cx));
             let (_, exclusions) = self.search_options(cx);
@@ -230,9 +206,7 @@ impl Platzwart {
             self.clear_search(cx);
             self.message = Some(tr!("Search and filters off – Esc turns them on again").into());
         } else if let Some(parked) = self.parked.take() {
-            self.search_line.update(cx, |input, cx| input.set_value(parked.line, window, cx));
-            self.search_terms.update(cx, |terms, cx| terms.restore(parked.terms, &parked.typed, window, cx));
-            self.search_chips = parked.chips;
+            self.search_bar.update(cx, |bar, cx| bar.restore(parked.search, window, cx));
             if parked.exclusions_on {
                 self.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
             }
@@ -262,95 +236,15 @@ impl Platzwart {
     }
 
     pub(super) fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_chips.clear();
-        self.search_line.update(cx, |i, cx| i.set_value("", window, cx));
-        self.search_terms.update(cx, |t, cx| t.clear(window, cx));
+        self.search_bar.update(cx, |bar, cx| bar.clear(window, cx));
         // Emits Changed, which runs the (now empty) search.
         self.exclusion_editor.update(cx, |e, cx| e.clear(window, cx));
-    }
-
-    /// Finished words of the search field that are chips (`*.pdf`,
-    /// `folder/`, `@code`) leave the text and become chips.
-    pub(super) fn take_chips(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.search_line.read(cx).value().to_string();
-        let (chips, rest) = search_chips::take_chips(&text, all);
-        if chips.is_empty() {
-            return;
-        }
-        self.put_chips(chips, cx);
-        self.search_line.update(cx, |input, cx| input.set_value(rest, window, cx));
-    }
-
-    /// Typed chips join the field – switched on, if they are there already.
-    pub(super) fn put_chips(&mut self, chips: Vec<ChipKind>, cx: &mut Context<Self>) {
-        if chips.is_empty() {
-            return;
-        }
-        for kind in chips {
-            match self.search_chips.iter_mut().find(|c| c.kind == kind) {
-                Some(chip) => chip.on = true,
-                None => self.search_chips.push(Chip { kind, on: true }),
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn add_chip(&mut self, kind: ChipKind, cx: &mut Context<Self>) {
-        self.put_chips(vec![kind], cx);
-        self.run_search(cx);
-    }
-
-    /// Asks for a name, then saves the switched-on chips as a group of one's
-    /// own; in the field, the group's chip takes their place.
-    pub(super) fn ask_group_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Name of the group")));
-        let weak = cx.entity().downgrade();
-        // Without a name the dialog stays.
-        let save = {
-            let input = input.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let name = input.read(cx).value().trim().to_string();
-                if name.is_empty() {
-                    return;
-                }
-                weak.update(cx, |this, cx| this.save_group(&name, cx)).ok();
-                window.close_dialog(cx);
-            }
-        };
-        let choices = Choices::beside_input(vec![Choice::cancel(tr!("Cancel")), Choice::checked(tr!("Save"), Kind::Plain, save)], 1, cx);
-        let saved: Vec<String> = self.search_chips.iter().filter(|c| c.on).map(|c| c.kind.label()).collect();
-        let saved = saved.join(", ");
-        let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            dialog
-                .title(tr!("Save as group"))
-                .w(px(440.))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(Input::new(&dialog_input))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(saved.clone())),
-                )
-                .choices(&choices, window, cx)
-        });
-        window.focus(&input.focus_handle(cx), cx);
-    }
-
-    pub(super) fn save_group(&mut self, name: &str, cx: &mut Context<Self>) {
-        let on: Vec<ChipKind> = self.search_chips.iter().filter(|c| c.on).map(|c| c.kind.clone()).collect();
-        let Some(group) = search_chips::save_group(name, &on) else { return };
-        let at = self.search_chips.iter().position(|c| c.on).unwrap_or(0);
-        self.search_chips.retain(|c| !c.on && c.kind != group);
-        self.search_chips.insert(at.min(self.search_chips.len()), Chip { kind: group, on: true });
-        self.run_search(cx);
-        cx.notify();
     }
 
     /// The group dialog saved: chips of groups that are gone leave the
     /// search field; the search runs again with what the others hold now.
     pub(super) fn groups_changed(&mut self, cx: &mut Context<Self>) {
-        let names: Vec<String> = search_chips::own_groups().into_iter().map(|g| g.name).collect();
-        self.search_chips.retain(|c| !matches!(&c.kind, ChipKind::Own(name) if !names.contains(name)));
+        self.search_bar.update(cx, |bar, cx| bar.drop_gone_groups(cx));
         // Groups among the exclusions leave out what they hold now.
         self.exclusion_editor.update(cx, |e, cx| e.groups_changed(cx));
         self.run_search(cx);
@@ -369,57 +263,12 @@ impl Platzwart {
         );
     }
 
-    pub(super) fn toggle_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(chip) = self.search_chips.get_mut(ix) {
-            chip.on = !chip.on;
-            self.run_search(cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn remove_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.search_chips.len() {
-            self.search_chips.remove(ix);
-            self.run_search(cx);
-            cx.notify();
-        }
-    }
-
+    /// An option of the search switched: searched again if there is a
+    /// search, or something to search for.
     pub(super) fn toggle_flag(&mut self, flag: fn(&mut SearchFlags) -> &mut bool, cx: &mut Context<Self>) {
-        let value = flag(&mut self.flags);
-        *value = !*value;
-        if self.search.is_some() || !self.search_line.read(cx).value().trim().is_empty() {
+        self.search_bar.update(cx, |bar, cx| bar.toggle_flag(flag, cx));
+        if self.search.is_some() || self.search_bar.read(cx).has_text(cx) {
             self.run_search(cx);
-        }
-        cx.notify();
-    }
-
-    /// A list pasted into the search line (on lines of their own or between
-    /// tabs) opens the search terms, one term per part – the single line
-    /// would glue them together. Spaces alone stay: the line is one term.
-    pub(super) fn paste_into_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !text.trim().contains(['\n', '\r', '\t']) || search_chips::pasted_parts(text, false).len() < 2 {
-            return false;
-        }
-        if !self.search_expanded {
-            self.toggle_expanded(window, cx);
-        }
-        self.search_terms.update(cx, |terms, cx| terms.paste(text, cx))
-    }
-
-    pub(super) fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_expanded = !self.search_expanded;
-        if self.search_expanded {
-            // The single line's text goes over to the terms.
-            let line = self.search_line.read(cx).value().to_string();
-            self.search_terms.update(cx, |t, cx| {
-                t.take_over(&line, window, cx);
-                t.focus(window, cx);
-            });
-            self.search_line.update(cx, |t, cx| t.set_value("", window, cx));
-        } else {
-            let first = self.search_terms.read(cx).first(cx);
-            self.search_line.update(cx, |t, cx| t.set_value(first, window, cx));
         }
         cx.notify();
     }

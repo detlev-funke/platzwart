@@ -28,8 +28,9 @@ fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
     // In "fotos": "strand", pictures only, the exclusions on.
     app.update_in(cx, |app, window, cx| {
         app.open_folder(fotos, Origin::Other, window, cx);
-        app.search_line.update(cx, |input, cx| input.set_value("strand", window, cx));
-        app.search_chips.push(Chip { kind: ChipKind::parse("*.jpg").expect("a chip"), on: true });
+        let line = app.search_bar.read(cx).line.clone();
+        line.update(cx, |input, cx| input.set_value("strand", window, cx));
+        app.search_bar.update(cx, |bar, _| bar.chips.push(Chip { kind: ChipKind::parse("*.jpg").expect("a chip"), on: true }));
         app.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
         app.run_search(cx);
         window.focus(&app.views[app.active].panel.focus_handle(cx), cx);
@@ -38,8 +39,9 @@ fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
     let state = |cx: &mut VisualTestContext| {
         app.read_with(cx, |app, cx| {
             let search = app.search.as_ref().map(|s| (s.scope, s.hits.contains(&strand)));
-            let line = app.search_line.read(cx).value().to_string();
-            (search, line, app.search_chips.len(), app.exclusion_editor.read(cx).is_active(), app.flat)
+            let bar = app.search_bar.read(cx);
+            let line = bar.line.read(cx).value().to_string();
+            (search, line, bar.chips.len(), app.exclusion_editor.read(cx).is_active(), app.flat)
         })
     };
     assert_eq!(state(cx), (Some((fotos, true)), "strand".into(), 1, true, true), "searched, flat");
@@ -67,7 +69,7 @@ fn esc_puts_the_filters_aside_and_back(cx: &mut TestAppContext) {
 
     // And off again, from the search field; with nothing on and
     // nothing aside, Esc does nothing.
-    app.update_in(cx, |app, window, cx| window.focus(&app.search_line.focus_handle(cx), cx));
+    app.update_in(cx, |app, window, cx| window.focus(&app.search_bar.read(cx).line.focus_handle(cx), cx));
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx).0, None);
     app.update(cx, |app, _| app.parked = None);

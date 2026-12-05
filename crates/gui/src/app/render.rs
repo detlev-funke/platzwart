@@ -64,41 +64,42 @@ impl Platzwart {
         }
     }
 
-    /// The search field: the arrow to expand (outside the text field, so it
-    /// works while the field is disabled by the expanded search), a list
-    /// from the details panel, the chips (expanded: with the terms there),
-    /// the text, a magnifier. The options are in the expanded search.
+    /// The search field (`crate::search_bar`): the arrow to expand (outside
+    /// the text field, so it works while the field is disabled by the
+    /// expanded search), a list from the details panel, the chips (expanded:
+    /// with the terms there), the text, a magnifier. The options are in the
+    /// expanded search.
     pub(super) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let focused = self.search_line.focus_handle(cx).is_focused(window);
+        let bar = self.search_bar.clone();
+        let (line, help, expanded, chip_list) = {
+            let b = bar.read(cx);
+            (b.line.clone(), b.help.clone(), b.expanded, b.chips.clone())
+        };
+        let focused = line.focus_handle(cx).is_focused(window);
         let muted = cx.theme().muted_foreground;
         let expand = Button::new("expand")
             .xsmall()
             .ghost()
-            .icon(Icon::new(if self.search_expanded { IconName::ChevronUp } else { IconName::ChevronDown }))
-            .tooltip(if self.search_expanded {
+            .icon(Icon::new(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }))
+            .tooltip(if expanded {
                 tr!("Collapse")
             } else {
                 tr!("Multiple search terms, options, exclusions and file size")
             })
-            .selected(self.search_expanded || self.exclusions.is_some())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx)));
+            .selected(expanded || self.exclusions.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.search_bar.update(cx, |bar, cx| bar.toggle_expanded(window, cx))));
         // The built-in × empties the field (and so ends the search).
-        let this = cx.entity().downgrade();
-        let field = Input::new(&self.search_line).appearance(false).cleanable(true).disabled(self.search_expanded).on_paste(
-            move |item, window, cx| {
-                item.text().is_some_and(|text| this.update(cx, |this, cx| this.paste_into_search(&text, window, cx)).unwrap_or(false))
-            },
-        );
+        let pasted_into = bar.downgrade();
+        let field = Input::new(&line).appearance(false).cleanable(true).disabled(expanded).on_paste(move |item, window, cx| {
+            item.text().is_some_and(|text| pasted_into.update(cx, |bar, cx| bar.paste(&text, window, cx)).unwrap_or(false))
+        });
 
         // Expanded, the chips are in the search terms below.
-        let chips: Vec<AnyElement> = if self.search_expanded {
-            Vec::new()
-        } else {
-            self.search_chips.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect()
-        };
+        let chips: Vec<AnyElement> =
+            if expanded { Vec::new() } else { chip_list.iter().enumerate().map(|(ix, chip)| self.render_chip(ix, chip, cx)).collect() };
         let restriction = self.render_restriction(cx);
         let types = self.render_groups_info(cx);
-        let field_empty = self.search_line.read(cx).value().is_empty();
+        let field_empty = line.read(cx).value().is_empty();
         let wide = !chips.is_empty() || restriction.is_some();
 
         let frame = field_frame(focused, cx)
@@ -113,9 +114,9 @@ impl Platzwart {
                 if event.keystroke.key != "backspace" || !field_empty {
                     return;
                 }
-                if !this.search_chips.is_empty() {
-                    let last = this.search_chips.len() - 1;
-                    this.remove_chip(last, cx);
+                let chips = this.search_bar.read(cx).chips.len();
+                if chips > 0 {
+                    this.search_bar.update(cx, |bar, cx| bar.remove_chip(chips - 1, cx));
                     cx.stop_propagation();
                 } else if this.search.as_ref().is_some_and(|s| s.from_details) {
                     this.clear_search(cx);
@@ -128,9 +129,9 @@ impl Platzwart {
             .child(div().flex_1().min_w(px(60.)).child(field))
             .child(types)
             .child(Icon::new(IconName::Search).small().text_color(muted))
-            .child(self.search_help.clone());
+            .child(help.clone());
         // Up, Down, Enter, Tab and Escape reach the list below first.
-        chip_help::keys(frame, &self.search_help).into_any_element()
+        chip_help::keys(frame, &help).into_any_element()
     }
 
     /// A list from the details panel (the files of a type …) filters like a
@@ -181,7 +182,7 @@ impl Platzwart {
             .content(move |_, _, cx| {
                 let Some(app) = weak.upgrade() else { return div().into_any_element() };
                 let popover = cx.entity().downgrade();
-                let can_save = app.read(cx).search_chips.iter().any(|c| c.on);
+                let can_save = app.read(cx).search_bar.read(cx).chips.iter().any(|c| c.on);
                 let theme = cx.theme().clone();
                 let muted = theme.muted_foreground;
                 let mono = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
@@ -201,7 +202,7 @@ impl Platzwart {
                         .child(div().w(px(110.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name()))
                         .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(group.holds()))
                         .on_click(move |_, window, cx| {
-                            app.update(cx, |this, cx| this.add_chip(group.clone(), cx)).ok();
+                            app.update(cx, |this, cx| this.search_bar.update(cx, |bar, cx| bar.add_chip(group.clone(), cx))).ok();
                             popover.update(cx, |p, cx| p.dismiss(window, cx)).ok();
                         })
                 };
@@ -251,7 +252,7 @@ impl Platzwart {
                                     .disabled(!can_save)
                                     .on_click(move |_, window, cx| {
                                         save_popover.update(cx, |p, cx| p.dismiss(window, cx)).ok();
-                                        save_app.update(cx, |this, cx| this.ask_group_name(window, cx)).ok();
+                                        save_app.update(cx, |this, cx| this.search_bar.update(cx, |bar, cx| bar.ask_group_name(window, cx))).ok();
                                     }),
                             )
                             .child(
@@ -304,7 +305,7 @@ impl Platzwart {
                 gpui_kit::component::tooltip::Tooltip::new(format!("{explain}
 {state}")).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(ix, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.search_bar.update(cx, |bar, cx| bar.toggle_chip(ix, cx))))
             .child(Icon::new(icon).xsmall().text_color(if on { color } else { muted }))
             .child(chip.kind.label())
             .child(
@@ -316,7 +317,7 @@ impl Platzwart {
                     .child("×")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.remove_chip(ix, cx);
+                        this.search_bar.update(cx, |bar, cx| bar.remove_chip(ix, cx));
                     })),
             )
             .into_any_element()
@@ -327,10 +328,12 @@ impl Platzwart {
     /// field of chips like the exclusions beside them, the options below.
     pub(super) fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // The search field's chips are shown with the terms.
-        let chips = self.search_chips.clone();
-        self.search_terms.update(cx, |t, cx| t.set_chips(&chips, cx));
+        let (chips, terms, flags) = {
+            let bar = self.search_bar.read(cx);
+            (bar.chips.clone(), bar.terms.clone(), bar.flags)
+        };
+        terms.update(cx, |t, cx| t.set_chips(&chips, cx));
         let theme = cx.theme().clone();
-        let flags = self.flags;
         let option = |id: &'static str, icon: IconName, text: &'static str, on: bool| {
             // Outlined, so they read as buttons; switched on they are filled.
             Button::new(id).xsmall().outline().icon(Icon::new(icon)).label(text).selected(on)
@@ -364,7 +367,7 @@ impl Platzwart {
                             .flex_1()
                             .min_w(px(260.))
                             .gap_3()
-                            .child(self.search_terms.clone())
+                            .child(terms.clone())
                             .child(options),
                     )
                     .child(div().flex_1().min_w(px(360.)).child(self.exclusion_editor.clone())),
@@ -420,7 +423,7 @@ impl Platzwart {
             .child(search);
 
         v_flex()
-            .when(!self.search_expanded, |this| this.border_b_1())
+            .when(!self.search_bar.read(cx).expanded, |this| this.border_b_1())
             .border_color(theme.border)
             .child(top)
             .child(commands)
@@ -772,7 +775,7 @@ impl Render for Platzwart {
         let exclusions_note = self.exclusions.as_ref().map(|_| tr!("Exclusions active"));
 
         let toolbar = self.render_toolbar(window, cx);
-        let search_card = self.search_expanded.then(|| self.render_search_card(cx));
+        let search_card = self.search_bar.read(cx).expanded.then(|| self.render_search_card(cx));
         let status_bar = h_flex()
             .px_3()
             .py_1()

@@ -326,20 +326,9 @@ impl Platzwart {
     pub(super) fn handover(&self, window: &Window, cx: &App) -> Handover {
         let tree = self.tree.as_ref().map(|t| t.borrow());
         let folder = |node: NodeId| tree.as_ref().filter(|t| node != t.root()).map(|t| t.path(node));
-        let (terms, typed) = self.search_terms.read(cx).state(cx);
-        let search = handover::Search {
-            line: self.search_line.read(cx).value().to_string(),
-            expanded: self.search_expanded,
-            terms,
-            typed,
-            chips: self.search_chips.iter().map(|c| (c.kind.label(), c.on)).collect(),
-            regex: self.flags.regex,
-            case_sensitive: self.flags.case_sensitive,
-            whole_word: self.flags.whole_word,
-            contents: self.flags.contents,
-            // A list from the details panel is no search to repeat.
-            scope: self.search.as_ref().filter(|s| !s.from_details).map(|s| folder(s.scope)),
-        };
+        // A list from the details panel is no search to repeat.
+        let scope = self.search.as_ref().filter(|s| !s.from_details).map(|s| folder(s.scope));
+        let search = self.search_bar.read(cx).snapshot(cx).to_handover(scope);
         let views = self
             .views
             .iter()
@@ -390,17 +379,8 @@ impl Platzwart {
     /// scan has found them, the way back and the search once it is done.
     pub fn take_over(&mut self, handover: Handover, window: &mut Window, cx: &mut Context<Self>) {
         let search = handover.search;
-        self.flags = SearchFlags {
-            regex: search.regex,
-            case_sensitive: search.case_sensitive,
-            whole_word: search.whole_word,
-            contents: search.contents,
-        };
-        self.search_expanded = search.expanded;
-        self.search_line.update(cx, |input, cx| input.set_value(search.line.clone(), window, cx));
-        self.search_terms.update(cx, |terms, cx| terms.restore(search.terms, &search.typed, window, cx));
-        self.search_chips =
-            search.chips.iter().filter_map(|(label, on)| ChipKind::parse(label).map(|kind| Chip { kind, on: *on })).collect();
+        let snapshot = SearchSnapshot::from_handover(&search);
+        self.search_bar.update(cx, |bar, cx| bar.restore(snapshot, window, cx));
         if handover.exclusions_on {
             // Quietly: told, the app would search at once – in a tree
             // just begun.
@@ -532,7 +512,8 @@ impl Platzwart {
         window.set_window_title(&format!("{text} – Platzwart"));
         self.address.update(cx, |input, cx| input.set_value(text, window, cx));
         let name = crate::model::display_name(&tree.borrow(), node).to_string();
-        self.search_line.update(cx, |input, cx| input.set_placeholder(tr!("Search {name}", name = name), window, cx));
+        let line = self.search_bar.read(cx).line.clone();
+        line.update(cx, |input, cx| input.set_placeholder(tr!("Search {name}", name = name), window, cx));
     }
 
     pub(super) fn go_to_typed_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {

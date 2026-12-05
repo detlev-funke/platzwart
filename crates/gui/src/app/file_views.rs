@@ -131,7 +131,7 @@ impl Platzwart {
         }
         // Lists searched for or left out: that follows.
         let lists_in_use =
-            !self.exclusion_editor.read(cx).lists().is_empty() || !search_chips::lists(&self.search_chips).is_empty();
+            !self.exclusion_editor.read(cx).lists().is_empty() || !self.search_bar.read(cx).lists().is_empty();
         if lists_in_use {
             self.run_search(cx);
         }

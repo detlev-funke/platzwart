@@ -82,6 +82,7 @@ mod overview;
 mod photos;
 mod zoom;
 mod chip_help;
+mod search_bar;
 mod search_chips;
 mod search_terms;
 mod shell;

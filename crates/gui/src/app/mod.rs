@@ -43,7 +43,7 @@ use platzwart_shell::{FileOp, OpUi};
 use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
-use crate::search_terms::{SearchTerms, SearchTermsEvent};
+use crate::search_bar::{SearchBar, SearchBarEvent, SearchFlags, SearchSnapshot};
 use crate::console_panel::{self, ConsoleEvent, ConsolePanel};
 use crate::i18n;
 use crate::tiles;
@@ -63,8 +63,8 @@ use crate::panels::{self, PanelFrame};
 use crate::rename_panel::{RenameEvent, RenamePanel};
 use crate::content_memory;
 use crate::explorer_menu;
-use crate::chip_help::{self, ChipHelp, ChipHelpEvent};
-use crate::search_chips::{self, Chip, ChipKind};
+use crate::chip_help;
+use crate::search_chips::{Chip, ChipKind};
 use gpui_kit::component::popover::Popover;
 use crate::undo;
 use crate::shell;
@@ -152,14 +152,6 @@ enum Origin {
     Other,
 }
 
-#[derive(Clone, Copy, Default)]
-struct SearchFlags {
-    regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
-    contents: bool,
-}
-
 struct ActiveSearch {
     scope: NodeId,
     hits: Vec<NodeId>,
@@ -208,10 +200,8 @@ impl PanelButtons {
 /// What [Esc] put aside: the search and the filters (see
 /// `Platzwart::toggle_filters`).
 struct Parked {
-    line: String,
-    terms: Vec<(String, bool)>,
-    typed: String,
-    chips: Vec<Chip>,
+    /// What the search field held.
+    search: SearchSnapshot,
     exclusions_on: bool,
     /// The search ran in this folder.
     scope: Option<NodeId>,
@@ -245,16 +235,9 @@ pub struct Platzwart {
     on_drop: DropHandler,
 
     address: Entity<InputState>,
-    search_line: Entity<InputState>,
-    /// The search terms of the expanded search.
-    search_terms: Entity<SearchTerms>,
+    /// The search field: what is typed, its chips and options.
+    search_bar: Entity<SearchBar>,
     exclusion_editor: Entity<ExclusionEditor>,
-    flags: SearchFlags,
-    search_expanded: bool,
-    /// Chips in the search field: extensions, folders, type groups.
-    search_chips: Vec<Chip>,
-    /// The typing help below the search field.
-    search_help: Entity<ChipHelp>,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
     /// A freshly created entry to select once the rescan has listed it.
@@ -348,9 +331,7 @@ impl Platzwart {
         // The pictures of the programs added to the context menu.
         crate::menu_custom::load_pictures(cx);
         let address =cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Path")));
-        let search_line = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search (* and ? allowed)")));
-        let search_help = cx.new(|cx| ChipHelp::new(&search_line, chip_help::Field::Search, 440., window, cx));
-        let search_terms = cx.new(|cx| SearchTerms::new(window, cx));
+        let search_bar = cx.new(|cx| SearchBar::new(window, cx));
         let exclusion_editor = cx.new(|cx| ExclusionEditor::remembered(window, cx));
         exclusion_editor.update(cx, |e, _| e.set_offers_reset(true));
         let initial_exclusions = {
@@ -517,35 +498,13 @@ impl Platzwart {
                     this.select_in_list(node, cx);
                 }
             }),
-            cx.subscribe_in(&search_line, window, |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    this.take_chips(false, window, cx);
-                    this.schedule_search(window, cx);
-                }
-                InputEvent::PressEnter { .. } => {
-                    this.take_chips(true, window, cx);
-                    this.run_search(cx);
-                }
-                _ => {}
-            }),
-            cx.subscribe_in(&search_terms, window, |this, _, event: &SearchTermsEvent, window, cx| match event {
-                SearchTermsEvent::Changed { now: true } => this.run_search(cx),
-                SearchTermsEvent::Changed { now: false } => this.schedule_search(window, cx),
-                // `@code`, `*.pdf` and `folder/` there are the search field's chips.
-                SearchTermsEvent::Chip(kind) => this.add_chip(kind.clone(), cx),
-                SearchTermsEvent::ToggleChip(ix) => this.toggle_chip(*ix, cx),
-                SearchTermsEvent::RemoveChip(ix) => this.remove_chip(*ix, cx),
+            cx.subscribe_in(&search_bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
+                SearchBarEvent::Changed { now: true } => this.run_search(cx),
+                SearchBarEvent::Changed { now: false } => this.schedule_search(window, cx),
             }),
             cx.subscribe_in(&exclusion_editor, window, |this, _, event: &ExclusionEditorEvent, window, cx| match event {
                 ExclusionEditorEvent::Changed => this.exclusions_changed(cx),
                 ExclusionEditorEvent::Reset => this.reset_search(window, cx),
-            }),
-            // A suggestion taken below the search field becomes a chip.
-            cx.subscribe(&search_help, |this, _, event: &ChipHelpEvent, cx| {
-                let ChipHelpEvent::Pick(pick) = event;
-                if let Some(kind) = ChipKind::parse(&pick.typed) {
-                    this.add_chip(kind, cx);
-                }
             }),
             // LocalSend is shared by all windows: what concerns none in
             // particular is for the one in front only; what a send brings, for
@@ -642,13 +601,8 @@ impl Platzwart {
             on_command,
             on_drop,
             address,
-            search_line,
-            search_terms,
+            search_bar,
             exclusion_editor,
-            flags: SearchFlags::default(),
-            search_expanded: false,
-            search_chips: Vec::new(),
-            search_help,
             search: None,
             pending_search: None,
             dock,

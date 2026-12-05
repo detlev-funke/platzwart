@@ -21,19 +21,22 @@ fn a_pasted_list_becomes_search_terms(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
     let (app, mut cx) = app_in_window(cx, tree);
     let cx = &mut cx;
-    app.update_in(cx, |app, window, cx| window.focus(&app.search_line.focus_handle(cx), cx));
+    app.update_in(cx, |app, window, cx| window.focus(&app.search_bar.read(cx).line.focus_handle(cx), cx));
 
     paste(cx, "zwei worte");
     app.read_with(cx, |app, cx| {
-        assert!(!app.search_expanded);
-        assert_eq!(app.search_line.read(cx).value(), "zwei worte");
+        assert!(!app.search_bar.read(cx).expanded);
+        assert_eq!(app.search_bar.read(cx).line.read(cx).value(), "zwei worte");
     });
 
-    app.update_in(cx, |app, window, cx| app.search_line.update(cx, |i, cx| i.set_value("", window, cx)));
+    app.update_in(cx, |app, window, cx| {
+        let line = app.search_bar.read(cx).line.clone();
+        line.update(cx, |i, cx| i.set_value("", window, cx));
+    });
     paste(cx, "rechnung\r\nangebot mahnung\r\n");
     app.read_with(cx, |app, cx| {
-        assert!(app.search_expanded, "the terms opened");
-        assert_eq!(app.search_terms.read(cx).values(cx), ["rechnung", "angebot", "mahnung"]);
-        assert_eq!(app.search_line.read(cx).value(), "");
+        assert!(app.search_bar.read(cx).expanded, "the terms opened");
+        assert_eq!(app.search_bar.read(cx).terms.read(cx).values(cx), ["rechnung", "angebot", "mahnung"]);
+        assert_eq!(app.search_bar.read(cx).line.read(cx).value(), "");
     });
 }
