@@ -60,6 +60,8 @@ pub struct RenamePanel {
     mode: Mode,
     case_sensitive: bool,
     with_path: bool,
+    /// The beginning all names share (what the rule sees of them).
+    prefix: String,
     plan: Result<Vec<Planned>, RuleError>,
     stage: Stage,
     focus: FocusHandle,
@@ -84,6 +86,7 @@ impl RenamePanel {
             mode: Mode::Replace,
             case_sensitive: false,
             with_path: false,
+            prefix: String::new(),
             plan: Ok(Vec::new()),
             stage: Stage::Preview,
             focus: cx.focus_handle(),
@@ -148,8 +151,21 @@ impl RenamePanel {
     fn replan(&mut self, cx: &mut Context<Self>) {
         let options = Options { rule: self.rule(cx), with_path: self.with_path };
         self.plan = rename::plan(&self.entries, &options);
+        self.prefix = rename::common_prefix(&rename::texts(&self.entries, self.with_path), self.case_sensitive);
         self.stage = Stage::Preview;
         cx.notify();
+    }
+
+    /// The beginning all names share goes into both fields, ready to be
+    /// changed at the end of the new one.
+    fn take_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefix = self.prefix.clone();
+        self.find.update(cx, |input, cx| input.set_value(prefix.clone(), window, cx));
+        self.with.update(cx, |input, cx| {
+            input.set_value(prefix, window, cx);
+            input.focus(window, cx);
+        });
+        self.replan(cx);
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
@@ -381,6 +397,19 @@ impl Render for RenamePanel {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(self.mode == Mode::Replace, |row| {
+                        row.child(
+                            div().debug_selector(|| "rename-prefix".into()).child(
+                                Button::new("rename-prefix")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::TextCursorInput)
+                                    .tooltip(tr!("The beginning all names share, into both fields"))
+                                    .disabled(!editing || self.prefix.is_empty())
+                                    .on_click(cx.listener(|this, _, window, cx| this.take_prefix(window, cx))),
+                            ),
+                        )
+                    })
                     .child(div().flex_1().child(Input::new(&self.find).disabled(!editing)))
                     .child(Icon::new(IconName::ArrowRight).small().text_color(theme.muted_foreground))
                     .child(div().flex_1().child(Input::new(&self.with).disabled(!editing))),
@@ -422,7 +451,7 @@ impl Render for RenamePanel {
 #[cfg(test)]
 mod tests {
     use super::RenamePanel;
-    use gpui_kit::{TestAppContext, px, size};
+    use gpui_kit::{Modifiers, TestAppContext, px, size};
 
     /// The cells of every row start and end where their column's head does,
     /// however long the names are (rendered in a window that is never shown).
@@ -452,6 +481,35 @@ mod tests {
                 assert_eq!((cell.origin.x, cell.size.width), (head.origin.x, head.size.width), "row {row}, column {column}");
             }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The small button left of the search field puts the beginning all
+    /// names share into both fields; typing goes on at the end of the new one.
+    #[gpui_kit::test]
+    fn the_shared_beginning_into_both_fields(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries = vec![dir.join("Urlaub 2024 - 001.jpg"), dir.join("Urlaub 2024 - 002.jpg"), dir.join("Urlaub 2024 - 013.jpg")];
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| panel.set_entries(entries.clone(), window, cx));
+        cx.simulate_resize(size(px(900.), px(600.)));
+        cx.run_until_parked();
+
+        let button = cx.debug_bounds("rename-prefix").expect("button drawn");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        let (find, with) = panel.read_with(cx, |panel, _| (panel.find.clone(), panel.with.clone()));
+        let expected = "Urlaub 2024 - 0";
+        assert_eq!(find.read_with(cx, |input, _| input.value().to_string()), expected);
+        assert_eq!(with.read_with(cx, |input, _| input.value().to_string()), expected);
+        assert_eq!(with.read_with(cx, |input, _| input.cursor()), expected.len(), "caret at the end");
+        let focused = cx.update(|window, cx| gpui_kit::Focusable::focus_handle(with.read(cx), cx).is_focused(window));
+        assert!(focused, "the new text field has the focus");
+        // Unchanged names so far: nothing would be renamed.
+        panel.read_with(cx, |panel, _| assert!(panel.plan.as_ref().unwrap().iter().all(|item| item.old_text == item.new_text)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

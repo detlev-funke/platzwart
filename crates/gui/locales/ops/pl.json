@@ -139,5 +139,6 @@
   "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E trafi do Platzwart po ponownym uruchomieniu Eksploratora – wyloguj się i zaloguj ponownie.",
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E znów otworzy Eksplorator po jego ponownym uruchomieniu – wyloguj się i zaloguj ponownie.",
   "Open folders with Platzwart instead of Explorer": "Otwieraj foldery w Platzwart zamiast Eksploratora",
-  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E otwiera Platzwart (mały program pomocniczy, uruchamiany przy logowaniu)"
+  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E otwiera Platzwart (mały program pomocniczy, uruchamiany przy logowaniu)",
+  "The beginning all names share, into both fields": "Wstaw wspólny początek wszystkich nazw do obu pól"
 }

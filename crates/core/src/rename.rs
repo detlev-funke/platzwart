@@ -97,11 +97,7 @@ pub fn plan(paths: &[PathBuf], options: &Options) -> Result<Vec<Planned>, RuleEr
         .iter()
         .enumerate()
         .map(|(ix, from)| {
-            let old_text = if options.with_path {
-                relative(from, &root)
-            } else {
-                from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            };
+            let old_text = text_of(from, &root, options.with_path);
             let new_text = rule.apply(&old_text, ix + 1).unwrap_or_else(|| old_text.clone());
             let base = if options.with_path { root.clone() } else { from.parent().map(Path::to_path_buf).unwrap_or_default() };
             let to = base.join(new_text.replace('\\', "/").split('/').filter(|p| !p.is_empty()).collect::<PathBuf>());
@@ -235,6 +231,31 @@ fn remove_empty_dirs(dirs: &[PathBuf], root: &Path) -> Vec<PathBuf> {
     }
     candidates.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     candidates.into_iter().filter(|dir| std::fs::remove_dir(dir).is_ok()).collect()
+}
+
+/// What a rule sees of each of `paths`: the name, or with `with_path` the
+/// path below their common folder (as [`plan`] uses it).
+pub fn texts(paths: &[PathBuf], with_path: bool) -> Vec<String> {
+    let root = common_root(paths);
+    paths.iter().map(|from| text_of(from, &root, with_path)).collect()
+}
+
+fn text_of(from: &Path, root: &Path, with_path: bool) -> String {
+    if with_path { relative(from, root) } else { from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+}
+
+/// The beginning all `texts` share, as the first one spells it; without
+/// `case_sensitive` letters match regardless of case.
+pub fn common_prefix(texts: &[String], case_sensitive: bool) -> String {
+    let Some((first, rest)) = texts.split_first() else { return String::new() };
+    let same = |a: char, b: char| a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()));
+    let mut len = first.len();
+    for text in rest {
+        let mut other = text.chars();
+        let shared = first.char_indices().find(|&(_, a)| other.next().is_none_or(|b| !same(a, b))).map_or(first.len(), |(at, _)| at);
+        len = len.min(shared);
+    }
+    first[..len].to_string()
 }
 
 fn relative(path: &Path, root: &Path) -> String {
@@ -391,6 +412,22 @@ mod tests {
     fn names(rule: Rule, names: &[&str]) -> Vec<String> {
         let paths: Vec<PathBuf> = names.iter().map(|n| PathBuf::from("/nowhere/dir").join(n)).collect();
         plan(&paths, &Options { rule, with_path: false }).unwrap().into_iter().map(|p| p.new_text).collect()
+    }
+
+    #[test]
+    fn the_common_beginning() {
+        let texts = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let urlaub = texts(&["Urlaub 2024 - 001.jpg", "urlaub 2024 - 002.jpg", "Urlaub 2024 - 010.jpg"]);
+        assert_eq!(common_prefix(&urlaub, false), "Urlaub 2024 - 0", "as the first spells it");
+        assert_eq!(common_prefix(&urlaub, true), "", "the case counts");
+        assert_eq!(common_prefix(&texts(&["Äpfel-1", "äpfel-2"]), false), "Äpfel-");
+        assert_eq!(common_prefix(&texts(&["abc", "ab"]), true), "ab", "the shorter one ends it");
+        assert_eq!(common_prefix(&texts(&["nur.txt"]), true), "nur.txt");
+        assert_eq!(common_prefix(&[], true), "");
+        let paths = [PathBuf::from("/r/Fotos/a.jpg"), PathBuf::from("/r/Fotos/b.jpg"), PathBuf::from("/r/Filme/c.mp4")];
+        assert_eq!(super::texts(&paths, true), ["Fotos/a.jpg", "Fotos/b.jpg", "Filme/c.mp4"]);
+        assert_eq!(common_prefix(&super::texts(&paths, true), true), "F");
+        assert_eq!(super::texts(&paths, false), ["a.jpg", "b.jpg", "c.mp4"]);
     }
 
     #[test]

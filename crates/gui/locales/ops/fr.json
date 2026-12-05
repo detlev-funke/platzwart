@@ -121,5 +121,6 @@
   "Win+E reaches Platzwart once Explorer restarts – sign out and in again.": "Win+E arrivera dans Platzwart dès que l’Explorateur redémarre – fermez la session et rouvrez-la.",
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E ouvrira de nouveau l’Explorateur dès qu’il redémarre – fermez la session et rouvrez-la.",
   "Open folders with Platzwart instead of Explorer": "Ouvrir les dossiers avec Platzwart au lieu de l’Explorateur",
-  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E ouvre Platzwart (petit assistant, démarre à l’ouverture de session)"
+  "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E ouvre Platzwart (petit assistant, démarre à l’ouverture de session)",
+  "The beginning all names share, into both fields": "Reprendre le début commun à tous les noms dans les deux champs"
 }
