@@ -175,15 +175,15 @@ enum Content {
     Image(PathBuf),
     Text {
         text: SharedString,
-        /// Code laid out (JSON, XML), shown while formatted.
+        /// Code laid out (JSON, XML), shown while rendered.
         pretty: Option<SharedString>,
         language: SharedString,
         /// Left out beyond `limit`.
         truncated: bool,
         limit: u64,
-        /// Rendered (`Some(true)`) or as source (`Some(false)`); plain
-        /// text: `None`.
-        formatted: Option<bool>,
+        /// Rendered (code: laid out) rather than as source; plain text
+        /// (no `form`) never.
+        rendered: bool,
         form: Option<Form>,
         /// Made when first shown (they need the window).
         editor: Option<Entity<EditorState>>,
@@ -616,7 +616,7 @@ impl PreviewPanel {
                         limit,
                         language: form.map_or_else(|| language_of(&path), |f| f.language().to_string()).into(),
                         truncated,
-                        formatted: form.map(|f| !this.as_source.contains(&f)),
+                        rendered: form.is_some_and(|f| !this.as_source.contains(&f)),
                         form,
                         editor: None,
                         view: None,
@@ -636,10 +636,10 @@ impl PreviewPanel {
 
     /// Rendered or as source (kept for the next files of the kind).
     fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
-        if let Content::Text { formatted: Some(formatted), form: Some(form), editor, .. } = &mut self.content
+        if let Content::Text { rendered, form: Some(form), editor, .. } = &mut self.content
             && form.has_source()
         {
-            *formatted = !source;
+            *rendered = !source;
             // Code shows the one text or the other in the same editor.
             if form.is_code() {
                 *editor = None;
@@ -1030,12 +1030,13 @@ impl Render for PreviewPanel {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
             Content::Loading => centered(div().child(tr!("Loading …")).into_any_element()).into_any_element(),
             Content::Image(_) => picture.unwrap_or_else(|| div().into_any_element()),
-            Content::Text { text, pretty, language, truncated, limit, formatted, form, editor, view } => {
+            Content::Text { text, pretty, language, truncated, limit, rendered, form, editor, view } => {
+                let rendered = *rendered;
                 let code = form.is_some_and(Form::is_code);
-                let shown: AnyElement = if *formatted == Some(true) && *form == Some(Form::Svg) {
+                let shown: AnyElement = if rendered && *form == Some(Form::Svg) {
                     let path = self.shown.clone().unwrap_or_default();
                     div().flex_1().min_h_0().p_2().child(img(path).size_full().object_fit(ObjectFit::Contain)).into_any_element()
-                } else if *formatted == Some(true) && !code {
+                } else if rendered && !code {
                     let html = *form == Some(Form::Html);
                     let view = view
                         .get_or_insert_with(|| {
@@ -1061,7 +1062,7 @@ impl Render for PreviewPanel {
                     // Prose wraps and needs no line numbers; code the other way.
                     let markdown = matches!(form, Some(Form::Markdown | Form::Document));
                     // Code: laid out while formatted, else as it is.
-                    let laid_out = pretty.as_ref().filter(|_| *formatted == Some(true));
+                    let laid_out = pretty.as_ref().filter(|_| rendered);
                     let editor = editor
                         .get_or_insert_with(|| {
                             let (text, language) = (laid_out.unwrap_or(text).clone(), language.clone());
@@ -1077,7 +1078,6 @@ impl Render for PreviewPanel {
                     Editor::new(&editor).readonly(true).bordered(false).flex_1().min_h_0().into_any_element()
                 };
                 let switch = form.filter(|f| f.has_source()).map(|_| {
-                    let rendered = *formatted == Some(true);
                     // Code is laid out, not rendered.
                     let (shown_label, shown_icon, source_label) = if code {
                         (tr!("Formatted"), IconName::ListIndentIncrease, tr!("Original"))
@@ -1394,10 +1394,10 @@ mod tests {
         std::fs::write(&first, "# A\n").unwrap();
         std::fs::write(&second, "# B\n").unwrap();
         let panel = cx.new(PreviewPanel::new);
-        let formatted = |panel: &PreviewPanel| match &panel.content {
-            Content::Text { formatted, language, .. } => {
+        let rendered = |panel: &PreviewPanel| match &panel.content {
+            Content::Text { rendered, language, .. } => {
                 assert_eq!(language.as_ref(), "markdown");
-                *formatted
+                *rendered
             }
             _ => panic!("not shown as text"),
         };
@@ -1405,14 +1405,14 @@ mod tests {
         panel.update(cx, |p, cx| p.show(Some(first.clone()), false, cx));
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
-        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(true));
+        assert!(panel.read_with(cx, |p, _| rendered(p)));
         panel.update(cx, |p, cx| p.set_source(true, cx));
-        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
+        assert!(!panel.read_with(cx, |p, _| rendered(p)));
 
         panel.update(cx, |p, cx| p.show(Some(second.clone()), false, cx));
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
-        assert_eq!(panel.read_with(cx, |p, _| formatted(p)), Some(false));
+        assert!(!panel.read_with(cx, |p, _| rendered(p)));
 
         let page = dir.join("c.html");
         std::fs::write(&page, "<p>C</p>").unwrap();
@@ -1420,7 +1420,7 @@ mod tests {
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
         panel.read_with(cx, |p, _| {
-            assert!(matches!(&p.content, Content::Text { formatted: Some(true), form: Some(Form::Html), language, .. } if language.as_ref() == "html"));
+            assert!(matches!(&p.content, Content::Text { rendered: true, form: Some(Form::Html), language, .. } if language.as_ref() == "html"));
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1442,21 +1442,21 @@ mod tests {
             cx.executor().advance_clock(SETTLE * 2);
             cx.run_until_parked();
             panel.read_with(cx, |p, _| match &p.content {
-                Content::Text { formatted, pretty, language, truncated, limit, .. } => {
-                    (*formatted, pretty.as_ref().map(|t| t.to_string()), language.to_string(), *truncated, *limit)
+                Content::Text { rendered, pretty, language, truncated, limit, .. } => {
+                    (*rendered, pretty.as_ref().map(|t| t.to_string()), language.to_string(), *truncated, *limit)
                 }
                 _ => panic!("not shown as text"),
             })
         };
 
-        let (formatted, pretty, language, truncated, _) = show(&first, cx);
-        assert_eq!((formatted, language.as_str(), truncated), (Some(true), "json", false));
+        let (rendered, pretty, language, truncated, _) = show(&first, cx);
+        assert_eq!((rendered, language.as_str(), truncated), (true, "json", false));
         assert_eq!(pretty.as_deref(), Some("{\n  \"a\": [\n    1,\n    2\n  ]\n}"));
         panel.update(cx, |p, cx| p.set_source(true, cx));
-        assert_eq!(show(&second, cx).0, Some(false), "the original kept for the next");
+        assert!(!show(&second, cx).0, "the original kept for the next");
 
-        let (formatted, pretty, language, ..) = show(&xml, cx);
-        assert_eq!((formatted, language.as_str()), (Some(true), "xml"));
+        let (rendered, pretty, language, ..) = show(&xml, cx);
+        assert_eq!((rendered, language.as_str()), (true, "xml"));
         assert_eq!(pretty.as_deref(), Some("<score>\n  <part>\n    <note>C</note>\n  </part>\n</score>"));
 
         cx.update(|cx| crate::preview_limit::set_mb(1, cx));
@@ -1498,13 +1498,13 @@ mod tests {
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
         panel.read_with(cx, |p, _| {
-            let what = match &p.content { Content::Text { formatted, form, view, .. } => format!("text {formatted:?} {form:?} view={}", view.is_some()), Content::Loading => "loading".into(), Content::Native(_) => "native".into(), _ => "other".into() };
-            assert!(matches!(&p.content, Content::Text { formatted: Some(true), form: Some(Form::Html), view: Some(_), .. }), "rendered: {what}");
+            let what = match &p.content { Content::Text { rendered, form, view, .. } => format!("text rendered={rendered} {form:?} view={}", view.is_some()), Content::Loading => "loading".into(), Content::Native(_) => "native".into(), _ => "other".into() };
+            assert!(matches!(&p.content, Content::Text { rendered: true, form: Some(Form::Html), view: Some(_), .. }), "rendered: {what}");
         });
         panel.update(cx, |p, cx| p.set_source(true, cx));
         cx.run_until_parked();
         panel.read_with(cx, |p, _| {
-            assert!(matches!(&p.content, Content::Text { formatted: Some(false), editor: Some(_), .. }), "source drawn");
+            assert!(matches!(&p.content, Content::Text { rendered: false, editor: Some(_), .. }), "source drawn");
         });
         std::fs::remove_dir_all(&dir).ok();
     }
