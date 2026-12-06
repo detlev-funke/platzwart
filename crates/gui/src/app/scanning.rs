@@ -202,12 +202,6 @@ impl Platzwart {
             self.apply_search_filter(cx);
         }
 
-        if let Some(path) = self.pending_select.clone()
-            && let Some(node) = tree.borrow().find_path(&path)
-        {
-            self.pending_select = None;
-            self.select_in_list(node, cx);
-        }
         if let Some(path) = self.start_path.clone()
             && let Some(node) = tree.borrow().find_path(&path)
         {
@@ -238,9 +232,50 @@ impl Platzwart {
             self.folders.update(cx, |f, cx| f.refresh(cx));
         }
         busy |= self.pull_tree_changes(cx);
+        // After the lists took them in: selected where they are shown.
+        if !self.pending_select.is_empty() {
+            let found: Option<Vec<NodeId>> = {
+                let tree = tree.whole();
+                self.pending_select.iter().map(|path| tree.find_path(path)).collect()
+            };
+            if let Some(nodes) = found {
+                self.pending_select.clear();
+                self.select_in_list_all(&nodes, cx);
+            }
+        }
         if busy {
             cx.notify();
         }
+    }
+
+    /// After a paste or a drop into `dest`: what landed comes into the
+    /// lists without the rest being read again. `dest` is only listed
+    /// again – the rows that were there stay, nothing flickers –, the
+    /// folders it was merged into are read again whole, sources moved away
+    /// (`gone`) leave the tree, and what landed is selected once it is there.
+    pub(super) fn show_landed(&mut self, dest: NodeId, landed: crate::landed::Landed, gone: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let (dest, into): (NodeId, Vec<NodeId>) = {
+            let whole = tree.whole();
+            // Meanwhile listed again with the folder above it, say.
+            let dest = whole.moved(dest).unwrap_or(dest);
+            (dest, landed.into.iter().filter_map(|path| whole.find_path(path)).collect())
+        };
+        // The folders merged into first: when `dest` is listed with
+        // something new, they move to new rows, and their listing to come
+        // goes along.
+        self.index.update(cx, |index, _| {
+            index.rescan(&tree, &into);
+            index.relist(&tree, &[dest]);
+        });
+        for path in gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()) {
+            let node = tree.whole().find_path(path);
+            if let Some(node) = node {
+                tree.borrow_mut().remove(node);
+            }
+        }
+        self.pending_select = landed.select;
+        self.pull_tree_changes(cx);
     }
 
     /// Shows what changed in the index's tree since the last look: entries

@@ -681,6 +681,21 @@ impl Platzwart {
         self.treemap.update(cx, |t, cx| t.highlight(Some(node), cx));
     }
 
+    /// Selects in the active list what of `nodes` it shows, or the folder
+    /// shown that they went into (see `select_shown`), and scrolls there.
+    pub(super) fn select_in_list_all(&mut self, nodes: &[NodeId], cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else { return };
+        let first = table.update(cx, |t, cx| {
+            let row = t.delegate_mut().select_shown(nodes)?;
+            t.scroll_to_row(row, cx);
+            cx.notify();
+            t.delegate().cursor()
+        });
+        if let Some(first) = first {
+            self.treemap.update(cx, |t, cx| t.highlight(Some(first), cx));
+        }
+    }
+
     /// Double-click or Enter: open folders here, files with their program.
     pub(super) fn activate(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };

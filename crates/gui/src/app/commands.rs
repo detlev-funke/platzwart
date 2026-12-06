@@ -130,7 +130,8 @@ impl Platzwart {
     }
 
     /// Copy or move `sources` into `dest` with Explorer's own progress and
-    /// conflict dialogs, then read the touched folders again. `shown`: of
+    /// conflict dialogs, then show what landed, selected (see
+    /// `show_landed`). `shown`: of
     /// the sources only these entries, each to its own new path (see
     /// `clip_plan`).
     pub(super) fn transfer(
@@ -147,17 +148,20 @@ impl Platzwart {
             return;
         }
         let dest_path = tree.borrow().path(dest);
-        // Folders whose contents change: the target, and for a move the
-        // folders the entries leave.
-        let mut affected = vec![dest];
-        if op == FileOp::Move {
-            let tree = tree.whole();
-            let leaving: Vec<&PathBuf> = match &shown {
-                Some(pairs) => pairs.iter().map(|(source, _)| source).collect(),
-                None => sources.iter().collect(),
-            };
-            affected.extend(leaving.into_iter().filter_map(|s| s.parent().and_then(|p| tree.find_path(p))));
-        }
+        // The names that go into `dest` (a folder of such a name that is
+        // there already gets merged), and for a move what leaves its place.
+        let names: Vec<std::ffi::OsString> = match &shown {
+            Some(pairs) => pairs
+                .iter()
+                .filter_map(|(_, to)| Some(to.strip_prefix(&dest_path).ok()?.components().next()?.as_os_str().to_owned()))
+                .collect(),
+            None => sources.iter().filter_map(|s| s.file_name().map(std::ffi::OsStr::to_owned)).collect(),
+        };
+        let gone: Vec<PathBuf> = match (&shown, op) {
+            (_, FileOp::Copy) => Vec::new(),
+            (Some(pairs), _) => pairs.iter().map(|(source, _)| source.clone()).collect(),
+            (None, _) => sources.clone(),
+        };
         let count = sources.len();
         let dest_name = dest_path.display().to_string();
         self.message = Some(
@@ -184,14 +188,16 @@ impl Platzwart {
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
             async move {
-                match shown {
+                let before = crate::landed::Entries::of(&dest_path);
+                let result = match shown {
                     Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
                     None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
-                }
+                };
+                (result, crate::landed::since(&dest_path, &before, &names))
             }
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (result, landed) = work.await;
             this.update(cx, |this, cx| {
                 this.message = Some(match result {
                     Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),
@@ -215,7 +221,7 @@ impl Platzwart {
                     Err(err) => tr!("Error: {error}", error = err),
                 }
                 .into());
-                this.rescan(&affected, cx);
+                this.show_landed(dest, landed, &gone, cx);
             })
             .ok();
         })
@@ -225,7 +231,8 @@ impl Platzwart {
     /// Pastes into `dest` what the clipboard holds that is not on a drive
     /// yet – files another program or computer hands over only now – the
     /// way Explorer does, with its progress and conflict dialogs. What is new
-    /// at the top of `dest` afterwards can be undone.
+    /// at the top of `dest` afterwards can be undone; what landed is shown
+    /// selected (see `show_landed`).
     fn paste_from_elsewhere(&mut self, dest: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let dest_path = tree.borrow().path(dest);
@@ -234,20 +241,26 @@ impl Platzwart {
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
             async move {
-                // The names it will have, where nothing is called so yet.
-                let names = platzwart_shell::virtual_files_from_clipboard().map(|list| crate::clipboard_view::count_virtual(&list).entries).unwrap_or_default();
-                let fresh: Vec<PathBuf> = names
+                // The names it will have at the top of `dest`.
+                let names: Vec<std::ffi::OsString> = platzwart_shell::virtual_files_from_clipboard()
+                    .map(|list| crate::clipboard_view::count_virtual(&list).entries)
+                    .unwrap_or_default()
                     .into_iter()
-                    .filter(|entry| matches!(entry.path.components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]))
-                    .map(|entry| dest_path.join(entry.path))
-                    .filter(|path| !path.exists())
+                    .filter_map(|entry| match entry.path.components().collect::<Vec<_>>()[..] {
+                        [std::path::Component::Normal(name)] => Some(name.to_owned()),
+                        _ => None,
+                    })
                     .collect();
+                // Undo takes only those where nothing was called so yet.
+                let fresh: Vec<PathBuf> = names.iter().map(|name| dest_path.join(name)).filter(|path| !path.exists()).collect();
+                let before = crate::landed::Entries::of(&dest_path);
                 let result = platzwart_shell::paste_from_clipboard(&dest_path);
-                (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>())
+                let landed = crate::landed::since(&dest_path, &before, &names);
+                (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>(), landed)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (result, pasted) = work.await;
+            let (result, pasted, landed) = work.await;
             this.update(cx, |this, cx| {
                 let count = pasted.len();
                 this.message = Some(match result {
@@ -260,7 +273,7 @@ impl Platzwart {
                     Err(err) => tr!("Error: {error}", error = err),
                 }
                 .into());
-                this.rescan(&[dest], cx);
+                this.show_landed(dest, landed, &[], cx);
             })
             .ok();
         })

@@ -241,8 +241,9 @@ pub struct Platzwart {
     exclusion_editor: Entity<ExclusionEditor>,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
-    /// A freshly created entry to select once the rescan has listed it.
-    pending_select: Option<PathBuf>,
+    /// Fresh entries to select in the list once they are all in the tree
+    /// (created, extracted, pasted).
+    pending_select: Vec<PathBuf>,
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
@@ -622,7 +623,7 @@ impl Platzwart {
             forward: Vec::new(),
             message: None,
             exclusions: initial_exclusions,
-            pending_select: None,
+            pending_select: Vec::new(),
             start_path: None,
             arriving: None,
             parked: None,

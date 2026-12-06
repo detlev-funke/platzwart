@@ -128,7 +128,7 @@ impl Platzwart {
                 }
                 // The new folder is what one wants to see next.
                 if into_folder {
-                    self.pending_select = Some(dest.to_path_buf());
+                    self.pending_select = vec![dest.to_path_buf()];
                 }
                 text
             }

@@ -50,6 +50,7 @@ mod exclusion_editor;
 mod archive_dialog;
 mod clip_plan;
 mod clipboard_view;
+mod landed;
 mod column_fit;
 mod assets;
 mod favorites;

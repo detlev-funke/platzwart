@@ -52,7 +52,7 @@ impl Platzwart {
             Ok(()) => {
                 self.message = Some(tr!("Created: {path}", path = path.display()).into());
                 self.history.push(tr!("New").to_string(), undo::Entry::Created(vec![path.clone()]));
-                self.pending_select = Some(path);
+                self.pending_select = vec![path];
                 self.rescan(&[folder], cx);
             }
             Err(err) => self.message = Some(tr!("Could not create: {error}", error = err).into()),

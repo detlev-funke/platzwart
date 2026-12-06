@@ -582,6 +582,33 @@ impl FileList {
         self.cursor = Some(node);
     }
 
+    /// Selects just what of `nodes` the list shows – a node it does not
+    /// show by the folder above it that it shows (pasted into a folder
+    /// there) – with the cursor and the anchor on the first of them. The
+    /// row of that one; `None`, and nothing changes, if none is shown.
+    pub fn select_shown(&mut self, nodes: &[NodeId]) -> Option<usize> {
+        let tree = self.tree.clone()?;
+        let tree = tree.whole();
+        let row_of: HashMap<NodeId, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| match row {
+                Row::Entry(node) => Some((*node, ix)),
+                Row::Group { .. } => None,
+            })
+            .collect();
+        let mut rows: Vec<(usize, NodeId)> =
+            nodes.iter().filter_map(|&n| tree.ancestors_and_self(n).find_map(|a| Some((*row_of.get(&a)?, a)))).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let &(first_row, first) = rows.first()?;
+        self.selection = rows.iter().map(|&(_, node)| node).collect();
+        self.anchor = Some(first);
+        self.cursor = Some(first);
+        Some(first_row)
+    }
+
     pub fn select_all(&mut self) {
         self.selection.extend(self.entries.iter().copied());
     }
