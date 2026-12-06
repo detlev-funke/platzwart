@@ -67,6 +67,7 @@ use crate::chip_help;
 use crate::search_chips::{Chip, ChipKind, ChipText as _};
 use gpui_kit::component::popover::Popover;
 use crate::undo;
+use crate::own_change::OwnChange;
 use crate::shell;
 use crate::treemap_view::{TreemapEvent, TreemapView};
 use crate::appearance;
@@ -103,6 +104,9 @@ const TICK: Duration = Duration::from_millis(150);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 /// Changes from the watcher handled per tick; more wait for the next one.
 const MAX_CHANGES_PER_TICK: usize = 2_000;
+/// How long what an own change brought may take to arrive before what came
+/// of it is selected anyway (see `show_change`).
+const SELECT_WAIT: Duration = Duration::from_secs(5);
 
 /// Selection size, list size, first selected, first shown, folder, matches:
 /// enough to tell whether the rename panel has to take new entries.
@@ -241,9 +245,9 @@ pub struct Platzwart {
     exclusion_editor: Entity<ExclusionEditor>,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
-    /// Fresh entries to select in the list once they are all in the tree
-    /// (created, extracted, pasted).
-    pending_select: Vec<PathBuf>,
+    /// What an own change brought (see `show_change`), to select in the
+    /// list once it is all in the tree; since when it waits.
+    pending_select: Option<(Vec<PathBuf>, std::time::Instant)>,
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
@@ -521,10 +525,7 @@ impl Platzwart {
                         cx.notify();
                     }
                     crate::nearby::NearbyEvent::Received(folder) if in_front => {
-                        let node = this.tree.as_ref().and_then(|t| t.whole().find_path(folder));
-                        if let Some(node) = node {
-                            this.rescan(&[node], cx);
-                        }
+                        this.show_change(OwnChange { dirs: vec![folder.clone()], ..OwnChange::default() }, cx);
                     }
                     _ => {}
                 }
@@ -623,7 +624,7 @@ impl Platzwart {
             forward: Vec::new(),
             message: None,
             exclusions: initial_exclusions,
-            pending_select: Vec::new(),
+            pending_select: None,
             start_path: None,
             arriving: None,
             parked: None,

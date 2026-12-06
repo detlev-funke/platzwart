@@ -8,8 +8,8 @@ mod command_bar;
 #[cfg(windows)]
 mod drag_out;
 mod esc;
-mod landed;
 mod lens;
+mod own_change;
 #[cfg(windows)]
 mod own_console;
 mod paste;

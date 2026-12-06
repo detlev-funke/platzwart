@@ -26,12 +26,7 @@ impl Platzwart {
                 Rc::new(move |cx| folder_app.upgrade().and_then(|a| a.read(cx).current_folder_path())),
                 Rc::new(move |folder, cx| {
                     change_app
-                        .update(cx, |this, cx| {
-                            let node = this.tree.as_ref().and_then(|t| t.whole().find_path(&folder));
-                            if let Some(node) = node {
-                                this.rescan(&[node], cx);
-                            }
-                        })
+                        .update(cx, |this, cx| this.show_change(OwnChange { dirs: vec![folder], ..OwnChange::default() }, cx))
                         .ok();
                 }),
             );

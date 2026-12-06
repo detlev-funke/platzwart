@@ -330,11 +330,19 @@ pub struct FsTree {
     /// Entries that moved to new rows when their folder was listed again
     /// with something new in it (see [`FsTree::moved`]).
     moved: HashMap<NodeId, NodeId>,
+    /// Folders listed again whose listing is still to come, with its token:
+    /// should one move to a new row before (its folder listed again with
+    /// something new), its listing goes along (see `move_row`).
+    relisting: Vec<(DirToken, NodeId)>,
 }
 
 /// How many moves [`FsTree::moved`] remembers at most; older ones are
 /// forgotten (lists ask right after a move).
 const MOVES_KEPT: usize = 1 << 18;
+
+/// How many listings to come [`FsTree::relist_token`] keeps track of; the
+/// oldest are forgotten (a listing comes right after it was asked for).
+const RELISTS_KEPT: usize = 4096;
 
 impl FsTree {
     /// A tree with the virtual root and one pending directory per scan root.
@@ -364,6 +372,7 @@ impl FsTree {
             version: 0,
             structure: 0,
             moved: HashMap::new(),
+            relisting: Vec::new(),
         };
         tree.push(NO_NODE, "", NodeKind::Dir, 0, 0, 0);
         let first = tree.rows.len() as NodeId;
@@ -516,6 +525,13 @@ impl FsTree {
                 && let Some(token) = self.tokens.iter().rposition(|&t| t == old)
             {
                 self.tokens[token] = new;
+            }
+            // Listed again, the listing still to come: under the new row.
+            for (token, node) in &mut self.relisting {
+                if *node == old {
+                    *node = new;
+                    self.tokens[*token as usize] = new;
+                }
             }
         }
         for lens in kept(&mut self.lenses) {
@@ -936,6 +952,10 @@ impl FsTree {
         }
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         self.point_token(token, id);
+        if self.relisting.len() >= RELISTS_KEPT {
+            self.relisting.drain(..RELISTS_KEPT / 2);
+        }
+        self.relisting.push((token, id));
         Some(token)
     }
 
@@ -947,6 +967,7 @@ impl FsTree {
     /// the others move along – their old rows count as removed, and
     /// [`FsTree::moved`] tells where they went.
     fn relist(&mut self, listing: Listing) {
+        self.relisting.retain(|&(token, _)| token != listing.token);
         let Some(&id) = self.tokens.get(listing.token as usize) else { return };
         if id == NO_NODE || self.folder(id).is_none_or(|f| f.state == DirState::Pending) {
             return;
@@ -1512,6 +1533,31 @@ mod tests {
         assert!(!tree.node(worktree).repository);
         tree.apply(Listing { token, entries: vec![file("readme", 1)], errors: 0, relist: false });
         assert!(!tree.node(worktree).repository);
+    }
+
+    /// A folder and one in it listed again at once (undo moved a file out
+    /// of it, say): the outer listing comes first with something new, so
+    /// the inner folder moves to a new row – its listing still counts.
+    #[test]
+    fn a_folder_listed_again_inside_one_listed_again() {
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let root = Path::new(root_path);
+        let known = |name: &str| Entry { subdir: None, ..dir(name, 0) };
+        let mut tree = FsTree::new([(root, "System")]);
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1)], errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![file("x", 5)], errors: 0, relist: false });
+        let (top, a) = (tree.find_path(root).unwrap(), tree.find_path(&root.join("a")).unwrap());
+
+        let outer = tree.relist_token(top).unwrap();
+        let inner = tree.relist_token(a).unwrap();
+        tree.apply(Listing { token: outer, entries: vec![known("a"), file("x", 5)], errors: 0, relist: true });
+        assert_ne!(tree.find_path(&root.join("a")), Some(a), "a moved to a new row");
+        tree.apply(Listing { token: inner, entries: Vec::new(), errors: 0, relist: true });
+
+        assert!(tree.find_path(&root.join("a").join("x")).is_none(), "x left a");
+        assert!(tree.find_path(&root.join("x")).is_some());
+        assert_eq!((tree.node(0).size, tree.node(0).files), (5, 1));
+        assert!(tree.relisting.is_empty());
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use platzwart_core::rename::{self, Applied};
 
+use crate::own_change::OwnChange;
+
 /// How many operations can be undone.
 const KEEP: usize = 100;
 
@@ -57,8 +59,9 @@ pub fn now() -> i64 {
 
 /// What [`reverse`] did.
 pub struct Reversed {
-    /// The folders whose contents changed, to read them again.
-    pub dirs: Vec<PathBuf>,
+    /// What changed on disk, for the lists to follow: what went back or
+    /// came back is selected, what was taken out goes.
+    pub change: OwnChange,
     /// Entries that could not go back because their old name is taken now
     /// (nothing is replaced): (where each still is, where it was to go).
     pub taken: Vec<(PathBuf, PathBuf)>,
@@ -66,7 +69,7 @@ pub struct Reversed {
 
 /// Reverses `entry`: what it did, or what went wrong.
 pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
-    let done = |dirs| Ok(Reversed { dirs, taken: Vec::new() });
+    let done = |change| Ok(Reversed { change, taken: Vec::new() });
     let parents = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = paths.filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
         dirs.sort();
@@ -76,9 +79,10 @@ pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
     match entry {
         Entry::Moved(applied) => {
             let undone = rename::undo(applied);
-            let dirs = parents(&mut applied.moved.iter().flat_map(|(from, to)| [from, to]));
+            // Folders made again, and those made for it that went.
+            let dirs: Vec<PathBuf> = applied.removed_dirs.iter().chain(&undone.removed_dirs).cloned().collect();
             match undone.errors.first() {
-                None => Ok(Reversed { dirs, taken: undone.taken }),
+                None => Ok(Reversed { change: OwnChange::moved(&undone.moved, &dirs), taken: undone.taken }),
                 Some((path, err)) => Err(format!("{}: {err}", path.display())),
             }
         }
@@ -87,11 +91,11 @@ pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
             if !existing.is_empty() {
                 trash::delete_all(&existing).map_err(|e| e.to_string())?;
             }
-            done(parents(&mut paths.iter()))
+            done(OwnChange { dirs: parents(&mut paths.iter()), gone: paths.clone(), ..OwnChange::default() })
         }
         Entry::Trashed { paths, at } => {
             restore(paths, *at)?;
-            done(parents(&mut paths.iter()))
+            done(OwnChange { dirs: parents(&mut paths.iter()), select: paths.clone(), ..OwnChange::default() })
         }
     }
 }
@@ -135,9 +139,11 @@ mod tests {
         history.push("Move".into(), moved(vec![(dir.join("a.txt"), dir.join("b/a.txt"))]));
         assert_eq!(history.last_label(), Some("Move"));
         let (_, entry) = history.pop().unwrap();
-        let dirs = reverse(&entry).unwrap().dirs;
+        let change = reverse(&entry).unwrap().change;
         assert!(dir.join("a.txt").exists() && !dir.join("b/a.txt").exists());
-        assert!(dirs.contains(&dir) && dirs.contains(&dir.join("b")));
+        assert!(change.dirs.contains(&dir) && change.dirs.contains(&dir.join("b")));
+        assert_eq!(change.select, [dir.join("a.txt")], "what went back is selected");
+        assert!(change.renamed.is_empty(), "not in its folder: listed again");
         assert!(history.pop().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -145,6 +151,7 @@ mod tests {
     #[test]
     fn nothing_to_trash_is_fine() {
         let gone = PathBuf::from("Z:/does/not/exist.txt");
-        assert!(reverse(&Entry::Created(vec![gone])).is_ok());
+        let change = reverse(&Entry::Created(vec![gone.clone()])).unwrap().change;
+        assert_eq!(change.gone, [gone], "taken out: leaves the lists");
     }
 }

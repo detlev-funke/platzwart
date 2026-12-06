@@ -131,7 +131,7 @@ impl Platzwart {
 
     /// Copy or move `sources` into `dest` with Explorer's own progress and
     /// conflict dialogs, then show what landed, selected (see
-    /// `show_landed`). `shown`: of
+    /// `show_change`). `shown`: of
     /// the sources only these entries, each to its own new path (see
     /// `clip_plan`).
     pub(super) fn transfer(
@@ -188,16 +188,16 @@ impl Platzwart {
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
             async move {
-                let before = crate::landed::Entries::of(&dest_path);
+                let before = crate::own_change::Entries::of(&dest_path);
                 let result = match shown {
                     Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
                     None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
                 };
-                (result, crate::landed::since(&dest_path, &before, &names))
+                (result, crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) })
             }
         });
         cx.spawn(async move |this, cx| {
-            let (result, landed) = work.await;
+            let (result, change) = work.await;
             this.update(cx, |this, cx| {
                 this.message = Some(match result {
                     Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),
@@ -221,7 +221,7 @@ impl Platzwart {
                     Err(err) => tr!("Error: {error}", error = err),
                 }
                 .into());
-                this.show_landed(dest, landed, &gone, cx);
+                this.show_change(change, cx);
             })
             .ok();
         })
@@ -232,7 +232,7 @@ impl Platzwart {
     /// yet – files another program or computer hands over only now – the
     /// way Explorer does, with its progress and conflict dialogs. What is new
     /// at the top of `dest` afterwards can be undone; what landed is shown
-    /// selected (see `show_landed`).
+    /// selected (see `show_change`).
     fn paste_from_elsewhere(&mut self, dest: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let dest_path = tree.borrow().path(dest);
@@ -253,14 +253,14 @@ impl Platzwart {
                     .collect();
                 // Undo takes only those where nothing was called so yet.
                 let fresh: Vec<PathBuf> = names.iter().map(|name| dest_path.join(name)).filter(|path| !path.exists()).collect();
-                let before = crate::landed::Entries::of(&dest_path);
+                let before = crate::own_change::Entries::of(&dest_path);
                 let result = platzwart_shell::paste_from_clipboard(&dest_path);
-                let landed = crate::landed::since(&dest_path, &before, &names);
-                (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>(), landed)
+                let change = crate::own_change::since(&dest_path, &before, &names);
+                (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>(), change)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (result, pasted, landed) = work.await;
+            let (result, pasted, change) = work.await;
             this.update(cx, |this, cx| {
                 let count = pasted.len();
                 this.message = Some(match result {
@@ -273,7 +273,7 @@ impl Platzwart {
                     Err(err) => tr!("Error: {error}", error = err),
                 }
                 .into());
-                this.show_landed(dest, landed, &[], cx);
+                this.show_change(change, cx);
             })
             .ok();
         })

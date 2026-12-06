@@ -128,32 +128,15 @@ impl Platzwart {
             Some((path, err)) => tr!("Could not rename {path}: {error}", path = path.display(), error = err),
         }
         .into());
-        let dirs: Vec<PathBuf> = applied
-            .moved
-            .iter()
-            .flat_map(|(from, to)| [from.parent(), to.parent()])
-            .flatten()
-            .map(std::path::Path::to_path_buf)
-            .collect();
+        // Renamed in place, the folders made or removed for it listed
+        // again; the renamed entries come out selected.
+        let more: Vec<PathBuf> = applied.created_dirs.iter().chain(&applied.removed_dirs).cloned().collect();
+        let change = OwnChange::moved(&applied.moved, &more);
         if count > 0 {
             self.history.push(trn!(count, "Rename {n} item", "Rename {n} items"), undo::Entry::Moved(applied));
         }
-        self.rescan_paths(&dirs, cx);
+        self.show_change(change, cx);
         cx.notify();
-    }
-
-    /// Reads these folders again (those that are in the tree).
-    pub(super) fn rescan_paths(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
-        let Some(tree) = self.tree.clone() else { return };
-        let mut nodes: Vec<NodeId> = {
-            let tree = tree.whole();
-            dirs.iter().filter_map(|d| d.ancestors().find_map(|a| tree.find_path(a))).collect()
-        };
-        nodes.sort_unstable();
-        nodes.dedup();
-        if !nodes.is_empty() {
-            self.rescan(&nodes, cx);
-        }
     }
 
     /// Whether typing goes into a text field (address, search, a dialog …):
@@ -175,7 +158,7 @@ impl Platzwart {
         match undo::reverse(&entry) {
             Ok(reversed) => {
                 self.message = Some(tr!("Undone: {action}", action = label).into());
-                self.rescan_paths(&reversed.dirs, cx);
+                self.show_change(reversed.change, cx);
                 if !reversed.taken.is_empty() {
                     self.offer_numbered(reversed.taken, window, cx);
                 }
@@ -200,8 +183,7 @@ impl Platzwart {
         let place = move |window: &mut Window, cx: &mut App| {
             let placed = platzwart_core::rename::place_numbered(&taken);
             weak.update(cx, |this, cx| {
-                let dirs: Vec<PathBuf> = placed.iter().flat_map(|(from, to)| [from, to]).filter_map(|p| p.parent().map(std::path::Path::to_path_buf)).collect();
-                this.rescan_paths(&dirs, cx);
+                this.show_change(OwnChange::moved(&placed, &[]), cx);
                 this.message = Some(trn!(placed.len(), "{n} entry placed with a number", "{n} entries placed with a number").into());
                 cx.notify();
             })

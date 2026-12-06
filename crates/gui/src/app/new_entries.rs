@@ -4,7 +4,7 @@ use super::*;
 
 impl Platzwart {
     /// Ask for a name (prefilled with a free one) and create the entry in the
-    /// folder shown; it is selected once the folder has been read again.
+    /// folder shown; it is selected once the folder has been listed again.
     pub(super) fn new_entry(&mut self, kind: NewKind, window: &mut Window, cx: &mut Context<Self>) {
         self.new_entry_in(kind, self.current, window, cx);
     }
@@ -30,11 +30,11 @@ impl Platzwart {
             ..TextAsk::new(kind.title())
         };
         ask_text(ask, window, cx, move |name, _, cx| {
-            weak.update(cx, |this, cx| this.create_entry(kind, folder, &dir, name.trim(), cx)).ok();
+            weak.update(cx, |this, cx| this.create_entry(kind, &dir, name.trim(), cx)).ok();
         });
     }
 
-    pub(super) fn create_entry(&mut self, kind: NewKind, folder: NodeId, dir: &std::path::Path, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn create_entry(&mut self, kind: NewKind, dir: &std::path::Path, name: &str, cx: &mut Context<Self>) {
         if name.is_empty() || name.contains(['/', '\\']) {
             self.message = Some(tr!("Invalid name").into());
             return cx.notify();
@@ -52,8 +52,8 @@ impl Platzwart {
             Ok(()) => {
                 self.message = Some(tr!("Created: {path}", path = path.display()).into());
                 self.history.push(tr!("New").to_string(), undo::Entry::Created(vec![path.clone()]));
-                self.pending_select = vec![path];
-                self.rescan(&[folder], cx);
+                let dirs = vec![dir.to_path_buf()];
+                self.show_change(OwnChange { dirs, select: vec![path], ..OwnChange::default() }, cx);
             }
             Err(err) => self.message = Some(tr!("Could not create: {error}", error = err).into()),
         }

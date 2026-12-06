@@ -232,15 +232,16 @@ impl Platzwart {
             self.folders.update(cx, |f, cx| f.refresh(cx));
         }
         busy |= self.pull_tree_changes(cx);
-        // After the lists took them in: selected where they are shown.
-        if !self.pending_select.is_empty() {
-            let found: Option<Vec<NodeId>> = {
+        // After the lists took them in: selected where they are shown – all
+        // at once, or after a while those that came.
+        if let Some((paths, since)) = &self.pending_select {
+            let found: Vec<Option<NodeId>> = {
                 let tree = tree.whole();
-                self.pending_select.iter().map(|path| tree.find_path(path)).collect()
+                paths.iter().map(|path| tree.find_path(path)).collect()
             };
-            if let Some(nodes) = found {
-                self.pending_select.clear();
-                self.select_in_list_all(&nodes, cx);
+            if found.iter().all(Option::is_some) || since.elapsed() > SELECT_WAIT {
+                self.pending_select = None;
+                self.select_in_list_all(&found.into_iter().flatten().collect::<Vec<_>>(), cx);
             }
         }
         if busy {
@@ -248,33 +249,47 @@ impl Platzwart {
         }
     }
 
-    /// After a paste or a drop into `dest`: what landed comes into the
-    /// lists without the rest being read again. `dest` is only listed
-    /// again – the rows that were there stay, nothing flickers –, the
-    /// folders it was merged into are read again whole, sources moved away
-    /// (`gone`) leave the tree, and what landed is selected once it is there.
-    pub(super) fn show_landed(&mut self, dest: NodeId, landed: crate::landed::Landed, gone: &[PathBuf], cx: &mut Context<Self>) {
+    /// After an own change on disk (see [`OwnChange`]): what changed comes
+    /// into the lists without the rest being read again. Entries renamed
+    /// in their folder take the new name, those that went leave the tree,
+    /// the folders whose entries changed are only listed again – the rows
+    /// that were there stay, nothing flickers –, folders something went
+    /// into are read again whole, and what came is selected once it is
+    /// there. (F5 still reads a folder anew.)
+    pub(super) fn show_change(&mut self, change: OwnChange, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let (dest, into): (NodeId, Vec<NodeId>) = {
+        // All looked up before any is renamed (a ↔ b).
+        let renamed: Vec<(NodeId, String)> = {
             let whole = tree.whole();
-            // Meanwhile listed again with the folder above it, say.
-            let dest = whole.moved(dest).unwrap_or(dest);
-            (dest, landed.into.iter().filter_map(|path| whole.find_path(path)).collect())
+            change.renamed.iter().filter_map(|(from, to)| Some((whole.find_path(from)?, to.file_name()?.to_string_lossy().into_owned()))).collect()
         };
-        // The folders merged into first: when `dest` is listed with
-        // something new, they move to new rows, and their listing to come
-        // goes along.
-        self.index.update(cx, |index, _| {
-            index.rescan(&tree, &into);
-            index.relist(&tree, &[dest]);
-        });
-        for path in gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()) {
+        for (node, name) in renamed {
+            tree.borrow_mut().rename(node, &name);
+        }
+        for path in change.gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()) {
             let node = tree.whole().find_path(path);
             if let Some(node) = node {
                 tree.borrow_mut().remove(node);
             }
         }
-        self.pending_select = landed.select;
+        let (dirs, into): (Vec<NodeId>, Vec<NodeId>) = {
+            let whole = tree.whole();
+            // A folder not in the tree (made just now): the one above it,
+            // which reads it whole as something new.
+            let mut dirs: Vec<NodeId> = change.dirs.iter().filter_map(|d| d.ancestors().find_map(|a| whole.find_path(a))).collect();
+            dirs.sort_unstable();
+            dirs.dedup();
+            (dirs, change.into.iter().filter_map(|path| whole.find_path(path)).collect())
+        };
+        // The folders gone into first: when the folder above is listed with
+        // something new, they move to new rows, and their listing to come
+        // goes along.
+        self.index.update(cx, |index, _| {
+            index.rescan(&tree, &into);
+            index.relist(&tree, &dirs);
+        });
+        let select: Vec<PathBuf> = change.select.into_iter().filter(|path| std::fs::symlink_metadata(path).is_ok()).collect();
+        self.pending_select = (!select.is_empty()).then(|| (select, std::time::Instant::now()));
         self.pull_tree_changes(cx);
     }
 

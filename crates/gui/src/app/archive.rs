@@ -109,6 +109,10 @@ impl Platzwart {
         if !created.is_empty() {
             self.history.push(tr!("Extract {name}", name = name), undo::Entry::Created(created.clone()));
         }
+        // What it made comes into the list of the folder it went into,
+        // selected – extracted into a folder of its own, that folder.
+        let parent = if into_folder { dest.parent() } else { Some(dest) };
+        let change = parent.map(|dir| crate::own_change::created(dir, created));
         self.message = Some(match result {
             Ok(done) => {
                 let mut text = trn!(
@@ -125,10 +129,6 @@ impl Platzwart {
                         "{n} skipped (exists already, link or unsafe path)",
                         "{n} skipped (exist already, links or unsafe paths)"
                     ));
-                }
-                // The new folder is what one wants to see next.
-                if into_folder {
-                    self.pending_select = vec![dest.to_path_buf()];
                 }
                 text
             }
@@ -149,10 +149,8 @@ impl Platzwart {
             }
         }
         .into());
-        let parent = if into_folder { dest.parent() } else { Some(dest) };
-        let folder = self.tree.as_ref().and_then(|t| parent.and_then(|p| t.whole().find_path(p)));
-        if let Some(folder) = folder {
-            self.rescan(&[folder], cx);
+        if let Some(change) = change {
+            self.show_change(change, cx);
         }
         cx.notify();
     }
@@ -202,11 +200,13 @@ impl Platzwart {
             Err(err) => format!("{name}: {err}"),
         }
         .into());
-        // Show the new archive in its folder.
-        let folder = self.tree.as_ref().and_then(|t| output.parent().and_then(|p| t.whole().find_path(p)));
-        if let Some(folder) = folder {
-            self.rescan(&[folder], cx);
-        }
+        // The new archive comes into its folder's list, selected.
+        let made = match sealed {
+            Some(Ok(sealed)) => sealed,
+            _ => output.to_path_buf(),
+        };
+        let dirs = output.parent().map(std::path::Path::to_path_buf).into_iter().collect();
+        self.show_change(OwnChange { dirs, select: vec![made], ..OwnChange::default() }, cx);
         cx.notify();
     }
 
@@ -242,10 +242,9 @@ impl Platzwart {
                                 }
                             }
                             .into());
-                            let folder = this.tree.as_ref().and_then(|t| plain.parent().and_then(|p| t.whole().find_path(p)));
-                            if let Some(folder) = folder {
-                                this.rescan(&[folder], cx);
-                            }
+                            // The decrypted file comes into its folder's list, selected.
+                            let dirs = plain.parent().map(std::path::Path::to_path_buf).into_iter().collect();
+                            this.show_change(OwnChange { dirs, select: vec![plain.clone()], ..OwnChange::default() }, cx);
                             cx.notify();
                         })
                         .ok();
