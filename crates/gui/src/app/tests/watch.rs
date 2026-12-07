@@ -125,3 +125,44 @@ fn made_deep_down_it_is_found(cx: &mut TestAppContext) {
     assert_eq!(hits(cx), ["bericht 2.txt"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// On a drive not watched whole (Linux, a USB drive on Windows): what
+/// another program made deep down comes into the tree once a folder above
+/// it is opened – that one is compared with the disk, with everything
+/// below it.
+#[gpui_kit::test]
+fn opened_it_is_compared_with_the_disk(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // The comparison and the listings run on threads of their own.
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("platzwart-watch-opened-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::write(root.join("a/b/alt.txt"), "x").unwrap();
+    let tree = platzwart_core::scan(&root).unwrap();
+    let (top, a) = (tree.find_path(&root).unwrap(), tree.find_path(&root.join("a")).unwrap());
+    let (app, mut cx) = app_in_window(cx, tree);
+    let cx = &mut cx;
+    app.update(cx, |app, cx| app.index.update(cx, |index, _| index.follow_whole(Vec::new(), vec![root.clone()], Vec::new())));
+    app.update_in(cx, |app, window, cx| app.open_folder(top, Origin::Other, window, cx));
+    tick(cx);
+    // Folder times count in seconds: made in a later one.
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(root.join("a/b/neu.txt"), "neu").unwrap();
+    let known = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join("a/b/neu.txt")).is_some())
+    };
+    for _ in 0..10 {
+        tick(cx);
+    }
+    assert!(!known(cx), "nothing watches down there");
+
+    app.update_in(cx, |app, window, cx| app.open_folder(a, Origin::Other, window, cx));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !known(cx) {
+        assert!(Instant::now() < deadline, "found once the folder above it is opened");
+        std::thread::sleep(Duration::from_millis(50));
+        tick(cx);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

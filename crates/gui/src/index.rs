@@ -119,20 +119,22 @@ impl Index {
     }
 
     /// The window with `lens` shows `dirs`: what other programs change
-    /// there is followed, also where the drive is not watched whole – and
-    /// at once.
+    /// there is followed at once – where the drive is not watched whole, a
+    /// folder newly opened is compared with the disk, with everything below
+    /// it.
     pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
         if let Some(follow) = &mut self.follow {
-            follow.show(lens, dirs);
+            follow.show(lens, dirs, &self.tree.borrow());
         }
     }
 
     /// Follows what other programs change on these drives (or folders):
-    /// `whole` watched with everything below them, `polled` compared with
-    /// the disk now and then; nothing of what `excluded` holds.
-    pub(crate) fn follow_whole(&mut self, whole: Vec<PathBuf>, polled: Vec<PathBuf>, excluded: Vec<PathBuf>) {
+    /// `whole` watched with everything below them; on those `checked` a
+    /// folder opened is compared with the disk, with everything below it;
+    /// nothing of what `excluded` holds.
+    pub(crate) fn follow_whole(&mut self, whole: Vec<PathBuf>, checked: Vec<PathBuf>, excluded: Vec<PathBuf>) {
         if let Some(follow) = &mut self.follow {
-            follow.follow_whole(whole, polled, excluded);
+            follow.follow_whole(whole, checked, excluded);
         }
     }
 
@@ -156,14 +158,13 @@ impl Index {
         self.scanned_drives = roots.len();
         // Network drives and the network: read when opened.
         let on_demand = browse::on_demand_roots(&self.drives);
-        let (whole, polled): (Vec<PathBuf>, Vec<PathBuf>) = roots.iter().map(|root| root.path.clone()).partition(|root| browse::watch_whole(root));
-        let polled: Vec<PathBuf> = polled.into_iter().filter(|root| browse::poll_whole(root)).collect();
+        let (whole, checked): (Vec<PathBuf>, Vec<PathBuf>) = roots.iter().map(|root| root.path.clone()).partition(|root| browse::watch_whole(root));
         let (tree, scanner) = scan::start_with(roots, on_demand, excluded.clone());
         self.replace(tree, cx);
         self.main_scan = Some(scanner);
         // From the start: what changes in what is read already is followed,
         // the rest is read as it is then.
-        self.follow_whole(whole, polled, excluded);
+        self.follow_whole(whole, checked, excluded);
     }
 
     /// Takes `tree` instead of the one there was; the windows follow.

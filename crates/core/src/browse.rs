@@ -108,17 +108,11 @@ pub fn scan_roots() -> (Vec<ScanRoot>, Vec<PathBuf>) {
 /// only internal disks: watching holds the drive open, and a USB stick, a
 /// USB or FireWire disk or a memory card held open cannot be ejected
 /// safely. On macOS every drive (FSEvents holds nothing open); elsewhere
-/// none (inotify would need a watch for every single folder).
+/// none (inotify would need a watch for every single folder). A folder
+/// opened on a drive not watched whole is compared with the disk instead,
+/// with everything below it.
 pub fn watch_whole(root: &Path) -> bool {
     platform::watch_whole(root)
-}
-
-/// Whether the scanned drive `root`, not watched whole, is compared with
-/// the disk now and then instead: its folders' times change when entries
-/// come or go. On Linux and the like; on Windows a drive not watched whole
-/// is left alone – a USB disk may go to sleep.
-pub fn poll_whole(root: &Path) -> bool {
-    !cfg!(windows) && !watch_whole(root)
 }
 
 /// The user's standard folders where they exist, following redirections
@@ -565,18 +559,15 @@ mod tests {
         }
     }
 
-    /// The system drive is followed whole: watched (Windows, macOS) or
-    /// compared now and then (Linux). A folder is not a drive; a USB disk
-    /// on Windows is left alone.
+    /// The system drive is watched whole on Windows and macOS (not on
+    /// Linux); a folder is not a drive.
     #[test]
-    fn the_system_drive_is_followed_whole() {
+    fn the_system_drive_is_watched_whole() {
         if cfg!(windows) {
             assert!(watch_whole(Path::new("C:\\")));
             assert!(!watch_whole(Path::new("C:\\Windows")));
-            assert!(!poll_whole(Path::new("E:\\")), "a USB disk may sleep");
         } else {
             assert_eq!(watch_whole(Path::new("/")), cfg!(target_os = "macos"));
-            assert_ne!(watch_whole(Path::new("/")), poll_whole(Path::new("/")), "one or the other");
         }
     }
 }

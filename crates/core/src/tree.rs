@@ -1425,6 +1425,22 @@ impl FsTree {
             .map(|(id, row)| (id as NodeId, i64::from(row.modified)))
             .collect()
     }
+
+    /// Like [`FsTree::listed_folders`], only `id` and the folders below it,
+    /// the nearest first.
+    pub fn listed_folders_below(&self, id: NodeId) -> Vec<(NodeId, i64)> {
+        let mut found = Vec::new();
+        let mut next = std::collections::VecDeque::from([id]);
+        while let Some(dir) = next.pop_front() {
+            let row = self.row(dir);
+            if row.folder == NO_FOLDER || row.removed() || self.folders[row.folder as usize].state == DirState::Pending {
+                continue;
+            }
+            found.push((dir, i64::from(row.modified)));
+            next.extend(self.live_children(dir).filter(|&c| self.row(c).folder != NO_FOLDER));
+        }
+        found
+    }
 }
 
 /// How a [`TreeView`] holds the tree: borrowed plainly, or from the
@@ -1655,7 +1671,13 @@ mod tests {
         // Every folder read, the drive too; files are not folders.
         let mut listed: Vec<NodeId> = tree.listed_folders().into_iter().map(|(id, _)| id).collect();
         listed.sort_unstable();
-        assert_eq!(listed, [1, tree.find_path(&path("a")).unwrap(), b, deep]);
+        let a = tree.find_path(&path("a")).unwrap();
+        assert_eq!(listed, [1, a, b, deep]);
+        // Below one folder only, the nearest first.
+        let below: Vec<NodeId> = tree.listed_folders_below(a).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(below, [a, deep]);
+        assert_eq!(tree.listed_folders_below(1)[0].0, 1);
+        assert_eq!(tree.listed_folders_below(1).len(), 4);
         // Its time as found on disk: kept, and the newest change above it.
         tree.set_folder_time(deep, 1_800_000_000);
         assert!(tree.listed_folders().contains(&(deep, 1_800_000_000)));

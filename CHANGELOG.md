@@ -26,11 +26,13 @@ in the file properties of `platzwart.exe`.
   by a search that is on, too. Only the folder where something happened is
   read again (its own entries); a renamed folder keeps everything known
   below it, and the windows are not redrawn all the time for what goes on
-  somewhere on the drive. On Windows internal disks are watched whole (USB
-  drives and memory cards only in the folders shown, so they can still be
-  ejected), on macOS all drives; on Linux the folders read are compared with
-  the disk every half minute in the background. Should the system lose
-  changes under heavy load, the same comparison catches up.
+  somewhere on the drive. On Windows internal disks are watched whole, on
+  macOS all drives. On Linux – and on Windows for USB drives and memory
+  cards, so they can still be ejected – only the folders shown are watched;
+  a folder you open is compared with the disk, with everything below it, and
+  what changed meanwhile is read again. Nothing runs in the background until
+  then. Should the system lose changes under heavy load, the folders known
+  are compared with the disk the same way.
 
 ## [2026.1205.2332] – 2026-12-05
 

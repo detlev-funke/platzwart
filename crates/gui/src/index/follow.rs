@@ -12,11 +12,13 @@
 //! taken in every few seconds, so the windows do not redraw all the time
 //! for what goes on somewhere on the drive.
 //!
-//! The folders read are compared with the disk in the background – a
-//! folder's time changes when entries come or go – and those that changed
-//! are listed again: when the system lost changes (too many at once), and
-//! now and then on drives that cannot be watched whole (Linux: inotify
-//! would need a watch for every single folder; see `browse::poll_whole`).
+//! Where a drive is not watched whole (Linux: inotify would need a watch
+//! for every single folder; Windows: USB drives and memory cards), a folder
+//! opened is compared with the disk in the background, with everything
+//! below it – a folder's time changes when entries come or go – and those
+//! that changed are listed again. Nothing runs in the background until a
+//! folder is opened there. When the system lost changes (too many at
+//! once), everything followed is compared the same way.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,18 +43,13 @@ const AT_LATEST: Duration = Duration::from_secs(3);
 const GIVE_UP: Duration = Duration::from_secs(300);
 /// Folders handed over per tick to be compared with the disk.
 const SWEEP_PER_TICK: usize = 5_000;
-/// Drives that cannot be watched whole are compared again this long after
-/// the last time was done.
-const POLL_EVERY: Duration = Duration::from_secs(30);
 
 pub struct Follow {
     watcher: Watcher,
     /// Drives watched with everything below them.
     whole: Vec<PathBuf>,
-    /// Drives compared with the disk now and then instead.
-    polled: Vec<PathBuf>,
-    /// When they are compared next (`None`: not planned, or under way).
-    next_poll: Option<Instant>,
+    /// Drives where a folder opened is compared with the disk instead.
+    checked: Vec<PathBuf>,
     /// Left out of the scan: what happens there is not followed.
     excluded: Vec<PathBuf>,
     /// The folders each window shows.
@@ -71,8 +68,10 @@ pub struct Follow {
     last_flush: Instant,
     /// Folders to list again.
     due: HashMap<PathBuf, Due>,
-    /// Comparing the folders read with the disk.
-    sweep: Option<Sweep>,
+    /// Comparing the folders opened, with everything below them, …
+    opened: Option<Sweep>,
+    /// … and everything followed, after changes were lost.
+    lost: Option<Sweep>,
 }
 
 /// Something happened in a folder: first and last when, and whether a
@@ -91,8 +90,7 @@ impl Follow {
         Some(Self {
             watcher: Watcher::new()?,
             whole: Vec::new(),
-            polled: Vec::new(),
-            next_poll: None,
+            checked: Vec::new(),
             excluded: Vec::new(),
             shown: HashMap::new(),
             shown_dirs: HashSet::new(),
@@ -102,17 +100,17 @@ impl Follow {
             urgent: false,
             last_flush: Instant::now(),
             due: HashMap::new(),
-            sweep: None,
+            opened: None,
+            lost: None,
         })
     }
 
     /// For a new tree: watch the drives `whole` with everything below
-    /// them, compare those `polled` with the disk now and then, leave out
-    /// what the scan leaves out.
-    pub fn follow_whole(&mut self, whole: Vec<PathBuf>, polled: Vec<PathBuf>, excluded: Vec<PathBuf>) {
+    /// them; on those `checked` compare a folder opened with the disk;
+    /// leave out what the scan leaves out.
+    pub fn follow_whole(&mut self, whole: Vec<PathBuf>, checked: Vec<PathBuf>, excluded: Vec<PathBuf>) {
         self.whole = whole;
-        self.next_poll = (!polled.is_empty()).then(|| Instant::now() + POLL_EVERY);
-        self.polled = polled;
+        self.checked = checked;
         self.excluded = excluded;
         self.watch();
     }
@@ -125,16 +123,30 @@ impl Follow {
         self.removed.clear();
         self.renamed.clear();
         self.due.clear();
-        self.sweep = None;
-        self.next_poll = (!self.polled.is_empty()).then(|| Instant::now() + POLL_EVERY);
+        self.opened = None;
+        self.lost = None;
     }
 
-    /// The window with `lens` shows `dirs`.
-    pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
-        if self.shown.get(&lens) != Some(&dirs) {
-            self.shown.insert(lens, dirs);
-            self.watch();
+    /// The window with `lens` shows `dirs`. A folder opened where its drive
+    /// is not watched whole is compared with the disk, with everything
+    /// below it (in `tree`).
+    pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>, tree: &FsTree) {
+        if self.shown.get(&lens) == Some(&dirs) {
+            return;
         }
+        let opened: Vec<&PathBuf> = dirs
+            .iter()
+            .filter(|dir| !self.shown_dirs.contains(*dir))
+            .filter(|dir| self.checked.iter().any(|root| dir.starts_with(root)) && !self.whole.iter().any(|root| dir.starts_with(root)))
+            .collect();
+        if !opened.is_empty() {
+            let mut folders: Vec<(NodeId, i64)> = opened.iter().filter_map(|dir| tree.find_path(dir)).flat_map(|id| tree.listed_folders_below(id)).collect();
+            // The nearest are compared first (taken from the end).
+            folders.reverse();
+            self.opened = Some(Sweep::start(folders));
+        }
+        self.shown.insert(lens, dirs);
+        self.watch();
     }
 
     /// The window with `lens` is gone.
@@ -234,34 +246,42 @@ impl Follow {
         dirs
     }
 
-    /// Compares the folders read with the disk: after changes were lost,
-    /// and now and then where drives cannot be watched whole.
+    /// Takes in what the comparisons with the disk found: listed again
+    /// right away (nothing to calm down) – what a folder opened holds with
+    /// the next tick, the rest with the next flush.
     fn compare(&mut self, tree: &FsTree, now: Instant) {
-        if self.sweep.is_none() && self.next_poll.is_some_and(|at| now >= at) {
-            self.next_poll = None;
-            self.sweep = Some(Sweep::start(tree));
-        }
-        let Some(sweep) = &mut self.sweep else { return };
-        let (whole, polled, shown) = (&self.whole, &self.polled, &self.shown_dirs);
-        let followed = |dir: &Path| whole.iter().chain(polled).any(|root| dir.starts_with(root)) || shown.contains(dir);
-        let (changed, done) = sweep.step(tree, followed);
-        if done {
-            self.sweep = None;
-            if !self.polled.is_empty() {
-                self.next_poll = Some(now + POLL_EVERY);
+        let mut changed = Vec::new();
+        if let Some(sweep) = &mut self.opened {
+            let (found, done) = sweep.step(tree, |_| true);
+            self.urgent |= !found.is_empty();
+            changed.extend(found);
+            if done {
+                self.opened = None;
             }
         }
+        if let Some(sweep) = &mut self.lost {
+            let (whole, checked, shown) = (&self.whole, &self.checked, &self.shown_dirs);
+            // Where the drive is not watched whole: only the folders shown.
+            let followed = |dir: &Path| {
+                whole.iter().any(|root| dir.starts_with(root)) || (checked.iter().any(|root| dir.starts_with(root)) && shown.contains(dir))
+            };
+            let (found, done) = sweep.step(tree, followed);
+            changed.extend(found);
+            if done {
+                self.lost = None;
+            }
+        }
+        let long_ago = now.checked_sub(AT_LATEST).unwrap_or(now);
         for (dir, time) in changed {
             let shown = self.shown_dirs.contains(&dir);
-            let due = self.due.entry(dir).or_insert(Due { first: now, last: now, shown, time: None });
-            due.last = now;
+            let due = self.due.entry(dir).or_insert(Due { first: long_ago, last: long_ago, shown, time: None });
             due.time = time;
         }
     }
 
     fn take_in(&mut self, change: Change, tree: &FsTree, now: Instant) {
         match change {
-            Change::Lost => self.sweep = Some(Sweep::start(tree)),
+            Change::Lost => self.lost = Some(Sweep::start(tree.listed_folders())),
             Change::Modified { path, .. } | Change::Removed(path) | Change::Created(path) | Change::Unknown(path)
                 if self.ignored(&path) => {}
             Change::Renamed { to, .. } if self.ignored(&to) => {}
@@ -291,7 +311,7 @@ impl Follow {
     /// Left out of the scan – unless on a drive of its own there (macOS:
     /// the volumes in /Volumes).
     fn ignored(&self, path: &Path) -> bool {
-        let roots = || self.whole.iter().chain(&self.polled);
+        let roots = || self.whole.iter().chain(&self.checked);
         self.excluded.iter().any(|dir| path.starts_with(dir))
             && !roots().any(|root| path.starts_with(root) && self.excluded.iter().any(|dir| root.starts_with(dir)))
     }
@@ -327,7 +347,8 @@ struct Sweep {
 }
 
 impl Sweep {
-    fn start(tree: &FsTree) -> Self {
+    /// Compares `folders` (with their times as known), from the last on.
+    fn start(folders: Vec<(NodeId, i64)>) -> Self {
         let (to, jobs) = channel::<Vec<(PathBuf, i64)>>();
         let (found, from) = channel();
         let spawned = std::thread::Builder::new().name("platzwart-sweep".into()).spawn(move || {
@@ -343,7 +364,7 @@ impl Sweep {
                 }
             }
         });
-        Self { left: if spawned.is_ok() { tree.listed_folders() } else { Vec::new() }, to: spawned.ok().map(|_| to), from, out: 0 }
+        Self { left: if spawned.is_ok() { folders } else { Vec::new() }, to: spawned.ok().map(|_| to), from, out: 0 }
     }
 
     /// Hands over the next folders `followed` (two batches at most are on
@@ -400,23 +421,27 @@ fn time_on_disk(dir: &Path) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Follow, POLL_EVERY};
+    use super::{Change, Follow};
     use platzwart_core::{FsTree, NodeId};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    /// A folder `a/b` with a file, scanned; a second later (folder times
-    /// count in seconds) a file is made in `b` – nothing watches yet.
-    fn changed_meanwhile(name: &str) -> (PathBuf, FsTree, NodeId, NodeId) {
+    /// Folders `a/b` and `c` with a file each, scanned; a second later
+    /// (folder times count in seconds) a file is made in `b` and in `c` –
+    /// nothing watches yet. The tree, `a`, `b` and `c`.
+    fn changed_meanwhile(name: &str) -> (PathBuf, FsTree, [NodeId; 3]) {
         let root = std::env::temp_dir().join(format!("platzwart-follow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("c")).unwrap();
         std::fs::write(root.join("a/b/alt.txt"), "x").unwrap();
+        std::fs::write(root.join("c/alt.txt"), "x").unwrap();
         let tree = platzwart_core::scan(&root).unwrap();
-        let (a, b) = (tree.find_path(&root.join("a")).unwrap(), tree.find_path(&root.join("a/b")).unwrap());
+        let folders = ["a", "a/b", "c"].map(|dir| tree.find_path(&root.join(dir)).unwrap());
         std::thread::sleep(Duration::from_millis(1100));
         std::fs::write(root.join("a/b/neu.txt"), "x").unwrap();
-        (root, tree, a, b)
+        std::fs::write(root.join("c/neu.txt"), "x").unwrap();
+        (root, tree, folders)
     }
 
     /// Takes until some folders are to be listed again.
@@ -432,46 +457,62 @@ mod tests {
         }
     }
 
+    /// Takes until the folder opened is compared, all of it; nothing may be
+    /// listed again meanwhile.
+    fn compared_unchanged(follow: &mut Follow, tree: &mut FsTree) {
+        while follow.opened.is_some() {
+            assert!(follow.take(tree).is_empty(), "nothing changed since");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(follow.take(tree).is_empty());
+        assert!(follow.due.is_empty());
+    }
+
     /// Changes were lost: the folders read are compared with the disk, and
-    /// the one where a file came meanwhile – only that one – is listed
-    /// again.
+    /// those where a file came meanwhile – only those – are listed again.
+    /// (On a drive watched whole, opening a folder compares nothing.)
     #[test]
     fn after_changes_were_lost_the_folders_are_compared() {
-        let (root, mut tree, a, b) = changed_meanwhile("lost");
+        let (root, mut tree, [a, b, c]) = changed_meanwhile("lost");
         let mut follow = Follow::new().expect("a watcher");
         follow.follow_whole(vec![root.clone()], Vec::new(), Vec::new());
+        follow.show(1, vec![root.join("a")], &tree);
+        assert!(follow.opened.is_none(), "watched whole: nothing to compare");
+        follow.last_flush = Instant::now() - Duration::from_secs(60);
         follow.take_in(Change::Lost, &tree, Instant::now());
-        let dirs = listed_again(&mut follow, &mut tree);
-        assert!(dirs.contains(&b), "{dirs:?}");
-        assert!(!dirs.contains(&a), "unchanged: {dirs:?}");
+        let mut dirs = listed_again(&mut follow, &mut tree);
+        dirs.retain(|&d| d != tree.find_path(&root).unwrap());
+        dirs.sort_unstable();
+        let mut changed = [b, c];
+        changed.sort_unstable();
+        assert_eq!(dirs, changed, "not {a}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A drive that cannot be watched whole (Linux) is compared now and
-    /// then; a folder listed again takes its time on disk, so the next
-    /// comparison leaves it.
+    /// Where the drive is not watched whole (Linux), nothing is compared
+    /// until a folder is opened: then that one with everything below it,
+    /// and only what changed there is listed again. It takes its time on
+    /// disk, so opened again it is not listed again.
     #[test]
-    fn where_nothing_is_watched_the_folders_are_compared_now_and_then() {
-        let (root, mut tree, a, b) = changed_meanwhile("poll");
+    fn a_folder_opened_is_compared_with_what_is_below_it() {
+        let (root, mut tree, [_, b, c]) = changed_meanwhile("opened");
         let mut follow = Follow::new().expect("a watcher");
         follow.follow_whole(Vec::new(), vec![root.clone()], Vec::new());
-        assert!(follow.take(&mut tree).is_empty(), "not right away");
-        follow.next_poll = Some(Instant::now());
-        let dirs = listed_again(&mut follow, &mut tree);
-        assert!(dirs.contains(&b) && !dirs.contains(&a), "{dirs:?}");
-        while follow.sweep.is_some() {
-            follow.take(&mut tree);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(follow.next_poll.is_some_and(|at| at > Instant::now() + POLL_EVERY / 2), "again in a while");
-
-        follow.next_poll = Some(Instant::now());
         follow.last_flush = Instant::now() - Duration::from_secs(60);
-        while follow.next_poll.is_none_or(|at| at <= Instant::now()) || follow.sweep.is_some() {
-            assert!(!follow.take(&mut tree).contains(&b), "its time was taken: not again");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(follow.due.is_empty(), "nothing else changed");
+        assert!(follow.take(&mut tree).is_empty());
+        assert!(follow.opened.is_none(), "nothing until a folder is opened");
+
+        follow.show(1, vec![root.join("a")], &tree);
+        assert_eq!(listed_again(&mut follow, &mut tree), [b], "below the folder opened, what changed");
+        compared_unchanged(&mut follow, &mut tree);
+
+        follow.show(1, vec![root.join("c")], &tree);
+        assert_eq!(listed_again(&mut follow, &mut tree), [c]);
+        compared_unchanged(&mut follow, &mut tree);
+
+        follow.show(1, vec![root.join("a")], &tree);
+        assert!(follow.opened.is_some(), "opened again: compared again");
+        compared_unchanged(&mut follow, &mut tree);
         let _ = std::fs::remove_dir_all(&root);
     }
 
