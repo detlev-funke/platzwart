@@ -19,6 +19,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use platzwart_core::browse::DriveInfo;
 use platzwart_core::search::Matched;
 use platzwart_core::{DirState, NodeId, TreeView, format, settings};
 
@@ -205,7 +206,9 @@ enum Row {
     Favorite(usize),
     /// A recently visited folder.
     Visit(NodeId),
-    Node { node: NodeId, depth: u16 },
+    /// A folder (or drive, or "This PC"); `via`: below a subst drive, which
+    /// shows the folder it stands for (index into `substs`).
+    Node { node: NodeId, depth: u16, via: Via },
     /// A remote host (index into the hosts).
     Host(usize),
     /// "Add a host …", below the hosts.
@@ -237,7 +240,36 @@ enum Selection {
     Favorite(usize),
     Visit(NodeId),
     Node(NodeId),
+    /// A folder below a subst drive, or (the folder it stands for) the
+    /// drive itself.
+    Subst { drive: u8, node: NodeId },
     Host(usize),
+}
+
+/// Where a folder row stands: in its own place (`None`), or below a subst
+/// drive (index into `substs`).
+type Via = Option<u8>;
+
+impl Selection {
+    fn at(node: NodeId, via: Via) -> Self {
+        match via {
+            None => Selection::Node(node),
+            Some(drive) => Selection::Subst { drive, node },
+        }
+    }
+}
+
+/// A `subst` drive: among the drives of "This PC", as in Explorer, with
+/// the folders of the folder it stands for below it.
+struct Subst {
+    /// `(S:) Projekte`, as in "This PC".
+    label: String,
+    /// `S:\`: for its icon and its place among the drives.
+    root: std::path::PathBuf,
+    /// The folder it stands for.
+    target: std::path::PathBuf,
+    /// That folder's node, once it is scanned.
+    node: Option<NodeId>,
 }
 
 pub struct FolderTree {
@@ -254,6 +286,11 @@ pub struct FolderTree {
     device_list: Vec<platzwart_localsend::Device>,
     _nearby: Option<Subscription>,
     expanded: HashSet<NodeId>,
+    /// The subst drives, sorted among the drives by their letter.
+    substs: Vec<Subst>,
+    /// What is unfolded below them (by drive): apart from the folders in
+    /// their own place.
+    subst_expanded: HashSet<(u8, NodeId)>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Rc<HashSet<NodeId>>>,
     /// While searching: what of the matches lies below each folder – the
@@ -296,6 +333,8 @@ impl FolderTree {
             device_list: Vec::new(),
             _nearby: None,
             expanded: HashSet::new(),
+            substs: Vec::new(),
+            subst_expanded: HashSet::new(),
             filter: None,
             matched: None,
             rows: Vec::new(),
@@ -333,10 +372,31 @@ impl FolderTree {
         let root = tree.borrow().root();
         self.expanded.clear();
         self.expanded.insert(root);
+        self.subst_expanded.clear();
         self.selected = Some(Selection::Node(root));
         self.filter = None;
         self.matched = None;
         self.tree = Some(tree);
+        self.refresh(cx);
+    }
+
+    /// The drives as in "This PC": the subst drives among them are shown
+    /// too (the others are the tree's own).
+    pub fn set_drives(&mut self, drives: &[DriveInfo], cx: &mut Context<Self>) {
+        let mut substs: Vec<Subst> = drives
+            .iter()
+            .filter_map(|drive| {
+                let target = drive.subst_of.clone()?;
+                Some(Subst { label: drive.label.clone(), root: drive.root.clone(), target, node: None })
+            })
+            .collect();
+        substs.sort_by_key(|s| s.root.to_string_lossy().to_uppercase());
+        substs.truncate(usize::from(u8::MAX));
+        self.substs = substs;
+        self.subst_expanded.clear();
+        if matches!(self.selected, Some(Selection::Subst { .. })) {
+            self.selected = None;
+        }
         self.refresh(cx);
     }
 
@@ -478,12 +538,18 @@ impl FolderTree {
             if self.expanded.iter().any(|&n| tree.moved(n).is_some()) {
                 self.expanded = self.expanded.iter().map(|&n| tree.moved(n).unwrap_or(n)).collect();
             }
-            if let Some(Selection::Node(node) | Selection::Visit(node)) = &mut self.selected
+            if self.subst_expanded.iter().any(|&(_, n)| tree.moved(n).is_some()) {
+                self.subst_expanded = self.subst_expanded.iter().map(|&(d, n)| (d, tree.moved(n).unwrap_or(n))).collect();
+            }
+            if let Some(Selection::Node(node) | Selection::Visit(node) | Selection::Subst { node, .. }) = &mut self.selected
                 && let Some(moved) = tree.moved(*node)
             {
                 *node = moved;
             }
             self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
+            for subst in &mut self.substs {
+                subst.node = tree.find_path(&subst.target).filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed);
+            }
             self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
 
             // The folders visited last that are scanned (and still there),
@@ -506,7 +572,7 @@ impl FolderTree {
             }
 
             self.rows.push(Row::Separator);
-            self.push_nodes(&tree, vec![tree.root()]);
+            self.push_this_pc(&tree);
 
             // Beside "This PC", as in Explorer: the network, its computers
             // and what of them is opened – in the same group.
@@ -517,7 +583,7 @@ impl FolderTree {
                 if !self.sections.folded.contains(&Section::Network) {
                     let computers = subfolders(&tree, network, self.filter.as_deref(), self.matched.as_deref(), Order::default());
                     let found = !computers.is_empty();
-                    self.push_nodes(&tree, computers);
+                    self.push_nodes(&tree, computers.into_iter().map(|c| (c, None)).collect(), 0);
                     // While searching for files: only the computers with hits.
                     if self.filter.is_none() && (!found || crate::index::Index::network_search(cx) != Search::Done) {
                         self.rows.push(Row::FindComputers);
@@ -531,17 +597,60 @@ impl FolderTree {
         cx.notify();
     }
 
-    /// Rows for `top` (at the left edge) and, where unfolded, the folders
-    /// below them.
-    fn push_nodes(&mut self, tree: &TreeView, top: Vec<NodeId>) {
-        let mut stack: Vec<(NodeId, u16)> = top.into_iter().rev().map(|n| (n, 0)).collect();
-        while let Some((node, depth)) = stack.pop() {
-            self.rows.push(Row::Node { node, depth });
-            if self.expanded.contains(&node) {
+    /// "This PC" and, unfolded, its drives – the subst drives among them by
+    /// their letter, as in Explorer – with what is unfolded below them.
+    fn push_this_pc(&mut self, tree: &TreeView) {
+        let root = tree.root();
+        self.rows.push(Row::Node { node: root, depth: 0, via: None });
+        if !self.expanded.contains(&root) {
+            return;
+        }
+        let order = |path: &std::path::Path| path.to_string_lossy().to_uppercase();
+        let mut drives: Vec<(NodeId, Via)> = subfolders(tree, root, self.filter.as_deref(), self.matched.as_deref(), self.sections.order)
+            .into_iter()
+            .map(|d| (d, None))
+            .collect();
+        for (ix, subst) in self.substs.iter().enumerate() {
+            // While searching: only with hits below it.
+            let Some(node) = subst.node.filter(|n| self.filter.as_deref().is_none_or(|f| f.contains(n))) else { continue };
+            let letter = order(&subst.root);
+            let at = drives
+                .iter()
+                .position(|&(d, via)| match via {
+                    None => order(&tree.path(d)) > letter,
+                    Some(other) => order(&self.substs[usize::from(other)].root) > letter,
+                })
+                .unwrap_or(drives.len());
+            drives.insert(at, (node, Some(ix as u8)));
+        }
+        self.push_nodes(tree, drives, 1);
+    }
+
+    /// Rows for `top` (at `depth`) and, where unfolded, the folders below
+    /// them.
+    fn push_nodes(&mut self, tree: &TreeView, top: Vec<(NodeId, Via)>, depth: u16) {
+        let mut stack: Vec<(NodeId, u16, Via)> = top.into_iter().rev().map(|(n, via)| (n, depth, via)).collect();
+        while let Some((node, depth, via)) = stack.pop() {
+            self.rows.push(Row::Node { node, depth, via });
+            if self.is_expanded(node, via) {
                 let children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
-                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
+                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1, via)));
             }
         }
+    }
+
+    /// Whether the folder is unfolded where it stands.
+    fn is_expanded(&self, node: NodeId, via: Via) -> bool {
+        match via {
+            None => self.expanded.contains(&node),
+            Some(drive) => self.subst_expanded.contains(&(drive, node)),
+        }
+    }
+
+    /// The subst drive `node` is (the folder it stands for), if a row
+    /// below `via` shows it.
+    fn subst_drive(&self, node: NodeId, via: Via) -> Option<&Subst> {
+        self.substs.get(usize::from(via?)).filter(|s| s.node == Some(node))
     }
 
     /// The rows of the remote hosts (and one to add another) and of
@@ -577,7 +686,13 @@ impl FolderTree {
     }
 
     fn node_row(&self, node: NodeId) -> Option<usize> {
-        self.rows.iter().position(|r| matches!(r, Row::Node { node: n, .. } if *n == node))
+        self.node_row_at(node, None)
+    }
+
+    /// The row of the folder where it stands: in its own place, or below a
+    /// subst drive.
+    fn node_row_at(&self, node: NodeId, via: Via) -> Option<usize> {
+        self.rows.iter().position(|r| matches!(r, Row::Node { node: n, via: v, .. } if *n == node && *v == via))
     }
 
     /// The row `word` picks (see `type_ahead::pick`): first among the rows
@@ -591,7 +706,7 @@ impl FolderTree {
             .map(|row| match *row {
                 Row::Favorite(ix) => (1, self.favorites.get(ix).map_or("", |f| f.label.as_str())),
                 Row::Visit(node) => (2, tree.display_name(node)),
-                Row::Node { node, .. } => (3, tree.display_name(node)),
+                Row::Node { node, via, .. } => (3, self.subst_drive(node, via).map_or_else(|| tree.display_name(node), |s| s.label.as_str())),
                 Row::Host(ix) => (4, self.hosts.get(ix).map_or("", |h| h.name.as_str())),
                 Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers | Row::Separator => (0, ""),
             })
@@ -607,13 +722,19 @@ impl FolderTree {
             Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
             Selection::Visit(node) => self.row_index(Row::Visit(node)),
             Selection::Node(node) => self.node_row(node),
+            Selection::Subst { drive, node } => self.node_row_at(node, Some(drive)),
             Selection::Host(ix) => self.row_index(Row::Host(ix)),
         }
     }
 
-    fn toggle(&mut self, node: NodeId, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&node) {
-            self.expanded.insert(node);
+    /// Folds or unfolds the folder where it stands (below a subst drive
+    /// apart from its own place).
+    fn toggle(&mut self, node: NodeId, via: Via, cx: &mut Context<Self>) {
+        let unfolded = match via {
+            None => !self.expanded.remove(&node) && self.expanded.insert(node),
+            Some(drive) => !self.subst_expanded.remove(&(drive, node)) && self.subst_expanded.insert((drive, node)),
+        };
+        if unfolded {
             cx.emit(FolderEvent::Unfolded(node));
         }
         self.refresh(cx);
@@ -652,10 +773,21 @@ impl FolderTree {
                 }
                 cx.notify();
             }
-            Row::Node { node, .. } => {
+            Row::Node { node, via: None, .. } => {
                 if self.selected != Some(Selection::Node(node)) {
                     self.reveal(node, cx);
                     cx.emit(FolderEvent::Selected(node));
+                }
+            }
+            // Below a subst drive: selected there, not in its own place.
+            // The drive itself opens like one in "This PC" (no visit).
+            Row::Node { node, via: Some(drive), .. } => {
+                let selection = Selection::Subst { drive, node };
+                if self.selected != Some(selection) {
+                    self.selected = Some(selection);
+                    let event = if self.subst_drive(node, Some(drive)).is_some() { FolderEvent::Shortcut(node) } else { FolderEvent::Selected(node) };
+                    cx.emit(event);
+                    cx.notify();
                 }
             }
         }
@@ -664,6 +796,9 @@ impl FolderTree {
     /// Expand the ancestors of `node`, select it and scroll to it, without
     /// emitting an event.
     pub fn reveal(&mut self, node: NodeId, cx: &mut Context<Self>) {
+        if self.reveal_below_subst(node, cx) {
+            return;
+        }
         if let Some(tree) = &self.tree {
             let tree = tree.borrow();
             let parents: Vec<_> = tree.ancestors_and_self(node).skip(1).collect();
@@ -680,14 +815,45 @@ impl FolderTree {
         }
     }
 
+    /// Within the subst drive selected (a folder below it, or the drive):
+    /// `node` is shown and selected there, as Explorer stays on the drive
+    /// one went in by. False if it lies elsewhere.
+    fn reveal_below_subst(&mut self, node: NodeId, cx: &mut Context<Self>) -> bool {
+        let Some(Selection::Subst { drive, .. }) = self.selected else { return false };
+        let (Some(top), Some(tree)) = (self.substs.get(usize::from(drive)).and_then(|s| s.node), self.tree.clone()) else { return false };
+        let above: Vec<NodeId> = {
+            let tree = tree.borrow();
+            if !tree.ancestors_and_self(node).any(|a| a == top) {
+                return false;
+            }
+            match node == top {
+                true => Vec::new(),
+                false => tree.ancestors_and_self(node).skip(1).take_while(|&a| a != top).chain([top]).collect(),
+            }
+        };
+        self.subst_expanded.extend(above.into_iter().map(|a| (drive, a)));
+        self.selected = Some(Selection::Subst { drive, node });
+        self.refresh(cx);
+        if let Some(row) = self.node_row_at(node, Some(drive)) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        true
+    }
+
     /// The folder of the row selected (not "This PC", not a host).
     fn selected_folder(&self) -> Option<NodeId> {
         match self.selected? {
             Selection::Favorite(ix) => *self.resolved.get(ix)?,
             Selection::Visit(node) => Some(node),
             Selection::Node(node) => (node != 0).then_some(node),
+            Selection::Subst { node, .. } => Some(node),
             Selection::Host(_) => None,
         }
+    }
+
+    /// Whether a subst drive itself is selected (not a folder below it).
+    fn subst_drive_selected(&self) -> bool {
+        matches!(self.selected, Some(Selection::Subst { drive, node }) if self.subst_drive(node, Some(drive)).is_some())
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -695,7 +861,10 @@ impl FolderTree {
         // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: the folder
         // selected, as in the Files panel.
         if let Some(command) = crate::model::command_for_key(&event.keystroke) {
-            if let (Some(node), Some(handler)) = (self.selected_folder(), self.on_command.clone()) {
+            // On a subst drive only pasting: the rest would hit the folder
+            // it stands for, not the drive.
+            let allowed = command == Command::Paste || !self.subst_drive_selected();
+            if let (Some(node), Some(handler), true) = (self.selected_folder(), self.on_command.clone(), allowed) {
                 // Deferred: the handler updates other views and may update this one.
                 window.defer(cx, move |window, cx| handler(command, node, window, cx));
                 cx.stop_propagation();
@@ -718,7 +887,8 @@ impl FolderTree {
         let current = self.selected_row();
         let last = self.rows.len().saturating_sub(1);
         let selected_node = match self.selected {
-            Some(Selection::Node(n)) => Some(n),
+            Some(Selection::Node(n)) => Some((n, None)),
+            Some(Selection::Subst { drive, node }) => Some((node, Some(drive))),
             _ => None,
         };
         let target = match event.keystroke.key.as_str() {
@@ -729,27 +899,31 @@ impl FolderTree {
             "pagedown" => current.map_or(1, |r| (r + 20).min(last)),
             "pageup" => current.map_or(1, |r| r.saturating_sub(20).max(1)),
             "right" => {
-                let Some(node) = selected_node else { return };
-                if !self.expanded.contains(&node) {
-                    self.toggle(node, cx);
+                let Some((node, via)) = selected_node else { return };
+                if !self.is_expanded(node, via) {
+                    self.toggle(node, via, cx);
                     cx.stop_propagation();
                     return;
                 }
                 let children = subfolders(&tree.borrow(), node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
-                match children.first().and_then(|&c| self.node_row(c)) {
+                match children.first().and_then(|&c| self.node_row_at(c, via)) {
                     Some(row) => row,
                     None => return,
                 }
             }
             "left" => {
-                let Some(node) = selected_node else { return };
-                if self.expanded.contains(&node) && node != tree.borrow().root() {
-                    self.toggle(node, cx);
+                let Some((node, via)) = selected_node else { return };
+                if self.is_expanded(node, via) && node != tree.borrow().root() {
+                    self.toggle(node, via, cx);
                     cx.stop_propagation();
                     return;
                 }
-                let parent = tree.borrow().node(node).parent;
-                match self.node_row(parent) {
+                // From a subst drive up to "This PC".
+                let parent = match self.subst_drive(node, via) {
+                    Some(_) => self.node_row(tree.borrow().root()),
+                    None => self.node_row_at(tree.borrow().node(node).parent, via),
+                };
+                match parent {
                     Some(row) => row,
                     None => return,
                 }
@@ -783,7 +957,7 @@ impl FolderTree {
                 (Row::Heading(section), _) => self.render_heading(ix, section, cx),
                 (Row::Visit(node), Some(tree)) => self.render_visit(tree, ix, node, cx),
                 (Row::Favorite(fav), _) => self.render_favorite(ix, fav, cx),
-                (Row::Node { node, depth }, Some(tree)) => self.render_node(tree, ix, node, depth, cx),
+                (Row::Node { node, depth, via }, Some(tree)) => self.render_node(tree, ix, node, depth, via, cx),
                 (Row::Visit(_) | Row::Node { .. }, None) => div().into_any_element(),
                 (Row::Host(host), _) => self.render_host(ix, host, cx),
                 (Row::AddHost, _) => self.render_add_host(ix, cx),
@@ -1096,11 +1270,14 @@ impl FolderTree {
         ix: usize,
         node_id: NodeId,
         depth: u16,
+        via: Via,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let node = tree.node(node_id);
-        let selected = self.selected == Some(Selection::Node(node_id));
-        let expanded = self.expanded.contains(&node_id);
+        let selected = self.selected == Some(Selection::at(node_id, via));
+        let expanded = self.is_expanded(node_id, via);
+        // A subst drive: shown as a drive, with the folder it stands for.
+        let subst = self.subst_drive(node_id, via).map(|s| (s.label.clone(), s.root.clone(), s.target.display().to_string()));
         let expandable = self.has_subfolders(tree, node_id);
         let disclosure = match (expandable, expanded) {
             (false, _) => "",
@@ -1115,27 +1292,41 @@ impl FolderTree {
         let value = if tree.network_depth(node_id).is_some() { String::new() } else { self.value_shown(tree, node_id) };
         let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::Files);
         let value_color = if of_matches { theme.primary } else { muted };
-        let icon_color = if node_id == tree.root() || node.parent == tree.root() { muted } else { theme.primary };
-        let is_folder = node_id != tree.root() && node.parent != tree.root();
+        let is_drive = node_id == tree.root() || node.parent == tree.root() || subst.is_some();
+        let icon_color = if is_drive { muted } else { theme.primary };
+        let is_folder = node_id != tree.root() && !is_drive;
         let drag = DragEntries::from_nodes(tree, vec![node_id]);
+        let tooltip = subst.as_ref().map(|(_, _, target)| tr!("Points to {path}", path = target));
+        let (icon, fallback) = match &subst {
+            Some((_, root, _)) => (self.icons.as_ref().and_then(|i| IconCache::path_icon(i, root, cx)), IconName::HardDrive),
+            None => (
+                self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node_id, expanded, cx)),
+                model::icon_for(tree, node_id, expanded),
+            ),
+        };
+        let name = match subst {
+            Some((label, _, _)) => label,
+            None => model::display_name(tree, node_id).to_string(),
+        };
 
         self.row_base(ix, selected, cx)
             .pl(crate::zoom::scaled(6. + INDENT * depth as f32, cx))
+            .when_some(tooltip, |this, tip| this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     if event.click_count >= 2 {
-                        this.toggle(node_id, cx);
+                        this.toggle(node_id, via, cx);
                     } else {
-                        this.activate_row(Row::Node { node: node_id, depth }, cx);
+                        this.activate_row(Row::Node { node: node_id, depth, via }, cx);
                     }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, _| {
-                    this.menu_target = Some(Row::Node { node: node_id, depth });
+                    this.menu_target = Some(Row::Node { node: node_id, depth, via });
                 }),
             )
             .when(is_folder, |this| {
@@ -1164,17 +1355,13 @@ impl FolderTree {
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 this.focus.focus(window, cx);
-                                this.toggle(node_id, cx);
+                                this.toggle(node_id, via, cx);
                                 cx.stop_propagation();
                             }),
                         )
                     }),
             )
-            .child(icons::icon_element(
-                self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node_id, expanded, cx)),
-                model::icon_for(tree, node_id, expanded),
-                icon_color,
-            ))
+            .child(icons::icon_element(icon, fallback, icon_color))
             .child(
                 div()
                     .flex_1()
@@ -1183,7 +1370,7 @@ impl FolderTree {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_color(if node.repository { model::repository_color(cx) } else { fg })
-                    .child(model::display_name(tree, node_id).to_string()),
+                    .child(name),
             )
             .when(node.repository, |this| this.child(model::repository_mark(cx)))
             .child(
@@ -1293,6 +1480,12 @@ impl FolderTree {
                     .item(PopupMenuItem::new(tr!("Search again")).icon(Icon::new(IconName::RefreshCw)).on_click(move |_, window, cx| {
                         again(Command::Rescan, node, window, cx)
                     }))
+            }
+            // A subst drive: as a drive in "This PC" – nothing that would
+            // hit the folder it stands for.
+            Some(Row::Node { node, via, .. }) if self.subst_drive(node, via).is_some() => {
+                let target = entry_menu::Target { node, is_dir: true, is_drive: true, can_pin: false, extract_to: None, decrypt: false };
+                entry_menu::build(menu, target, handler, None, Vec::new())
             }
             Some(Row::Node { node, .. }) if node != 0 => {
                 let is_drive = self.tree.as_ref().is_some_and(|t| t.borrow().node(node).parent == 0);
@@ -1589,7 +1782,7 @@ mod place_tests {
         }
 
         cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
-        tree.update(cx, |t, cx| t.activate_row(Row::Node { node: shared.borrow().root(), depth: 0 }, cx));
+        tree.update(cx, |t, cx| t.activate_row(Row::Node { node: shared.borrow().root(), depth: 0, via: None }, cx));
         cx.simulate_keystrokes("up");
         assert_eq!(tree.read_with(cx, |t, _| t.selected_row()), Some(1), "↑ from “This PC” to the favorite, past the line");
         cx.simulate_keystrokes("down");
@@ -1614,7 +1807,7 @@ mod place_tests {
             tree.set_tree(shared.clone(), cx);
             tree
         });
-        let nodes = |t: &FolderTree| t.rows.iter().filter_map(|r| if let Row::Node { node, depth } = r { Some((*node, *depth)) } else { None }).collect::<Vec<_>>();
+        let nodes = |t: &FolderTree| t.rows.iter().filter_map(|r| if let Row::Node { node, depth, .. } = r { Some((*node, *depth)) } else { None }).collect::<Vec<_>>();
         let position = |t: &FolderTree, row: Row| t.rows.iter().position(|r| *r == row);
         tree.update(cx, |t, _| {
             let heading = position(t, Row::Heading(Section::Network)).expect("a section for the network");
@@ -1643,8 +1836,8 @@ mod place_tests {
         tree.update(cx, |t, cx| {
             t.refresh(cx);
             let heading = position(t, Row::Heading(Section::Network)).unwrap();
-            assert_eq!(t.rows.get(heading + 1), Some(&Row::Node { node: nas, depth: 0 }));
-            t.toggle(nas, cx);
+            assert_eq!(t.rows.get(heading + 1), Some(&Row::Node { node: nas, depth: 0, via: None }));
+            t.toggle(nas, None, cx);
         });
         cx.run_until_parked();
         assert!(selected.borrow().iter().any(|(event, node)| *event == "Unfolded" && *node == nas), "{:?}", selected.borrow());
@@ -1806,7 +1999,7 @@ mod place_tests {
         let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
         let names = |t: &FolderTree| -> Vec<String> {
             let data = shared.borrow();
-            t.rows.iter().filter_map(|r| if let Row::Node { node, depth: 2 } = r { Some(data.name(*node).to_string()) } else { None }).collect()
+            t.rows.iter().filter_map(|r| if let Row::Node { node, depth: 2, .. } = r { Some(data.name(*node).to_string()) } else { None }).collect()
         };
 
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
@@ -1945,6 +2138,115 @@ mod place_tests {
         for bounds in drawn {
             assert!(bounds.right() <= width - Scrollbar::width(), "{bounds:?} reaches under the scrollbar ({width:?})");
         }
+    }
+
+    /// A subst drive stands among the drives of "This PC", by its letter,
+    /// with the folders of the folder it stands for: unfolded and selected
+    /// there apart from that folder's own place, and what is opened inside
+    /// it stays below it. Left goes up to "This PC"; on the drive itself
+    /// only pasting goes to that folder (only recorded: nothing pasted).
+    #[gpui_kit::test]
+    fn subst_drives_among_the_drives(cx: &mut TestAppContext) {
+        use super::Selection;
+        use crate::model::Command;
+        use gpui_kit::Focusable as _;
+        use platzwart_core::NodeId;
+        use platzwart_core::browse::{DriveInfo, DriveKind};
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-subst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("projekte/a/b")).unwrap();
+        std::fs::create_dir_all(root.join("anderes")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let this_pc = scanned.root();
+        let drive = scanned.node(this_pc).first_child;
+        let [projekte, a, b, anderes] = ["projekte", "projekte/a", "projekte/a/b", "anderes"].map(|p| scanned.find_path(&root.join(p)).unwrap());
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
+        let subst = DriveInfo {
+            root: "S:\\".into(),
+            label: "(S:) Projekte".into(),
+            kind: DriveKind::Fixed,
+            total: None,
+            free: None,
+            subst_of: Some(root.join("projekte")),
+            same_volume_as: None,
+        };
+        let ran: Rc<std::cell::RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            tree.set_drives(&[subst], cx);
+            let record = ran.clone();
+            tree.set_handlers(Rc::new(move |command, node, _, _| record.borrow_mut().push((command, node))), Rc::new(|_, _, _, _| {}));
+            tree
+        });
+        let events: Rc<std::cell::RefCell<Vec<(&str, NodeId)>>> = Rc::default();
+        let record = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| match event {
+                FolderEvent::Selected(node) => record.borrow_mut().push(("Selected", *node)),
+                FolderEvent::Shortcut(node) => record.borrow_mut().push(("Shortcut", *node)),
+                _ => {}
+            })
+            .detach();
+        });
+        let nodes = |t: &FolderTree| {
+            t.rows.iter().filter_map(|r| if let Row::Node { node, depth, via } = *r { Some((node, depth, via)) } else { None }).collect::<Vec<_>>()
+        };
+        let selected = |cx: &mut gpui_kit::VisualTestContext| tree.read_with(cx, |t, _| t.selected);
+        let s = Some(0);
+        tree.update(cx, |t, _| {
+            assert_eq!(nodes(t), [(this_pc, 0, None), (drive, 1, None), (projekte, 1, s)], "after the drive before it by letter");
+            let row = t.node_row_at(projekte, s).unwrap();
+            assert_eq!(t.row_named("(s:)"), Some(row), "by its label");
+        });
+
+        // Opened like a drive in "This PC": no visit.
+        let row = tree.read_with(cx, |t, _| t.node_row_at(projekte, s).unwrap());
+        tree.update(cx, |t, cx| t.activate_row(t.rows[row], cx));
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [("Shortcut", projekte)]);
+        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: projekte }));
+
+        // On the drive itself: only pasting, into the folder it stands for.
+        cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
+        cx.simulate_keystrokes("ctrl-c ctrl-x delete shift-delete f2 ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), [(Command::Paste, projekte)]);
+
+        // → unfolds it, there only; → again to its first folder.
+        cx.simulate_keystrokes("right");
+        tree.update(cx, |t, _| {
+            assert!(nodes(t).contains(&(a, 2, s)), "{:?}", t.rows);
+            assert!(!nodes(t).iter().any(|&(n, _, via)| n == a && via.is_none()), "not in its own place");
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: a }));
+        assert_eq!(events.borrow().last(), Some(&("Selected", a)), "a folder below it is opened as any");
+
+        // Opened inside it (from the list): it stays below the drive.
+        tree.update(cx, |t, cx| t.reveal(b, cx));
+        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: b }));
+        tree.update(cx, |t, _| {
+            assert!(nodes(t).contains(&(b, 3, s)), "{:?}", t.rows);
+            assert!(!t.expanded.contains(&drive), "its own place stays folded");
+        });
+
+        // ← up to the drive and on to "This PC", folding on the way.
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: a }));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: projekte }));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(selected(cx), Some(Selection::Node(this_pc)));
+
+        // Elsewhere: in its own place.
+        tree.update(cx, |t, cx| t.activate_row(t.rows[row], cx));
+        tree.update(cx, |t, cx| t.reveal(anderes, cx));
+        assert_eq!(selected(cx), Some(Selection::Node(anderes)));
+        assert!(tree.read_with(cx, |t, _| t.expanded.contains(&drive)));
     }
 }
 

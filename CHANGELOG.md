@@ -33,6 +33,11 @@ in the file properties of `platzwart.exe`.
   what changed meanwhile is read again. Nothing runs in the background until
   then. Should the system lose changes under heavy load, the folders known
   are compared with the disk the same way.
+- **Subst drives in the folder tree:** Drives made with `subst` stand among
+  the drives of "This PC" in the tree too, by their letter, as in the list
+  of drives: with their folders, unfolded apart from the folder they stand
+  for, and what is opened inside one stays below it. Their menu is that of a
+  drive; Del and F2 do nothing there, Ctrl+V pastes into the folder.
 
 ## [2026.1205.2332] – 2026-12-05
 

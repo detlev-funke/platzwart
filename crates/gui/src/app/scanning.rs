@@ -36,7 +36,11 @@ impl Platzwart {
         self.forward.clear();
         self.open_soon = None;
 
-        self.folders.update(cx, |f, cx| f.set_tree(tree.clone(), cx));
+        let drives = self.drives.clone();
+        self.folders.update(cx, |f, cx| {
+            f.set_tree(tree.clone(), cx);
+            f.set_drives(&drives, cx);
+        });
         for view in &self.views {
             let drives = self.drives.clone();
             view.table.update(cx, |t, cx| {
