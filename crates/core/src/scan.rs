@@ -426,7 +426,7 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, shall
         .for_each(|(path, token)| scan_dir(&path, token, None, false, ctx));
 }
 
-fn unix_seconds(time: std::time::SystemTime) -> i64 {
+pub(crate) fn unix_seconds(time: std::time::SystemTime) -> i64 {
     time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 

@@ -103,6 +103,24 @@ pub fn scan_roots() -> (Vec<ScanRoot>, Vec<PathBuf>) {
     (roots, platform::excluded())
 }
 
+/// Whether the scanned drive `root` can be watched with everything below
+/// it, so what other programs do anywhere on it is followed. On Windows
+/// only internal disks: watching holds the drive open, and a USB stick, a
+/// USB or FireWire disk or a memory card held open cannot be ejected
+/// safely. On macOS every drive (FSEvents holds nothing open); elsewhere
+/// none (inotify would need a watch for every single folder).
+pub fn watch_whole(root: &Path) -> bool {
+    platform::watch_whole(root)
+}
+
+/// Whether the scanned drive `root`, not watched whole, is compared with
+/// the disk now and then instead: its folders' times change when entries
+/// come or go. On Linux and the like; on Windows a drive not watched whole
+/// is left alone – a USB disk may go to sleep.
+pub fn poll_whole(root: &Path) -> bool {
+    !cfg!(windows) && !watch_whole(root)
+}
+
 /// The user's standard folders where they exist, following redirections
 /// such as OneDrive. The labels are fixed English names (Desktop,
 /// Documents, Downloads, Pictures, Music, Videos; Movies on macOS) for the
@@ -334,6 +352,64 @@ mod platform {
         if ok == 0 { (None, None) } else { (Some(from_wide(&name)), Some(serial)) }
     }
 
+    /// A fixed drive (or a RAM disk) on a bus that is not for what can be
+    /// unplugged: an external USB disk is "fixed" as well.
+    pub fn watch_whole(root: &std::path::Path) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Ioctl::{
+            IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+            StorageDeviceProperty,
+        };
+        let root = root.to_string_lossy();
+        let letter = match root.as_bytes() {
+            [letter, b':', b'\\'] if letter.is_ascii_alphabetic() => char::from(*letter),
+            _ => return false,
+        };
+        let root_w = wide(&root);
+        // SAFETY: NUL-terminated UTF-16 path that outlives the call.
+        if !matches!(unsafe { GetDriveTypeW(root_w.as_ptr()) }, 3 | 6) {
+            return false;
+        }
+        let device = wide(&format!(r"\\.\{letter}:"));
+        // No access asked: enough to ask the device what it is, for anyone.
+        // SAFETY: NUL-terminated path; no security attributes, no template.
+        let handle = unsafe {
+            CreateFileW(device.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
+        // Room for the descriptor with its names behind it, aligned for it.
+        let mut out = [0u64; 128];
+        let mut returned = 0u32;
+        // SAFETY: valid handle; in and out buffers with their true sizes.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                (&raw const query).cast(),
+                size_of_val(&query) as u32,
+                out.as_mut_ptr().cast(),
+                size_of_val(&out) as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        // SAFETY: opened above, closed once.
+        unsafe { CloseHandle(handle) };
+        if ok == 0 || (returned as usize) < std::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType) + 4 {
+            return false;
+        }
+        // SAFETY: the buffer is 8-byte aligned and holds at least the descriptor's start up to its bus type.
+        let bus = unsafe { (*out.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()).BusType };
+        ![BusTypeUsb, BusType1394, BusTypeSd, BusTypeMmc].contains(&bus)
+    }
+
     fn space(root: &[u16]) -> (Option<u64>, Option<u64>) {
         let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: valid out-pointers to u64; `root` is NUL-terminated.
@@ -351,6 +427,10 @@ mod platform {
 
     pub fn is_hidden(_: &DirEntry) -> bool {
         false
+    }
+
+    pub fn watch_whole(_: &std::path::Path) -> bool {
+        cfg!(target_os = "macos")
     }
 
     pub fn known_folders() -> Vec<(String, PathBuf)> {
@@ -482,6 +562,21 @@ mod tests {
             let c = drives.iter().find(|d| d.root == Path::new("C:\\")).expect("C: exists");
             assert!(c.label.starts_with("(C:) "), "{}", c.label);
             assert!(c.total.unwrap() >= c.free.unwrap());
+        }
+    }
+
+    /// The system drive is followed whole: watched (Windows, macOS) or
+    /// compared now and then (Linux). A folder is not a drive; a USB disk
+    /// on Windows is left alone.
+    #[test]
+    fn the_system_drive_is_followed_whole() {
+        if cfg!(windows) {
+            assert!(watch_whole(Path::new("C:\\")));
+            assert!(!watch_whole(Path::new("C:\\Windows")));
+            assert!(!poll_whole(Path::new("E:\\")), "a USB disk may sleep");
+        } else {
+            assert_eq!(watch_whole(Path::new("/")), cfg!(target_os = "macos"));
+            assert_ne!(watch_whole(Path::new("/")), poll_whole(Path::new("/")), "one or the other");
         }
     }
 }

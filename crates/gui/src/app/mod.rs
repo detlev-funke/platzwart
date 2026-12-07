@@ -36,7 +36,6 @@ use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::network::UncPath;
 use platzwart_core::search::{self, ContentSearch, Exclusions, Query, SearchOptions};
 use platzwart_core::tree::NO_NODE;
-use platzwart_core::watch::{Change, Watcher};
 use platzwart_core::{LensId, NodeId, TreeView, format};
 use platzwart_shell::{FileOp, OpUi};
 
@@ -102,8 +101,6 @@ const ZOOM_STEPS: [u32; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 /// How often scan results and search hits are pulled into the views.
 const TICK: Duration = Duration::from_millis(150);
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
-/// Changes from the watcher handled per tick; more wait for the next one.
-const MAX_CHANGES_PER_TICK: usize = 2_000;
 /// How long what an own change brought may take to arrive before what came
 /// of it is selected anyway (see `show_change`).
 const SELECT_WAIT: Duration = Duration::from_secs(5);
@@ -112,11 +109,25 @@ const SELECT_WAIT: Duration = Duration::from_secs(5);
 /// enough to tell whether the rename panel has to take new entries.
 type RenameFingerprint = (usize, usize, Option<NodeId>, Option<NodeId>, NodeId, usize);
 
-/// When the flat list was built, for which tree, and how long it took.
-struct FlatBuilt {
+/// When a list that follows the tree was made (the flat list, a name
+/// search's matches), for which tree, and how long it took.
+struct Built {
     at: std::time::Instant,
     structure: u64,
     cost: Duration,
+}
+
+impl Built {
+    /// Made now from the tree as it is (`structure`), in `since.elapsed()`.
+    fn since(since: std::time::Instant, structure: u64) -> Self {
+        Self { at: std::time::Instant::now(), structure, cost: since.elapsed() }
+    }
+
+    /// The tree changed since, and making it anew is due: at most every
+    /// second and a half, and never more often than ten times its own cost.
+    fn stale(&self, structure: u64) -> bool {
+        self.structure != structure && self.at.elapsed() > Duration::from_millis(1500).max(self.cost * 10)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +176,11 @@ struct ActiveSearch {
     /// A list from the details panel (files of a type …), not a typed search:
     /// shown as a filter that can be removed.
     from_details: bool,
+    /// A search by name (or for the lists alone): when its matches were
+    /// found – they are found again as the tree changes (a scan, other
+    /// programs). `None` for a search through contents and the details
+    /// panel's lists.
+    by_name: Option<Built>,
 }
 
 /// What came over from the Platzwart that started this one and waits for
@@ -294,7 +310,7 @@ pub struct Platzwart {
     flat: bool,
     /// When the flat list was last put together (it follows a growing tree,
     /// but not on every tick).
-    flat_built: Option<FlatBuilt>,
+    flat_built: Option<Built>,
     /// "Flat" was switched on by a search (and goes off with it).
     flat_by_search: bool,
     /// Folders shown before (back) and after going back (forward), like Explorer.
@@ -304,10 +320,6 @@ pub struct Platzwart {
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
     archive_jobs: Vec<ArchiveJob>,
-    /// Notices changes made outside the app in the folders shown.
-    watcher: Option<Watcher>,
-    /// Folders to read again once things have calmed down there.
-    refresh_due: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// File operations that can be undone (Ctrl+Z).
     history: undo::History,
     /// The panel buttons in the command bar, shown while there is room.
@@ -640,8 +652,6 @@ impl Platzwart {
             last_content_search: None,
             explorer_prepared: None,
             archive_jobs: Vec::new(),
-            watcher: Watcher::new(),
-            refresh_due: std::collections::HashMap::new(),
             history: undo::History::default(),
             panel_buttons: Rc::default(),
             clip: None,

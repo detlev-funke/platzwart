@@ -63,3 +63,65 @@ fn a_new_folder_shows_up_by_itself(cx: &mut TestAppContext) {
     assert_eq!(shown(cx, true), ["b.txt"], "the selection stays");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Watched whole, as a drive is: what another program makes deep down, in
+/// folders no window shows, comes into the tree and into the search by
+/// name that is on; what it deletes leaves both; a folder it renames
+/// keeps what is known below it.
+#[gpui_kit::test]
+fn made_deep_down_it_is_found(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // The watcher and the listings run on threads of their own.
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("platzwart-watch-deep-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+    std::fs::write(root.join("a/b/alt.txt"), "x").unwrap();
+    let tree = platzwart_core::scan(&root).unwrap();
+    let top = tree.find_path(&root).unwrap();
+    let (app, mut cx) = app_in_window(cx, tree);
+    let cx = &mut cx;
+    app.update(cx, |app, cx| app.index.update(cx, |index, _| index.follow_whole(vec![root.clone()], Vec::new(), Vec::new())));
+    app.update_in(cx, |app, window, cx| {
+        app.open_folder(top, Origin::Other, window, cx);
+        let line = app.search_bar.read(cx).line.clone();
+        line.update(cx, |input, cx| input.set_value("bericht", window, cx));
+        app.refresh_filters(cx);
+    });
+    tick(cx);
+    let hits = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, _| {
+            let tree = app.tree.clone().unwrap();
+            let tree = tree.borrow();
+            let mut names: Vec<String> = app.search.as_ref().unwrap().hits.iter().map(|&n| tree.name(n).to_string()).collect();
+            names.sort();
+            names
+        })
+    };
+    let find = |cx: &mut VisualTestContext, path: &str| app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join(path)));
+    let until = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn(&mut VisualTestContext) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done(cx) {
+            assert!(Instant::now() < deadline, "{what}: {:?}", hits(cx));
+            std::thread::sleep(Duration::from_millis(50));
+            tick(cx);
+        }
+    };
+    assert!(hits(cx).is_empty());
+
+    std::fs::write(root.join("a/b/c/bericht.txt"), "neu").unwrap();
+    std::fs::create_dir_all(root.join("a/neu/tiefer")).unwrap();
+    std::fs::write(root.join("a/neu/tiefer/bericht 2.txt"), "neu").unwrap();
+    until(cx, "found by the search", &|cx| hits(cx) == ["bericht 2.txt", "bericht.txt"]);
+
+    std::fs::remove_file(root.join("a/b/c/bericht.txt")).unwrap();
+    until(cx, "gone from the search", &|cx| hits(cx) == ["bericht 2.txt"]);
+    assert_eq!(find(cx, "a/b/c/bericht.txt"), None);
+
+    let neu = find(cx, "a/neu").unwrap();
+    std::fs::rename(root.join("a/neu"), root.join("a/umbenannt")).unwrap();
+    until(cx, "renamed in place", &|cx| find(cx, "a/umbenannt") == Some(neu));
+    assert!(find(cx, "a/umbenannt/tiefer/bericht 2.txt").is_some(), "what is below it stays");
+    assert_eq!(hits(cx), ["bericht 2.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}

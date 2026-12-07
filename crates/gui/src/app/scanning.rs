@@ -1,4 +1,4 @@
-//! Scanning: adopting the index, following its progress and the changes the watcher reports.
+//! Scanning: adopting the index, following its progress, telling it which folders are shown.
 
 use super::*;
 
@@ -71,92 +71,30 @@ impl Platzwart {
         self.pull_tree_changes(cx);
     }
 
-    /// Follows changes made outside the app in the folders the lists show: a
-    /// changed file gets its new size at once, a removed one goes; for new or
-    /// renamed entries the folder's own entries are read again half a second
-    /// after it calmed down.
-    pub(super) fn follow_changes(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
-        let dirs: Vec<(PathBuf, bool)> = {
+    /// Tells the index which folders the lists show: changes other programs
+    /// make there are followed even where the drive is not watched whole
+    /// (see `Index::show`).
+    pub(super) fn show_folders(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
+        let dirs: Vec<PathBuf> = {
             let tree = tree.borrow();
             self.views
                 .iter()
                 .enumerate()
                 .filter_map(|(ix, view)| match view.table.read(cx).delegate().mode() {
-                    ListMode::Folder(id) if *id != tree.root() => Some((tree.path(*id), false)),
-                    // Flat as well: only the folder itself (a whole subtree, say
-                    // C:\, never rests).
-                    ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some((tree.path(self.current), false)),
+                    ListMode::Folder(id) if *id != tree.root() => Some(tree.path(*id)),
+                    // Flat as well: only the folder itself.
+                    ListMode::Flat(_) if ix == self.active && self.current != tree.root() => Some(tree.path(self.current)),
                     _ => None,
                 })
-                // Not the network: watching asks it on this thread, again and
-                // again while it does not answer (F5 reads it again).
-                .filter(|(dir, _)| !in_network(dir, &self.drives))
+                // Not the network: watching asks it on the app's thread, again
+                // and again while it does not answer (F5 reads it again).
+                .filter(|dir| !in_network(dir, &self.drives))
                 .collect()
         };
-        let Some(watcher) = self.watcher.as_mut() else { return };
-        watcher.set(&dirs);
-        // A burst of changes is taken a slice per tick, the rest next time.
-        let changes = watcher.changes(MAX_CHANGES_PER_TICK);
-        let now = std::time::Instant::now();
-        let parent = |p: &std::path::Path| p.parent().map(std::path::Path::to_path_buf);
-        for change in changes {
-            match change {
-                Change::Modified(path) => {
-                    let node = tree.whole().find_path(&path);
-                    match (node, std::fs::metadata(&path)) {
-                        (Some(node), Ok(meta)) if meta.is_file() => {
-                            let modified = meta
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                                .map_or(0, |d| d.as_secs() as i64);
-                            tree.borrow_mut().update_file(node, meta.len(), modified);
-                        }
-                        // Not known yet: the folder gets read again.
-                        (None, Ok(_)) => {
-                            if let Some(dir) = parent(&path) {
-                                self.refresh_due.insert(dir, now);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Change::Removed(path) => {
-                    // Saving often replaces a file; only what is really gone goes.
-                    if !path.exists() {
-                        let node = tree.whole().find_path(&path);
-                        if let Some(node) = node {
-                            tree.borrow_mut().remove(node);
-                        }
-                    }
-                }
-                Change::Created(path) => {
-                    if let Some(dir) = parent(&path) {
-                        self.refresh_due.insert(dir, now);
-                    }
-                }
-                Change::Unknown(dir) => {
-                    self.refresh_due.insert(dir, now);
-                }
-            }
-        }
-        let calm = std::time::Duration::from_millis(500);
-        let due: Vec<PathBuf> = self.refresh_due.iter().filter(|(_, at)| at.elapsed() >= calm).map(|(dir, _)| dir.clone()).collect();
-        let mut nodes = Vec::new();
-        for dir in due {
-            self.refresh_due.remove(&dir);
-            if let Some(node) = tree.whole().find_path(&dir) {
-                nodes.push(node);
-            }
-        }
-        // Only these folders' own entries: what lies below known folders
-        // stays, so it works for folders of any size and while the scan
-        // still runs.
-        if !nodes.is_empty() {
-            self.index.update(cx, |index, _| index.relist(tree, &nodes));
-        }
+        let lens = self.lens;
+        self.index.update(cx, |index, _| index.show(lens, dirs));
         // The folder shown moved along when the one above it was listed
-        // again (in this window or another).
+        // again.
         if let Some(moved) = tree.whole().moved(self.current) {
             self.current = moved;
         }
@@ -169,7 +107,7 @@ impl Platzwart {
         self.sync_rename_panel(cx);
         self.prepare_explorer_menu(cx);
         let Some(tree) = self.tree.clone() else { return };
-        self.follow_changes(&tree, cx);
+        self.show_folders(&tree, cx);
         // The index puts what its scans find into the tree (see `Index`).
         let mut busy = !self.archive_jobs.is_empty() || self.index.read(cx).busy();
         self.arrive(&tree, cx);
@@ -216,14 +154,11 @@ impl Platzwart {
         // The flat list follows a growing tree – at most every second and a
         // half, and never more often than ten times its own building time.
         let structure = tree.borrow().structure_version();
-        if self.flat
-            && self.search.is_none()
-            && self.flat_built.as_ref().is_some_and(|built| {
-                built.structure != structure && built.at.elapsed() > Duration::from_millis(1500).max(built.cost * 10)
-            })
-        {
+        if self.flat && self.search.is_none() && self.flat_built.as_ref().is_some_and(|built| built.stale(structure)) {
             self.refresh_list(self.active, cx);
         }
+        // A search by name, too: what came is found, what went goes.
+        self.follow_tree_in_search(&tree, cx);
         // The folder tree says whether the network is being searched – also
         // when the search found no computer at all.
         let search = Index::network_search(cx);

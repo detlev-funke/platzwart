@@ -20,6 +20,17 @@ in the file properties of `platzwart.exe`.
   takes them out again. The clipboard field shows them as files, with their
   number and size, and the card lists them; until now it only showed
   "DataObject".
+- **What other programs change, anywhere:** Files and folders that other
+  programs create, delete or rename now come into the index wherever they
+  are – also in folders no window shows –, so they can be found right away,
+  by a search that is on, too. Only the folder where something happened is
+  read again (its own entries); a renamed folder keeps everything known
+  below it, and the windows are not redrawn all the time for what goes on
+  somewhere on the drive. On Windows internal disks are watched whole (USB
+  drives and memory cards only in the folders shown, so they can still be
+  ejected), on macOS all drives; on Linux the folders read are compared with
+  the disk every half minute in the background. Should the system lose
+  changes under heavy load, the same comparison catches up.
 
 ## [2026.1205.2332] – 2026-12-05
 

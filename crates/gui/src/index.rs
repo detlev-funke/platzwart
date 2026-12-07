@@ -3,11 +3,14 @@
 //! through a lens of its own (what its exclusions leave out).
 //!
 //! Network drives and the network are read only when opened (see
-//! [`Index::open`] and [`network`]).
+//! [`Index::open`] and [`network`]). What other programs change on disk is
+//! followed (see [`follow`]).
 
+mod follow;
 pub mod network;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,6 +20,7 @@ use platzwart_core::network::UncPath;
 use platzwart_core::{ALL, FsTree, LensId, NodeId, Scanner, scan};
 
 use crate::model::SharedTree;
+use follow::Follow;
 use network::{Network, Search, Trouble};
 
 /// How often scan results are put into the tree.
@@ -40,6 +44,9 @@ pub struct Index {
     last_lens: LensId,
     /// The computers and shares of the network, found in the background.
     network: Network,
+    /// Following what other programs change on disk; `None` where the
+    /// system offers no watching.
+    follow: Option<Follow>,
     _ticker: Task<()>,
 }
 
@@ -87,6 +94,7 @@ impl Index {
             scan_cancelled: false,
             last_lens: ALL,
             network: Network::new(),
+            follow: Follow::new(),
             _ticker: ticker,
         };
         // Tests give a tree of their own (see `replace`).
@@ -105,6 +113,27 @@ impl Index {
     /// A window is gone: so is its lens (and the room it took).
     pub fn release(&mut self, lens: LensId) {
         self.tree.borrow_mut().drop_lens(lens);
+        if let Some(follow) = &mut self.follow {
+            follow.forget(lens);
+        }
+    }
+
+    /// The window with `lens` shows `dirs`: what other programs change
+    /// there is followed, also where the drive is not watched whole – and
+    /// at once.
+    pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
+        if let Some(follow) = &mut self.follow {
+            follow.show(lens, dirs);
+        }
+    }
+
+    /// Follows what other programs change on these drives (or folders):
+    /// `whole` watched with everything below them, `polled` compared with
+    /// the disk now and then; nothing of what `excluded` holds.
+    pub(crate) fn follow_whole(&mut self, whole: Vec<PathBuf>, polled: Vec<PathBuf>, excluded: Vec<PathBuf>) {
+        if let Some(follow) = &mut self.follow {
+            follow.follow_whole(whole, polled, excluded);
+        }
     }
 
     /// The tree as the window with `lens` sees it.
@@ -127,9 +156,14 @@ impl Index {
         self.scanned_drives = roots.len();
         // Network drives and the network: read when opened.
         let on_demand = browse::on_demand_roots(&self.drives);
-        let (tree, scanner) = scan::start_with(roots, on_demand, excluded);
+        let (whole, polled): (Vec<PathBuf>, Vec<PathBuf>) = roots.iter().map(|root| root.path.clone()).partition(|root| browse::watch_whole(root));
+        let polled: Vec<PathBuf> = polled.into_iter().filter(|root| browse::poll_whole(root)).collect();
+        let (tree, scanner) = scan::start_with(roots, on_demand, excluded.clone());
         self.replace(tree, cx);
         self.main_scan = Some(scanner);
+        // From the start: what changes in what is read already is followed,
+        // the rest is read as it is then.
+        self.follow_whole(whole, polled, excluded);
     }
 
     /// Takes `tree` instead of the one there was; the windows follow.
@@ -139,6 +173,9 @@ impl Index {
         self.rescans.clear();
         self.scan_time = None;
         self.scan_cancelled = false;
+        if let Some(follow) = &mut self.follow {
+            follow.restart();
+        }
         // Lists edited elsewhere meanwhile are read again.
         crate::marks::forget();
         cx.emit(NewTree);
@@ -213,9 +250,21 @@ impl Index {
         }
     }
 
-    /// Puts what the scans and the network found meanwhile into the tree.
+    /// Puts what the scans and the network found meanwhile into the tree,
+    /// and what other programs changed.
     fn drain(&mut self, cx: &mut Context<Self>) {
         let tree = self.tree.clone();
+        if let Some(follow) = &mut self.follow {
+            let dirs = follow.take(&mut tree.borrow_mut());
+            // Only these folders' own entries: what lies below known folders
+            // stays, so it works for folders of any size and while the scan
+            // still runs.
+            if !dirs.is_empty()
+                && let Some(scanner) = scan::relist(&mut tree.borrow_mut(), &dirs)
+            {
+                self.rescans.push(scanner);
+            }
+        }
         let (scanners, troubles) = self.network.apply(&mut tree.borrow_mut());
         self.rescans.extend(scanners);
         for trouble in troubles {

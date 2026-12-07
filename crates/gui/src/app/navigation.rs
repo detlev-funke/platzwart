@@ -454,7 +454,7 @@ impl Platzwart {
             // The search again, where it was (unless one was started meanwhile).
             Some(scope) if self.search.is_none() => {
                 let scope = find(&scope).unwrap_or_else(|| tree.borrow().root());
-                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false });
+                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None });
                 self.refresh_filters(cx);
             }
             // Lists among the exclusions: their files, now all found.
@@ -593,7 +593,7 @@ impl Platzwart {
         self.activate_view(ix, cx);
         let count = nodes.len() as u64;
         let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
-        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true });
+        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true, by_name: None });
         self.flat_for_search();
         self.apply_search_filter(cx);
         self.views[ix].table.update(cx, |t, cx| {
@@ -627,7 +627,7 @@ impl Platzwart {
         });
         if self.flat {
             let structure = tree.borrow().structure_version();
-            self.flat_built = Some(FlatBuilt { at: std::time::Instant::now(), structure, cost: started.elapsed() });
+            self.flat_built = Some(Built::since(started, structure));
         }
     }
 
