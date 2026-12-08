@@ -68,8 +68,8 @@ in the file properties of `platzwart.exe`.
   - Hosts without SFTP: uploading no longer replaces a file of the same
     name there unasked; it is refused, as over SFTP.
 - **No more crashes on:**
-  - a file name whose ending holds a Kelvin sign `K` in place of a `K`
-    (`Karte.Kmz`), shown or extracted;
+  - a file name whose ending holds a Kelvin sign `K` in place of a `K`
+    (`Karte.Kmz`), shown or extracted;
   - tar and 7z archives giving a file a time no computer can hold – the
     files come out, without that time;
   - deleting a computer or share of the network that was never opened.

@@ -96,7 +96,7 @@ fn ending(path: &Path) -> Option<(&'static str, Kind)> {
 }
 
 /// `name` ends in `ext` (ASCII, in any case) with more before it. Compared
-/// as it stands: lowercased, a `K` (Kelvin sign) became a `k` of another
+/// as it stands: lowercased, the Kelvin sign (U+212A) became a `k` of another
 /// length, and the name was cut inside a character.
 fn has_ending(name: &str, ext: &str) -> bool {
     name.len() > ext.len() && name.get(name.len() - ext.len()..).is_some_and(|end| end.eq_ignore_ascii_case(ext))
