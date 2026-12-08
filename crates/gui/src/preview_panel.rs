@@ -869,20 +869,60 @@ fn literal(out: &mut String, text: &str) {
     }
 }
 
-/// An image of a Markdown file: a path relative to the file's folder (or
-/// absolute), else a web address.
+/// An image of a Markdown or HTML file (see [`image_at`]).
 fn image_source(uri: &SharedUri, folder: Option<&Path>) -> ImageSource {
-    let url: &str = uri.as_ref();
+    match image_at(uri.as_ref(), folder) {
+        ImageAt::Web => ImageSource::from(uri.clone()),
+        ImageAt::File(path) => ImageSource::from(path),
+        // Nothing to load: it stays empty.
+        ImageAt::Refused => ImageSource::from(PathBuf::new()),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum ImageAt {
+    Web,
+    File(PathBuf),
+    Refused,
+}
+
+/// Where an image of a Markdown or HTML file is: a path relative to the
+/// file's folder (or absolute), else a web address. Never on another
+/// computer of the network (`\\server\…`, `//server/…`): Windows would sign
+/// in there with the user's account on its own – a file shown could send
+/// the user's password hash wherever it likes. Only the share the file
+/// itself lies on.
+fn image_at(url: &str, folder: Option<&Path>) -> ImageAt {
     let path = url.strip_prefix("file:///").or_else(|| url.strip_prefix("file://")).unwrap_or(url);
     if path.contains("://") || path.starts_with("data:") {
-        return ImageSource::from(uri.clone());
+        return ImageAt::Web;
     }
     let path = percent_decoded(path.split(['#', '?']).next().unwrap_or_default());
     let path = Path::new(&path);
-    ImageSource::from(match folder {
+    let path = match folder {
         Some(folder) if path.is_relative() => folder.join(path),
         _ => path.to_path_buf(),
-    })
+    };
+    match (share_of(&path), folder.and_then(share_of)) {
+        (None, _) => ImageAt::File(path),
+        (Some(share), Some(own)) if share == own && !share.0.is_empty() => ImageAt::File(path),
+        _ => ImageAt::Refused,
+    }
+}
+
+/// The network share `path` lies on – server and share, in lower case –,
+/// `None` on a drive of this computer. Other paths of Windows' own
+/// (`\\.\…`, `\\?\…` not of a drive) give an empty server: never the
+/// document's own.
+fn share_of(path: &Path) -> Option<(String, String)> {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return None };
+    let lower = |s: &std::ffi::OsStr| s.to_string_lossy().to_lowercase();
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => None,
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => Some((lower(server), lower(share))),
+        Prefix::Verbatim(_) | Prefix::DeviceNS(_) => Some((String::new(), String::new())),
+    }
 }
 
 /// `%20` and the like decoded (Markdown links to files with spaces use them).
@@ -1286,6 +1326,31 @@ mod tests {
              | A\\|1 | B |\n| --- | --- |\n| C |  |\n"
         );
         assert_eq!(percent_decoded("Bilder/mein%20Foto.png%"), "Bilder/mein Foto.png%");
+    }
+
+    /// Images of a page: beside it, anywhere on this computer, on the web –
+    /// never on another computer of the network, where Windows would sign
+    /// in on its own; only the share the page itself is on.
+    #[cfg(windows)]
+    #[test]
+    fn images_never_from_another_computer() {
+        use super::{ImageAt, image_at};
+        use std::path::PathBuf;
+        let local = Some(Path::new(r"C:\Doku"));
+        assert_eq!(image_at("bild%201.png", local), ImageAt::File(PathBuf::from(r"C:\Doku\bild 1.png")));
+        assert_eq!(image_at("file:///D:/x.png", local), ImageAt::File(PathBuf::from("D:/x.png")));
+        assert_eq!(image_at("https://example.org/x.png", local), ImageAt::Web);
+        for far in [r"\\angreifer\x\bild.png", "//angreifer/x/bild.png", r"file:///\\angreifer\x\bild.png", r"\\.\pipe\x"] {
+            assert_eq!(image_at(far, local), ImageAt::Refused, "{far}");
+        }
+        // Cut at its `?` as a query: nothing of the network is left.
+        let verbatim = image_at(r"\\?\UNC\angreifer\x\b.png", local);
+        assert!(!matches!(&verbatim, ImageAt::File(p) if super::share_of(p).is_some()), "{verbatim:?}");
+        let shared = Some(Path::new(r"\\NAS\Daten\Doku"));
+        assert_eq!(image_at("bild.png", shared), ImageAt::File(PathBuf::from(r"\\NAS\Daten\Doku\bild.png")));
+        assert_eq!(image_at(r"\\nas\daten\x.png", shared), ImageAt::File(PathBuf::from(r"\\nas\daten\x.png")));
+        assert_eq!(image_at(r"\\nas\andere\x.png", shared), ImageAt::Refused);
+        assert_eq!(image_at(r"\\angreifer\daten\x.png", shared), ImageAt::Refused);
     }
 
     /// Slides begin with a heading (and, after the first, a rule); sheets

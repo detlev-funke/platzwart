@@ -94,6 +94,11 @@ in the file properties of `platzwart.exe`.
     anything, only the last part of a name counted.
   - "Whole words only" finds `C#`, `C++` and `.NET`: a word may begin or
     end in something else than a letter.
+- **The preview no longer reaches into the network for images:** A
+  Markdown or HTML file could name an image on another computer
+  (`\\server\bild.png`); just showing the file made Windows sign in there
+  with the user's account – handing over the password hash. Images now
+  come from this computer, the web, or the share the file itself is on.
 
 ## [2026.1208.1251] – 2026-12-08
 
