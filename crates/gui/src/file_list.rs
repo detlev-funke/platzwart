@@ -33,6 +33,8 @@ enum Col {
     Name,
     Folder,
     Size,
+    /// What it takes on the drive ("size on disk").
+    OnDisk,
     Share,
     Type,
     Modified,
@@ -50,6 +52,7 @@ const FOLDER_COLUMNS: &[Col] = &[
     Col::Modified,
     Col::Type,
     Col::Size,
+    Col::OnDisk,
     Col::Share,
     Col::Files,
     Col::Created,
@@ -63,6 +66,7 @@ const FLAT_COLUMNS: &[Col] = &[
     Col::Modified,
     Col::Type,
     Col::Size,
+    Col::OnDisk,
     Col::Files,
     Col::Created,
     Col::Taken,
@@ -254,6 +258,11 @@ impl FileList {
     /// The size that counts: of a folder while searching, its matches.
     fn size_of(&self, tree: &TreeView, id: NodeId) -> u64 {
         size_counted(tree, id, self.matched.as_deref())
+    }
+
+    /// What it takes on the drive, of what counts (see `size_of`).
+    fn on_disk_of(&self, tree: &TreeView, id: NodeId) -> u64 {
+        on_disk_counted(tree, id, self.matched.as_deref())
     }
 
     /// The share of the parent's size, of what counts.
@@ -746,7 +755,7 @@ impl FileList {
             SortOrder { col, descending: !self.sort.descending }
         } else {
             // Sizes, counts and dates read best largest / newest first.
-            let descending = matches!(col, Col::Size | Col::Share | Col::Modified | Col::Created | Col::Files | Col::Taken | Col::Dimensions);
+            let descending = matches!(col, Col::Size | Col::OnDisk | Col::Share | Col::Modified | Col::Created | Col::Files | Col::Taken | Col::Dimensions);
             SortOrder { col, descending }
         };
         self.rebuild();
@@ -814,6 +823,7 @@ impl FileList {
                 .unwrap_or_default(),
             Col::Folder => tree.path(n.parent).display().to_string(),
             Col::Size => size_bucket(self.size_of(tree, node)),
+            Col::OnDisk => size_bucket(self.on_disk_of(tree, node)),
             Col::Share => {
                 let share = self.share_of(tree, node);
                 match share {
@@ -895,6 +905,8 @@ impl FileList {
             Col::Folder => tree.path(n.parent).display().to_string(),
             Col::Size if n.kind == NodeKind::Link => String::new(),
             Col::Size => format::bytes(self.size_of(tree, node)),
+            Col::OnDisk if n.kind == NodeKind::Link => String::new(),
+            Col::OnDisk => format::bytes(self.on_disk_of(tree, node)),
             Col::Share => format::percent(self.share_of(tree, node)),
             Col::Type => model::type_name(tree, node),
             Col::Modified => model::format_date(model::recency(tree, node)),
@@ -948,6 +960,7 @@ impl Col {
             Col::Name => "Name",
             Col::Folder => "Folder",
             Col::Size => "Size",
+            Col::OnDisk => "Size on disk",
             Col::Share => "Share",
             Col::Type => "Type",
             Col::Modified => "Date modified",
@@ -965,6 +978,7 @@ impl Col {
             Col::Name => tr!("Name"),
             Col::Folder => tr!("Folder"),
             Col::Size => tr!("Size"),
+            Col::OnDisk => tr!("Size on disk"),
             Col::Share => tr!("Share"),
             Col::Type => tr!("Type"),
             Col::Modified => tr!("Date modified"),
@@ -1058,6 +1072,15 @@ fn size_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, Ma
     match matched {
         Some(m) if node.is_dir() => m.get(&id).map_or(0, |m| m.bytes),
         _ => node.size,
+    }
+}
+
+/// What it takes on the drive, of what counts: with `matched`, a folder's matches.
+fn on_disk_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> u64 {
+    let node = tree.node(id);
+    match matched {
+        Some(m) if node.is_dir() => m.get(&id).map_or(0, |m| m.allocated),
+        _ => node.allocated,
     }
 }
 
@@ -1176,6 +1199,7 @@ fn sort_rows(tree: &TreeView, rows: &mut [NodeId], sort: SortOrder, matched: Opt
         Col::Name => rows.sort_by_cached_key(|id| (files_last(id), tree.display_name(*id).to_lowercase())),
         Col::Folder => rows.sort_by_cached_key(|id| tree.path(tree.node(*id).parent)),
         Col::Size | Col::Share => rows.sort_by_key(|id| (files_last(id), size(*id))),
+        Col::OnDisk => rows.sort_by_key(|id| (files_last(id), on_disk_counted(tree, *id, matched))),
         Col::Type => rows.sort_by_cached_key(|id| (files_last(id), model::type_name(tree, *id))),
         Col::Modified => rows.sort_by_key(|id| (files_last(id), model::recency(tree, *id))),
         Col::Created => rows.sort_by_key(|id| (files_last(id), tree.node(*id).created)),
@@ -1230,6 +1254,7 @@ impl TableDelegate for FileList {
             Col::Name => ("name", 320.),
             Col::Folder => ("folder", 320.),
             Col::Size => ("size", 95.),
+            Col::OnDisk => ("on-disk", 110.),
             Col::Share => ("share", 120.),
             Col::Type => ("type", 150.),
             Col::Modified => ("modified", 135.),
@@ -1241,7 +1266,7 @@ impl TableDelegate for FileList {
         };
         let width = self.widths.get(&col).copied().unwrap_or(px(width));
         let mut column = Column::new(key, col.title()).width(width);
-        if matches!(col, Col::Size | Col::Files) {
+        if matches!(col, Col::Size | Col::OnDisk | Col::Files) {
             column = column.text_right();
         }
         // Only the sorted column shows an arrow (clicking any title sorts, see
@@ -1265,7 +1290,7 @@ impl TableDelegate for FileList {
             .size_full()
             .gap_1()
             .cursor_pointer()
-            .when(matches!(col, Col::Size | Col::Files), |this| this.justify_end())
+            .when(matches!(col, Col::Size | Col::OnDisk | Col::Files), |this| this.justify_end())
             .child(col.title())
             .when(filtered, |this| {
                 this.child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Funnel).xsmall().text_color(theme.primary))
@@ -1345,7 +1370,7 @@ impl TableDelegate for FileList {
                     width
                 }
                 Col::Share => px(50.) + rem(0.5) + measure.text(&text, window),
-                Col::Size | Col::Files => measure.styled(&text, None, node.is_dir() && !node.is_complete(), window),
+                Col::Size | Col::OnDisk | Col::Files => measure.styled(&text, None, node.is_dir() && !node.is_complete(), window),
                 Col::Modified => measure.styled(&text, None, node.is_dir(), window),
                 Col::Folder | Col::Type | Col::Created | Col::Taken | Col::Camera | Col::Dimensions => measure.text(&text, window),
             }
@@ -1549,6 +1574,7 @@ impl TableDelegate for FileList {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .when(node.kind == NodeKind::Link, |this| this.text_color(muted))
+                            .when(node.compressed, |this| this.text_color(model::compressed_color(cx)))
                             .when(node.repository, |this| this.text_color(model::repository_color(cx)))
                             .child(format!("{text}{suffix}")),
                     )
@@ -1581,7 +1607,7 @@ impl TableDelegate for FileList {
                     .child(div().text_color(muted).child(text))
                     .into_any_element()
             }
-            Col::Size | Col::Files => div()
+            Col::Size | Col::OnDisk | Col::Files => div()
                 .w_full()
                 .text_right()
                 .when(incomplete, |this| this.italic().text_color(muted))
@@ -1727,15 +1753,15 @@ mod tests {
         let mut order = FOLDER_COLUMNS.to_vec();
         let now = shown(&order);
         move_column_in(&mut order, &now, 0, 2);
-        assert_eq!(shown(&order), [Col::Modified, Col::Type, Col::Name, Col::Size, Col::Share, Col::Files]);
+        assert_eq!(shown(&order), [Col::Modified, Col::Type, Col::Name, Col::Size, Col::OnDisk, Col::Share, Col::Files]);
         // Files to the left, to position 1.
         let now = shown(&order);
-        move_column_in(&mut order, &now, 5, 1);
-        assert_eq!(shown(&order), [Col::Modified, Col::Files, Col::Type, Col::Name, Col::Size, Col::Share]);
+        move_column_in(&mut order, &now, 6, 1);
+        assert_eq!(shown(&order), [Col::Modified, Col::Files, Col::Type, Col::Name, Col::Size, Col::OnDisk, Col::Share]);
         // To the very end, past the hidden "Date created".
         let now = shown(&order);
-        move_column_in(&mut order, &now, 0, 5);
-        assert_eq!(shown(&order), [Col::Files, Col::Type, Col::Name, Col::Size, Col::Share, Col::Modified]);
+        move_column_in(&mut order, &now, 0, 6);
+        assert_eq!(shown(&order), [Col::Files, Col::Type, Col::Name, Col::Size, Col::OnDisk, Col::Share, Col::Modified]);
         assert!(order.contains(&Col::Created), "hidden columns stay");
     }
 
@@ -1758,7 +1784,7 @@ mod tests {
         let (gross, klein) = (tree.find_path(&root.join("gross")).unwrap(), tree.find_path(&root.join("klein")).unwrap());
         let a = tree.find_path(&root.join("gross/a.rs")).unwrap();
         let matched: HashMap<_, _> =
-            [(gross, Matched { files: 1, bytes: 10 }), (klein, Matched { files: 1, bytes: 200 })].into_iter().collect();
+            [(gross, Matched { files: 1, bytes: 10, ..Default::default() }), (klein, Matched { files: 1, bytes: 200, ..Default::default() })].into_iter().collect();
 
         assert_eq!(size_counted(&tree.view(platzwart_core::ALL), gross, None), 9010);
         assert_eq!(size_counted(&tree.view(platzwart_core::ALL), gross, Some(&matched)), 10);
@@ -1769,6 +1795,48 @@ mod tests {
         assert_eq!(rows, [klein, gross], "by the size of the matches");
         sort_rows(&tree.view(platzwart_core::ALL), &mut rows, SortOrder { col: Col::Size, descending: true }, None);
         assert_eq!(rows, [gross, klein]);
+    }
+
+    /// "Size on disk": what files take on the drive, added up in folders –
+    /// while searching of the matches –, and an order of its own: many
+    /// small files take more than their size.
+    #[test]
+    fn size_on_disk_adds_up_and_sorts() {
+        use super::{SortOrder, on_disk_counted, size_counted, sort_rows};
+        use platzwart_core::scan::Entry;
+        use platzwart_core::search::Matched;
+        use platzwart_core::{FsTree, Listing, NodeKind};
+        use std::collections::HashMap;
+        use std::path::Path;
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let entry = |name: &str, size: u64, allocated: u64, subdir: Option<u32>| Entry {
+            name: name.into(),
+            kind: if subdir.is_some() { NodeKind::Dir } else { NodeKind::File },
+            size,
+            allocated,
+            compressed: false,
+            modified: 0,
+            created: 0,
+            subdir,
+        };
+        let listing = |token: u32, entries: Vec<Entry>| Listing { token, entries, errors: 0, relist: false };
+        tree.apply(listing(0, vec![entry("klein", 0, 0, Some(1)), entry("gross", 0, 0, Some(2))]));
+        tree.apply(listing(1, (0..10).map(|i| entry(&format!("{i}.txt"), 10, 4096, None)).collect()));
+        tree.apply(listing(2, vec![entry("film.mp4", 20_000, 20_480, None)]));
+        let view = tree.view(platzwart_core::ALL);
+        let at = |path: &str| view.find_path(&Path::new(root).join(path)).unwrap();
+        let (klein, gross) = (at("klein"), at("gross"));
+        assert_eq!((size_counted(&view, klein, None), on_disk_counted(&view, klein, None)), (100, 40_960));
+        assert_eq!(on_disk_counted(&view, at("gross/film.mp4"), None), 20_480);
+        let mut rows = vec![klein, gross];
+        sort_rows(&view, &mut rows, SortOrder { col: Col::Size, descending: true }, None);
+        assert_eq!(rows, [gross, klein]);
+        sort_rows(&view, &mut rows, SortOrder { col: Col::OnDisk, descending: true }, None);
+        assert_eq!(rows, [klein, gross], "the small files take more on the drive");
+        let matched: HashMap<_, _> = [(klein, Matched { files: 1, bytes: 10, allocated: 4096 })].into_iter().collect();
+        assert_eq!(on_disk_counted(&view, klein, Some(&matched)), 4096);
+        assert_eq!(on_disk_counted(&view, gross, Some(&matched)), 0);
     }
 
     /// Each folder keeps its own view: tiles, sort order and date groups
@@ -1858,7 +1926,7 @@ mod menu_tests {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, modified: 0, created: 0, subdir: None };
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: ["apfel.txt", "anker.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
@@ -1901,7 +1969,7 @@ mod menu_tests {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None };
+        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: [("a.txt", 30), ("b.txt", 10), ("c.txt", 20)].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
@@ -1983,7 +2051,7 @@ mod menu_tests {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
         let long = "ein-ziemlich-langer-dateiname-der-nicht-in-die-schmale-spalte-passt.txt";
-        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, modified: 0, created: 0, subdir: None };
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: ["a.txt", long].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);

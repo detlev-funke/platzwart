@@ -314,6 +314,11 @@ pub fn repository_color(cx: &App) -> Hsla {
     if cx.theme().mode.is_dark() { rgb(0x4E_C9_B0) } else { rgb(0x0E_86_6E) }.into()
 }
 
+/// Names of what the file system compresses: blue, as in Explorer.
+pub fn compressed_color(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() { rgb(0x6C_A8_FF) } else { rgb(0x00_00_FF) }.into()
+}
+
 /// The branch mark after a repository's name.
 pub fn repository_mark(cx: &App) -> impl IntoElement {
     gpui_kit::component::Icon::new(IconName::GitBranch)

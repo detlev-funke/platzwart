@@ -10,6 +10,23 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Added
+
+- **Size on disk:** A column of its own in the file list (and a line in the
+  details): what a file really takes on the drive – whole clusters, so a
+  small file takes more than its size, a compressed or sparse one less, a
+  file kept only in the cloud nothing. Folders add up what lies below
+  them, while searching what the matches take. The scan reads it with the
+  listing of each folder, at no extra cost. Very small files live inside
+  the file table of NTFS; for them the drive reports a few bytes (Explorer
+  shows 0). The index takes 8 bytes more per entry for it.
+- **The folder tree sorts by size on disk** if chosen in its sort menu,
+  and shows those sums beside the folders.
+- **Compressed files and folders are blue,** as in Explorer – in the list,
+  as tiles and in the folder tree. Their size stays the uncompressed one;
+  what they take is in "Size on disk". Hard links still count under each
+  of their names.
+
 ### Fixed
 
 - **Folders keep opening when Platzwart moves:** Where Platzwart stands in

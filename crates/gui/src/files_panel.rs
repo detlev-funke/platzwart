@@ -830,7 +830,7 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let (path, name, is_dir, modified, repository, fallback, drag) = {
+        let (path, name, is_dir, modified, repository, compressed, fallback, drag) = {
             let tree = tree.borrow();
             let n = tree.node(node);
             (
@@ -839,6 +839,7 @@ impl FilesPanel {
                 n.is_dir(),
                 n.modified,
                 n.repository,
+                n.compressed,
                 crate::model::icon_for(&tree, node, false),
                 DragEntries::from_nodes(&tree, vec![node]),
             )
@@ -886,6 +887,7 @@ impl FilesPanel {
                     .text_xs()
                     .text_center()
                     .line_clamp(2)
+                    .when(compressed, |this| this.text_color(crate::model::compressed_color(cx)))
                     .when(repository, |this| this.text_color(crate::model::repository_color(cx)))
                     .child(name),
             )
@@ -1032,6 +1034,8 @@ mod tests {
             name: format!("bild{n:02}.png"),
             kind: NodeKind::File,
             size: 1000,
+            allocated: 0,
+            compressed: false,
             modified: 0,
             created: 0,
             subdir: None,
@@ -1140,7 +1144,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, modified: 0, created: 0, subdir: None };
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
@@ -1207,7 +1211,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, modified: 0, created: 0, subdir: None };
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
@@ -1265,7 +1269,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None };
+        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         tree.apply(Listing { token: 0, entries: [("a.txt", 30), ("b.txt", 10), ("c.txt", 20)].into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
@@ -1353,6 +1357,8 @@ mod fullscreen_key_tests {
             name: name.to_string(),
             kind: if dir.is_some() { NodeKind::Dir } else { NodeKind::File },
             size: 10,
+            allocated: 0,
+            compressed: false,
             modified: 0,
             created: 0,
             subdir: dir,
@@ -1419,6 +1425,8 @@ mod fullscreen_key_tests {
             name: name.to_string(),
             kind: if dir.is_some() { NodeKind::Dir } else { NodeKind::File },
             size: 10,
+            allocated: 0,
+            compressed: false,
             modified: 0,
             created: 0,
             subdir: dir,

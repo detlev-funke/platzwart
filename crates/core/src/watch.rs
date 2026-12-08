@@ -23,6 +23,10 @@ pub enum Change {
         path: PathBuf,
         /// Its size when the change was reported.
         size: u64,
+        /// What it took on the drive then.
+        allocated: u64,
+        /// Compressed by the file system then.
+        compressed: bool,
         /// Its last change then, in seconds since 1970.
         modified: i64,
     },
@@ -194,7 +198,9 @@ fn changes_of(event: &notify::Event) -> Vec<Change> {
 fn modified(path: &Path) -> Option<Change> {
     let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
     let modified = meta.modified().map_or(0, crate::scan::unix_seconds);
-    Some(Change::Modified { path: path.to_path_buf(), size: meta.len(), modified })
+    let allocated = crate::scan::allocated_size(path).unwrap_or(meta.len());
+    let compressed = crate::scan::compressed_of(&meta);
+    Some(Change::Modified { path: path.to_path_buf(), size: meta.len(), allocated, compressed, modified })
 }
 
 #[cfg(test)]

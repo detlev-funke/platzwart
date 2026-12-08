@@ -501,6 +501,8 @@ pub struct Matched {
     pub files: u64,
     /// What those files take, in bytes.
     pub bytes: u64,
+    /// What they take on the drive.
+    pub allocated: u64,
 }
 
 /// For each folder that holds matches (and each matching folder): how many
@@ -512,8 +514,8 @@ pub fn matched_below(tree: &TreeView, hits: &[NodeId]) -> std::collections::Hash
     let whole = |id: NodeId| {
         let node = tree.node(id);
         match node.kind {
-            NodeKind::Dir => Matched { files: node.files, bytes: node.size },
-            NodeKind::File => Matched { files: 1, bytes: node.size },
+            NodeKind::Dir => Matched { files: node.files, bytes: node.size, allocated: node.allocated },
+            NodeKind::File => Matched { files: 1, bytes: node.size, allocated: node.allocated },
             NodeKind::Link => Matched::default(),
         }
     };
@@ -534,6 +536,7 @@ pub fn matched_below(tree: &TreeView, hits: &[NodeId]) -> std::collections::Hash
             let entry = matched.entry(id).or_default();
             entry.files += add.files;
             entry.bytes += add.bytes;
+            entry.allocated += add.allocated;
         }
     }
     matched
@@ -867,24 +870,27 @@ mod tests {
         let tree = scan(&root).unwrap();
         let top = tree.node(tree.root()).first_child;
         let at = |path: &str| tree.find_path(&root.join(path)).unwrap();
-        let m = |files: u64, bytes: u64| Matched { files, bytes };
+        let m = |files: u64, bytes: u64| (files, bytes);
+        let fb = |m: &Matched| (m.files, m.bytes);
         let none = Exclusions::default();
 
         let code = query(&[], |o| o.extensions = type_group("code").unwrap().iter().map(|e| e.to_string()).collect());
         let matched = matched_below(&tree.view(crate::tree::ALL), &find_by_name(&tree.view(crate::tree::ALL), top, &code, &none, usize::MAX));
-        assert_eq!(matched[&at("Projekte/app/src")], m(2, 110));
-        assert_eq!(matched[&at("Projekte")], m(2, 110), "plan.pdf is no match");
-        assert_eq!(matched[&at("Privat")], m(1, 50));
-        assert_eq!(matched[&top], m(3, 160));
+        assert_eq!(fb(&matched[&at("Projekte/app/src")]), m(2, 110));
+        assert_eq!(fb(&matched[&at("Projekte")]), m(2, 110), "plan.pdf is no match");
+        assert_eq!(fb(&matched[&at("Privat")]), m(1, 50));
+        assert_eq!(fb(&matched[&top]), m(3, 160));
+        let allocated = |path: &str| tree.node(at(path)).allocated;
+        assert_eq!(matched[&at("Projekte/app/src")].allocated, allocated("Projekte/app/src/main.cpp") + allocated("Projekte/app/src/main.h"));
 
         // "a" matches the folders "app" and "Privat" (whole) and files in and beside them.
         let a = query(&["a"], |_| {});
         let matched = matched_below(&tree.view(crate::tree::ALL), &find_by_name(&tree.view(crate::tree::ALL), top, &a, &none, usize::MAX));
-        assert_eq!(matched[&at("Projekte/app")], m(2, 110));
-        assert_eq!(matched[&at("Projekte/app/src")], m(2, 110), "inside a match: whole");
-        assert_eq!(matched[&at("Projekte")], m(3, 1110));
-        assert_eq!(matched[&at("Privat")], m(2, 55));
-        assert_eq!(matched[&top], m(5, 1165));
+        assert_eq!(fb(&matched[&at("Projekte/app")]), m(2, 110));
+        assert_eq!(fb(&matched[&at("Projekte/app/src")]), m(2, 110), "inside a match: whole");
+        assert_eq!(fb(&matched[&at("Projekte")]), m(3, 1110));
+        assert_eq!(fb(&matched[&at("Privat")]), m(2, 55));
+        assert_eq!(fb(&matched[&top]), m(5, 1165));
         fs::remove_dir_all(&root).unwrap();
     }
 }

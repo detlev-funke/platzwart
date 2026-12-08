@@ -40,6 +40,8 @@ struct Stats {
     files: u64,
     dirs: u64,
     size: u64,
+    /// What the files take on the drive.
+    allocated: u64,
     newest: i64,
     oldest: i64,
     /// Extension (lower case, "" for none) → (count, bytes).
@@ -203,7 +205,10 @@ impl DetailsPanel {
                 .child(div().text_right().child(value))
         };
         let single_file = single.is_some_and(|n| tree.node(n).kind == NodeKind::File);
-        let mut facts = v_flex().gap_1().child(fact(tr!("Size"), format::bytes(s.size)));
+        let mut facts = v_flex()
+            .gap_1()
+            .child(fact(tr!("Size"), format::bytes(s.size)))
+            .child(fact(tr!("Size on disk"), format::bytes(s.allocated)));
         if single_file {
             let node = single.unwrap_or_default();
             facts = facts
@@ -337,6 +342,7 @@ fn count(tree: &TreeView, roots: &[NodeId], matches: Option<&Matches>) -> Stats 
             NodeKind::File => {
                 stats.files += 1;
                 stats.size += node.size;
+                stats.allocated += node.allocated;
                 if node.modified > 0 {
                     stats.newest = stats.newest.max(node.modified);
                     stats.oldest = stats.oldest.min(node.modified);
@@ -454,6 +460,9 @@ mod tests {
         let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&tree.view(platzwart_core::ALL), &hits)) };
         let found = count(&tree.view(platzwart_core::ALL), &[top], Some(&matches));
         assert_eq!((found.files, found.size), (3, 180));
+        let on_disk = |path: &str| tree.node(tree.find_path(&root.join(path)).unwrap()).allocated;
+        assert_eq!(found.allocated, on_disk("app/main.rs") + on_disk("app/src/lib.rs") + on_disk("app/build.cpp"));
+        assert_eq!(all.allocated, tree.node(top).allocated);
         let mut types: Vec<(String, u64, u64)> = found.by_type.clone();
         types.sort();
         assert_eq!(types, [("cpp".to_string(), 1, 50), ("rs".to_string(), 2, 130)]);

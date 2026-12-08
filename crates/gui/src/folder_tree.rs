@@ -109,6 +109,8 @@ pub enum SortBy {
     #[default]
     Name,
     Size,
+    /// What the folder takes on the drive.
+    OnDisk,
     Files,
     /// The newest change in the folder or anything below it.
     Modified,
@@ -116,13 +118,14 @@ pub enum SortBy {
 }
 
 impl SortBy {
-    pub const ALL: [SortBy; 5] = [SortBy::Name, SortBy::Size, SortBy::Files, SortBy::Modified, SortBy::Created];
+    pub const ALL: [SortBy; 6] = [SortBy::Name, SortBy::Size, SortBy::OnDisk, SortBy::Files, SortBy::Modified, SortBy::Created];
 
     /// The titles of the Files panel's columns.
     pub fn label(self) -> &'static str {
         match self {
             SortBy::Name => tr!("Name"),
             SortBy::Size => tr!("Size"),
+            SortBy::OnDisk => tr!("Size on disk"),
             SortBy::Files => tr!("Files"),
             SortBy::Modified => tr!("Date modified"),
             SortBy::Created => tr!("Date created"),
@@ -133,6 +136,7 @@ impl SortBy {
         match self {
             SortBy::Name => "name",
             SortBy::Size => "groesse",
+            SortBy::OnDisk => "auf-platte",
             SortBy::Files => "dateien",
             SortBy::Modified => "geaendert",
             SortBy::Created => "erstellt",
@@ -440,6 +444,14 @@ impl FolderTree {
         }
     }
 
+    /// What a folder takes on the drive, as shown: while searching, its matches.
+    fn on_disk_shown(&self, tree: &TreeView, id: NodeId) -> u64 {
+        match &self.matched {
+            Some(matched) => matched.get(&id).map_or(0, |m| m.allocated),
+            None => tree.node(id).allocated,
+        }
+    }
+
     /// What the column beside a folder's name shows: what the folders are
     /// sorted by – by name, the size. While searching, sizes and file
     /// counts are those of the matches.
@@ -447,6 +459,7 @@ impl FolderTree {
         let node = tree.node(id);
         match self.sections.order.by {
             SortBy::Name | SortBy::Size => format::bytes(self.size_shown(tree, id)),
+            SortBy::OnDisk => format::bytes(self.on_disk_shown(tree, id)),
             SortBy::Files => {
                 let files = match &self.matched {
                     Some(matched) => matched.get(&id).map_or(0, |m| m.files),
@@ -1290,7 +1303,7 @@ impl FolderTree {
         // the search's color.
         // In the network only what is opened is read: no sizes there.
         let value = if tree.network_depth(node_id).is_some() { String::new() } else { self.value_shown(tree, node_id) };
-        let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::Files);
+        let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::OnDisk | SortBy::Files);
         let value_color = if of_matches { theme.primary } else { muted };
         let is_drive = node_id == tree.root() || node.parent == tree.root() || subst.is_some();
         let icon_color = if is_drive { muted } else { theme.primary };
@@ -1369,7 +1382,13 @@ impl FolderTree {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_color(if node.repository { model::repository_color(cx) } else { fg })
+                    .text_color(if node.repository {
+                        model::repository_color(cx)
+                    } else if node.compressed {
+                        model::compressed_color(cx)
+                    } else {
+                        fg
+                    })
                     .child(name),
             )
             .when(node.repository, |this| this.child(model::repository_mark(cx)))
@@ -1545,13 +1564,15 @@ fn subfolders(
         dirs.retain(|&c| Some(c) != tree.network());
         return dirs;
     }
-    let found = |c: NodeId| matched.and_then(|m| m.get(&c)).copied().unwrap_or(Matched { files: 0, bytes: 0 });
+    let found = |c: NodeId| matched.and_then(|m| m.get(&c)).copied().unwrap_or_default();
     let value = |c: NodeId| -> i128 {
         let node = tree.node(c);
         match order.by {
             SortBy::Name => 0,
             SortBy::Size if matched.is_some() => found(c).bytes.into(),
             SortBy::Size => node.size.into(),
+            SortBy::OnDisk if matched.is_some() => found(c).allocated.into(),
+            SortBy::OnDisk => node.allocated.into(),
             SortBy::Files if matched.is_some() => found(c).files.into(),
             SortBy::Files => node.files.into(),
             SortBy::Modified => node.newest.max(node.modified).into(),
@@ -2018,6 +2039,14 @@ mod place_tests {
             assert_eq!(names(t), ["beta", "Gamma", "alpha"]);
             t.set_order(by(SortBy::Files, true), cx);
             assert_eq!(names(t), ["beta", "Gamma", "alpha"], "the most files first");
+            // What they take on the drive: depends on the file system.
+            t.set_order(by(SortBy::OnDisk, true), cx);
+            let mut on_disk: Vec<(u64, String)> = {
+                let data = shared.borrow();
+                data.live_children(top).map(|c| (data.node(c).allocated, data.name(c).to_string())).collect()
+            };
+            on_disk.sort_by_key(|(allocated, name)| (std::cmp::Reverse(*allocated), name.to_lowercase()));
+            assert_eq!(names(t), on_disk.into_iter().map(|(_, name)| name).collect::<Vec<_>>(), "what takes the most first");
 
             // Searching for code: only beta holds some – by size of the matches,
             // beta's one file comes before the folders without any.
@@ -2114,7 +2143,7 @@ mod place_tests {
         let values = tree.update(cx, |t, cx| {
             t.set_tree(shared.clone(), cx);
             let mut values = Vec::new();
-            for order in [SortBy::Name, SortBy::Size, SortBy::Files, SortBy::Modified, SortBy::Created] {
+            for order in SortBy::ALL {
                 t.set_order(by(order), cx);
                 values.push(t.value_shown(&shared.borrow(), alpha));
             }
@@ -2125,9 +2154,9 @@ mod place_tests {
             t.set_order(by(SortBy::Name), cx);
             values
         });
-        let size = format::bytes(node.size);
+        let (size, on_disk) = (format::bytes(node.size), format::bytes(node.allocated));
         let (modified, created) = (format_day(node.newest.max(node.modified)), format_day(node.created));
-        assert_eq!(values, [size.clone(), size, trn!(3, "{n} file", "{n} files"), modified.clone(), created, trn!(2, "{n} file", "{n} files")]);
+        assert_eq!(values, [size.clone(), size, on_disk, trn!(3, "{n} file", "{n} files"), modified.clone(), created, trn!(2, "{n} file", "{n} files")]);
         assert!(!modified.is_empty() && !modified.contains(':'), "the day, no time: {modified}");
 
         cx.run_until_parked();

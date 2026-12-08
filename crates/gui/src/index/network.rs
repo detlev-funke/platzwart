@@ -369,7 +369,7 @@ mod tests {
         });
         let list: Lister = Box::new(|tree, node| {
             let token = tree.list_on_demand(node)?;
-            let dir = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None };
+            let dir = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
             let entries = match tree.name(node).to_lowercase().as_str() {
                 "daten" => vec![dir("Projekte"), dir("Archiv")],
                 "projekte" => vec![dir("2024")],

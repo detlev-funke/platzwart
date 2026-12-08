@@ -1,9 +1,9 @@
 //! A compact file-system index that grows while a scan runs.
 //!
-//! Every entry – file, folder or link – has one row of 32 bytes in `rows`;
+//! Every entry – file, folder or link – has one row of 40 bytes in `rows`;
 //! a folder has a second one of 20 bytes in `folders` with what only
 //! folders need: where its children are, its newest change, how far its
-//! scan got. Most entries are files, so an entry takes about 35 bytes plus
+//! scan got. Most entries are files, so an entry takes about 43 bytes plus
 //! its name. All names live in one `String`. A directory's children are
 //! stored next to each other, so they are simply the range
 //! `first_child..first_child + child_count`.
@@ -12,7 +12,7 @@
 //! is left out, and every window leaves out what its own exclusions say.
 //! So the totals live in lenses: [`ALL`] counts everything; a window with
 //! exclusions has a lens of its own with one bit per entry ("left out") and
-//! its own totals per folder (16 bytes each). Windows without exclusions
+//! its own totals per folder (24 bytes each). Windows without exclusions
 //! share [`ALL`]. A window reads the tree through a [`TreeView`] – its lens
 //! applied.
 //!
@@ -114,6 +114,12 @@ pub struct Node {
     /// Logical size in bytes; for a directory the sum of everything below it
     /// that the exclusions leave visible.
     pub size: u64,
+    /// What it takes on the drive ("size on disk"): whole clusters, less
+    /// when compressed, nothing for a file kept in the cloud; for a
+    /// directory the sum like `size`.
+    pub allocated: u64,
+    /// Compressed by the file system (NTFS): Explorer shows it in blue.
+    pub compressed: bool,
     /// Number of files below a directory (0 for files).
     pub files: u64,
     /// Number of directories below a directory (0 for files).
@@ -145,6 +151,8 @@ impl Node {
 
 /// `Row::flags`: deleted after the scan.
 const REMOVED: u8 = 1;
+/// `Row::flags`: compressed by the file system.
+const COMPRESSED: u8 = 2;
 /// `Folder::flags`: something below could not be read.
 const HAS_ERRORS: u8 = 1;
 /// `Folder::flags`: holds a `.git` entry.
@@ -157,7 +165,7 @@ const SHALLOW: u8 = 8;
 /// `Row::folder` of files and links.
 const NO_FOLDER: u32 = u32::MAX;
 
-/// One per entry: 32 bytes.
+/// One per entry: 40 bytes.
 #[derive(Clone, Copy, Debug)]
 struct Row {
     parent: NodeId,
@@ -166,10 +174,12 @@ struct Row {
     folder: u32,
     name_len: u16,
     kind: NodeKind,
-    /// [`REMOVED`].
+    /// [`REMOVED`], [`COMPRESSED`].
     flags: u8,
     /// A file's size (a folder's totals are in the lenses).
     size: u64,
+    /// What a file takes on the drive.
+    allocated: u64,
     /// Seconds since 1970 (UTC) – until 2106; 0 if unknown or earlier.
     modified: u32,
     created: u32,
@@ -178,6 +188,16 @@ struct Row {
 impl Row {
     fn removed(&self) -> bool {
         self.flags & REMOVED != 0
+    }
+
+    /// Takes over sizes and attributes of a scanned entry.
+    fn with(mut self, entry: &Entry) -> Self {
+        self.size = entry.size;
+        self.allocated = entry.allocated;
+        if entry.compressed {
+            self.flags |= COMPRESSED;
+        }
+        self
     }
 }
 
@@ -210,13 +230,32 @@ impl Folder {
     }
 }
 
-/// What lies below a folder, as one lens counts it: 16 bytes. Fewer files
+/// What lies below a folder, as one lens counts it: 24 bytes. Fewer files
 /// and folders than there can be entries, so 32 bits are enough.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Totals {
     size: u64,
+    allocated: u64,
     files: u32,
     dirs: u32,
+}
+
+/// What an entry adds to the folders above it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Weight {
+    bytes: u64,
+    allocated: u64,
+    files: u64,
+    dirs: u64,
+}
+
+impl Weight {
+    fn add(&mut self, other: Weight) {
+        self.bytes += other.bytes;
+        self.allocated += other.allocated;
+        self.files += other.files;
+        self.dirs += other.dirs;
+    }
 }
 
 /// What a window leaves out, and its totals without it.
@@ -248,32 +287,34 @@ impl Lens {
         self.hidden[id / 64] |= 1 << (id % 64);
     }
 
-    /// What `id` adds to its parent's totals: bytes, files, folders.
-    fn weight(&self, rows: &[Row], id: NodeId) -> (u64, u64, u64) {
+    /// What `id` adds to its parent's totals.
+    fn weight(&self, rows: &[Row], id: NodeId) -> Weight {
         let row = &rows[id as usize];
         match row.kind {
             NodeKind::Dir => {
                 let t = self.totals[row.folder as usize];
-                (t.size, u64::from(t.files), u64::from(t.dirs) + 1)
+                Weight { bytes: t.size, allocated: t.allocated, files: u64::from(t.files), dirs: u64::from(t.dirs) + 1 }
             }
-            NodeKind::File => (row.size, 1, 0),
-            NodeKind::Link => (row.size, 0, 0),
+            NodeKind::File => Weight { bytes: row.size, allocated: row.allocated, files: 1, dirs: 0 },
+            NodeKind::Link => Weight { bytes: row.size, allocated: row.allocated, files: 0, dirs: 0 },
         }
     }
 
-    /// Adds `(bytes, files, folders)` to `from` and every folder above it –
-    /// or, with `take`, takes them off.
-    fn change(&mut self, rows: &[Row], from: NodeId, (bytes, files, dirs): (u64, u64, u64), take: bool) {
+    /// Adds `weight` to `from` and every folder above it – or, with `take`,
+    /// takes it off.
+    fn change(&mut self, rows: &[Row], from: NodeId, Weight { bytes, allocated, files, dirs }: Weight, take: bool) {
         let mut ancestor = from;
         while ancestor != NO_NODE {
             let row = &rows[ancestor as usize];
             let t = &mut self.totals[row.folder as usize];
             if take {
                 t.size = t.size.saturating_sub(bytes);
+                t.allocated = t.allocated.saturating_sub(allocated);
                 t.files = t.files.saturating_sub(narrow(files));
                 t.dirs = t.dirs.saturating_sub(narrow(dirs));
             } else {
                 t.size += bytes;
+                t.allocated += allocated;
                 t.files = narrow(u64::from(t.files) + files);
                 t.dirs = narrow(u64::from(t.dirs) + dirs);
             }
@@ -385,17 +426,17 @@ impl FsTree {
             moved: HashMap::new(),
             relisting: Vec::new(),
         };
-        tree.push(NO_NODE, "", NodeKind::Dir, 0, 0, 0);
+        tree.push(NO_NODE, "", NodeKind::Dir, 0, 0);
         let first = tree.rows.len() as NodeId;
         for (path, label) in roots {
-            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0, 0);
+            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0);
             tree.tokens.push(id);
             tree.labels.push(label.to_string());
         }
         let scanned = tree.rows.len() as u32 - first;
         tree.next_token.store(scanned, Ordering::Relaxed);
         for (path, label, shallow) in on_demand {
-            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0, 0);
+            let id = tree.push(0, &path.to_string_lossy(), NodeKind::Dir, 0, 0);
             tree.folder_mut(id).flags |= if shallow { ON_DEMAND | SHALLOW } else { ON_DEMAND };
             tree.labels.push(label.to_string());
         }
@@ -470,7 +511,7 @@ impl FsTree {
             let added: Vec<NodeId> = fresh
                 .into_iter()
                 .map(|name| {
-                    let id = self.push(parent, name, NodeKind::Dir, 0, 0, 0);
+                    let id = self.push(parent, name, NodeKind::Dir, 0, 0);
                     self.folder_mut(id).flags |= ON_DEMAND | shallow;
                     id
                 })
@@ -493,7 +534,7 @@ impl FsTree {
                     }
                 }
                 if dirs > 0 {
-                    lens.change(rows, parent, (0, 0, dirs), false);
+                    lens.change(rows, parent, Weight { dirs, ..Weight::default() }, false);
                 }
             }
         }
@@ -573,9 +614,19 @@ impl FsTree {
         }
     }
 
-    fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64, created: i64) -> NodeId {
+    fn push(&mut self, parent: NodeId, name: &str, kind: NodeKind, modified: i64, created: i64) -> NodeId {
+        let row = self.new_row(parent, name, kind, modified, created);
+        self.push_row(row)
+    }
+
+    /// A scanned entry at the end of the table.
+    fn push_entry(&mut self, parent: NodeId, entry: &Entry) -> NodeId {
+        let row = self.new_row(parent, &entry.name, entry.kind, entry.modified, entry.created).with(entry);
+        self.push_row(row)
+    }
+
+    fn push_row(&mut self, row: Row) -> NodeId {
         let id = NodeId::try_from(self.rows.len()).expect("more than 4 billion entries");
-        let row = self.new_row(parent, name, kind, size, modified, created);
         grow(&mut self.rows, 1);
         self.rows.push(row);
         id
@@ -584,18 +635,18 @@ impl FsTree {
     /// Like [`FsTree::push`], into the row `at` kept free for it (see
     /// `Folder::spare`).
     fn put(&mut self, at: NodeId, parent: NodeId, entry: &Entry) -> NodeId {
-        self.rows[at as usize] = self.new_row(parent, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
+        self.rows[at as usize] = self.new_row(parent, &entry.name, entry.kind, entry.modified, entry.created).with(entry);
         at
     }
 
     /// A row kept free behind a folder's entries: counts as removed until
     /// it is used.
     fn free_row(parent: NodeId) -> Row {
-        Row { parent, name_offset: 0, folder: NO_FOLDER, name_len: 0, kind: NodeKind::File, flags: REMOVED, size: 0, modified: 0, created: 0 }
+        Row { parent, name_offset: 0, folder: NO_FOLDER, name_len: 0, kind: NodeKind::File, flags: REMOVED, size: 0, allocated: 0, modified: 0, created: 0 }
     }
 
     /// A row for a new entry: its name in the pool, a folder its folder row.
-    fn new_row(&mut self, parent: NodeId, name: &str, kind: NodeKind, size: u64, modified: i64, created: i64) -> Row {
+    fn new_row(&mut self, parent: NodeId, name: &str, kind: NodeKind, modified: i64, created: i64) -> Row {
         // A single name never comes near 64 KiB; a longer one is cut (at a
         // character's border).
         let mut len = name.len().min(usize::from(u16::MAX));
@@ -619,7 +670,7 @@ impl FsTree {
         } else {
             NO_FOLDER
         };
-        Row { parent, name_offset, folder, name_len: len as u16, kind, flags: 0, size, modified, created: stamp(created) }
+        Row { parent, name_offset, folder, name_len: len as u16, kind, flags: 0, size: 0, allocated: 0, modified, created: stamp(created) }
     }
 
     fn row(&self, id: NodeId) -> &Row {
@@ -674,7 +725,7 @@ impl FsTree {
         let shallow = self.folder(id).map_or(0, |f| f.flags & SHALLOW);
         for entry in listing.entries {
             repository |= entry.name == ".git";
-            let child = self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created);
+            let child = self.push_entry(id, &entry);
             newest = newest.max(stamp(entry.modified));
             match entry.subdir {
                 Some(token) => {
@@ -780,10 +831,11 @@ impl FsTree {
                 if rows[child as usize].removed() || lens.hides(child) {
                     continue;
                 }
-                let (bytes, files, dirs) = lens.weight(rows, child);
+                let Weight { bytes, allocated, files, dirs } = lens.weight(rows, child);
                 // Drives are not counted as folders of the virtual root.
                 let dirs = if id == 0 { dirs.saturating_sub(1) } else { dirs };
                 t.size += bytes;
+                t.allocated += allocated;
                 t.files = narrow(u64::from(t.files) + files);
                 t.dirs = narrow(u64::from(t.dirs) + dirs);
             }
@@ -849,24 +901,27 @@ impl FsTree {
         self.structure += 1;
     }
 
-    /// A file changed outside the app: its new size and time. The totals
+    /// A file changed outside the app: its new sizes and time. The totals
     /// above it follow.
-    pub fn update_file(&mut self, id: NodeId, size: u64, modified: i64) {
+    pub fn update_file(&mut self, id: NodeId, size: u64, allocated: u64, compressed: bool, modified: i64) {
         let modified = stamp(modified);
         let row = &mut self.rows[id as usize];
-        if row.kind != NodeKind::File || row.removed() || (row.size == size && row.modified == modified) {
+        let flags = if compressed { row.flags | COMPRESSED } else { row.flags & !COMPRESSED };
+        if row.kind != NodeKind::File || row.removed() || (row.size == size && row.allocated == allocated && row.flags == flags && row.modified == modified) {
             return;
         }
-        let old = row.size;
+        row.flags = flags;
+        let old = Weight { bytes: row.size, allocated: row.allocated, ..Weight::default() };
         row.size = size;
+        row.allocated = allocated;
         row.modified = modified;
         let parent = row.parent;
         let Self { rows, lenses, .. } = self;
         for lens in kept(lenses) {
             // A hidden entry was never counted.
             if !lens.hides(id) {
-                lens.change(rows, parent, (old, 0, 0), true);
-                lens.change(rows, parent, (size, 0, 0), false);
+                lens.change(rows, parent, old, true);
+                lens.change(rows, parent, Weight { bytes: size, allocated, ..Weight::default() }, false);
             }
         }
         self.raise_newest(parent, modified);
@@ -913,7 +968,8 @@ impl FsTree {
         let Self { rows, lenses, .. } = self;
         for lens in kept(lenses) {
             let t = lens.totals[rows[id as usize].folder as usize];
-            lens.change(rows, id, (t.size, u64::from(t.files), u64::from(t.dirs)), true);
+            let below = Weight { bytes: t.size, allocated: t.allocated, files: u64::from(t.files), dirs: u64::from(t.dirs) };
+            lens.change(rows, id, below, true);
         }
         let f = self.folder_mut(id);
         f.first_child = 0;
@@ -971,20 +1027,17 @@ impl FsTree {
         let Self { rows, names, lenses, .. } = self;
         for lens in kept(lenses) {
             let parent_hidden = lens.hides(parent);
-            let (mut bytes, mut files, mut dirs) = (0u64, 0u64, 0u64);
+            let mut sum = Weight::default();
             for child in children.clone() {
                 let row = &rows[child as usize];
                 if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size)) {
                     lens.hide(child);
                     continue;
                 }
-                let (b, f, d) = lens.weight(rows, child);
-                bytes += b;
-                files += f;
-                dirs += d;
+                sum.add(lens.weight(rows, child));
             }
             if !parent_hidden {
-                lens.change(rows, parent, (bytes, files, dirs), false);
+                lens.change(rows, parent, sum, false);
             }
         }
     }
@@ -1081,7 +1134,7 @@ impl FsTree {
                             free += 1;
                             self.put(free - 1, id, entry)
                         } else {
-                            self.push(id, &entry.name, entry.kind, entry.size, entry.modified, entry.created)
+                            self.push_entry(id, entry)
                         };
                         newest = newest.max(stamp(entry.modified));
                         match entry.subdir {
@@ -1129,7 +1182,7 @@ impl FsTree {
                 self.rename(child, &entry.name);
             }
             match entry.kind {
-                NodeKind::File => self.update_file(child, entry.size, entry.modified),
+                NodeKind::File => self.update_file(child, entry.size, entry.allocated, entry.compressed, entry.modified),
                 _ => {
                     let row = &mut self.rows[child as usize];
                     row.modified = stamp(entry.modified);
@@ -1249,6 +1302,8 @@ impl FsTree {
             on_demand: false,
             shallow: false,
             size: row.size,
+            allocated: row.allocated,
+            compressed: row.flags & COMPRESSED != 0,
             files: 0,
             dirs: 0,
             modified,
@@ -1265,6 +1320,7 @@ impl FsTree {
             node.on_demand = f.flags & ON_DEMAND != 0;
             node.shallow = f.flags & SHALLOW != 0;
             node.size = t.size;
+            node.allocated = t.allocated;
             node.files = u64::from(t.files);
             node.dirs = u64::from(t.dirs);
             node.newest = i64::from(f.newest);
@@ -1613,11 +1669,11 @@ mod tests {
     use crate::scan::Entry;
 
     fn file(name: &str, size: u64) -> Entry {
-        Entry { name: name.into(), kind: NodeKind::File, size, modified: 0, created: 0, subdir: None }
+        Entry { name: name.into(), kind: NodeKind::File, size, allocated: size.div_ceil(4096) * 4096, compressed: false, modified: 0, created: 0, subdir: None }
     }
 
     fn dir(name: &str, token: DirToken) -> Entry {
-        Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: Some(token) }
+        Entry { name: name.into(), kind: NodeKind::Dir, size: 0, allocated: 0, compressed: false, modified: 0, created: 0, subdir: Some(token) }
     }
 
     #[test]
@@ -1849,7 +1905,7 @@ mod tests {
         const OWN: LensId = 1;
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let at = |t: &FsTree, p: &str| t.find_path(&Path::new(root_path).join(p));
-        let known = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None };
+        let known = |name: &str| Entry { name: name.into(), kind: NodeKind::Dir, size: 0, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
         let totals = |t: &FsTree, lens: LensId| {
             let n = t.view(lens).node(0);
             (n.size, n.files, n.dirs)
@@ -1985,13 +2041,18 @@ mod tests {
         tree.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.mp4", 70), file("v.txt", 1)], errors: 0, relist: false });
         let size = |tree: &FsTree, lens: LensId| tree.view(lens).node(0).size;
         assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (628, 571, 58));
+        // On the drive: every file one cluster of 4 KiB here.
+        let on_disk = |tree: &FsTree| [ALL, logs, videos].map(|lens| tree.view(lens).node(0).allocated / 4096);
+        assert_eq!(on_disk(&tree), [5, 3, 3]);
 
         let a = tree.find_path(&Path::new(root_path).join("a")).unwrap();
         let w = tree.find_path(&Path::new(root_path).join("a").join("w.mp4")).unwrap();
-        tree.update_file(w, 100, 0);
+        tree.update_file(w, 100, 8192, false, 0);
         assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (658, 601, 58));
+        assert_eq!(on_disk(&tree), [6, 4, 3]);
         tree.remove(a);
         assert_eq!((size(&tree, ALL), size(&tree, logs), size(&tree, videos)), (550, 500, 50));
+        assert_eq!(on_disk(&tree), [2, 1, 1]);
         assert!(tree.view(videos).find_path(&Path::new(root_path).join("y.mp4")).is_none());
         assert!(tree.view(logs).find_path(&Path::new(root_path).join("y.mp4")).is_some());
 
@@ -2016,14 +2077,14 @@ mod tests {
         assert_eq!(tree.node(0).size, 10);
     }
 
-    /// A file takes one row of 32 bytes, a folder 20 bytes more and 16 for
+    /// A file takes one row of 40 bytes, a folder 20 bytes more and 24 for
     /// its totals;
     /// once the scan is complete the tables hold no spare room.
     #[test]
     fn rows_stay_small() {
-        assert_eq!(std::mem::size_of::<Row>(), 32);
+        assert_eq!(std::mem::size_of::<Row>(), 40);
         assert_eq!(std::mem::size_of::<Folder>(), 20);
-        assert_eq!(std::mem::size_of::<Totals>(), 16);
+        assert_eq!(std::mem::size_of::<Totals>(), 24);
 
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root_path), "System")]);
@@ -2035,7 +2096,7 @@ mod tests {
         assert_eq!(tree.rows.capacity(), tree.rows.len(), "given back");
         assert_eq!(tree.names.capacity(), tree.names.len());
         let per_entry = tree.heap_bytes() as f64 / tree.len() as f64;
-        assert!(per_entry < 48.0, "{per_entry} bytes per entry");
+        assert!(per_entry < 56.0, "{per_entry} bytes per entry");
     }
 
     /// Times are kept in 32 bits: from 1970 to 2106; earlier ones count as
@@ -2054,8 +2115,9 @@ mod tests {
         assert_eq!((tree.node(alt).modified, tree.node(alt).created), (0, 0));
         assert_eq!((tree.node(fern).modified, tree.node(fern).created), (i64::from(u32::MAX), 1_700_000_000));
         assert_eq!(tree.node(fern).newest, tree.node(fern).modified);
-        tree.update_file(alt, 7, 1_800_000_000);
+        tree.update_file(alt, 7, 4096, true, 1_800_000_000);
         assert_eq!((tree.node(alt).size, tree.node(alt).newest), (7, 1_800_000_000));
+        assert!(tree.node(alt).compressed && !tree.node(fern).compressed);
         assert_eq!(tree.node(0).size, 8);
     }
 
@@ -2117,7 +2179,7 @@ mod tests {
         assert_eq!(tree.node(network).state, DirState::Listed);
         // Its own entries; its folder waits to be opened in turn.
         let entries = vec![
-            Entry { name: "Sub".into(), kind: NodeKind::Dir, size: 0, modified: 0, created: 0, subdir: None },
+            Entry { name: "Sub".into(), kind: NodeKind::Dir, size: 0, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None },
             file("a.txt", 5),
             file("x.log", 7),
         ];

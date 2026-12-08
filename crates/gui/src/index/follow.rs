@@ -44,6 +44,10 @@ const GIVE_UP: Duration = Duration::from_secs(300);
 /// Folders handed over per tick to be compared with the disk.
 const SWEEP_PER_TICK: usize = 5_000;
 
+/// A file that changed, as it is now: size, size on disk, compressed, last
+/// change.
+type FileNow = (u64, u64, bool, i64);
+
 pub struct Follow {
     watcher: Watcher,
     /// Drives watched with everything below them.
@@ -58,7 +62,7 @@ pub struct Follow {
     shown_dirs: HashSet<PathBuf>,
     /// Taken in, put into the tree with the next flush: files' sizes and
     /// times, …
-    sizes: HashMap<PathBuf, (u64, i64)>,
+    sizes: HashMap<PathBuf, FileNow>,
     /// … what went, …
     removed: Vec<PathBuf>,
     /// … and what was renamed in its folder.
@@ -209,10 +213,10 @@ impl Follow {
                 None => self.mark_parent(path, now),
             }
         }
-        let (paths, sizes): (Vec<PathBuf>, Vec<(u64, i64)>) = std::mem::take(&mut self.sizes).into_iter().unzip();
-        for ((path, (size, modified)), node) in paths.iter().zip(sizes).zip(tree.find_paths(&paths)) {
+        let (paths, sizes): (Vec<PathBuf>, Vec<FileNow>) = std::mem::take(&mut self.sizes).into_iter().unzip();
+        for ((path, (size, allocated, compressed, modified)), node) in paths.iter().zip(sizes).zip(tree.find_paths(&paths)) {
             match node {
-                Some(node) => tree.update_file(node, size, modified),
+                Some(node) => tree.update_file(node, size, allocated, compressed, modified),
                 None => self.mark_parent(path, now),
             }
         }
@@ -285,9 +289,9 @@ impl Follow {
             Change::Modified { path, .. } | Change::Removed(path) | Change::Created(path) | Change::Unknown(path)
                 if self.ignored(&path) => {}
             Change::Renamed { to, .. } if self.ignored(&to) => {}
-            Change::Modified { path, size, modified } => {
+            Change::Modified { path, size, allocated, compressed, modified } => {
                 self.urgent |= self.in_shown(&path);
-                self.sizes.insert(path, (size, modified));
+                self.sizes.insert(path, (size, allocated, compressed, modified));
             }
             Change::Removed(path) => {
                 self.urgent |= self.in_shown(&path);

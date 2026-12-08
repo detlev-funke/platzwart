@@ -66,6 +66,11 @@ pub struct Entry {
     pub kind: NodeKind,
     /// Size in bytes; 0 for folders, links and files that could not be read.
     pub size: u64,
+    /// What a file takes on the drive (see [`crate::tree::Node::allocated`]);
+    /// 0 for folders and links.
+    pub allocated: u64,
+    /// Compressed by the file system (NTFS).
+    pub compressed: bool,
     /// Seconds since 1970 (UTC); 0 if unknown.
     pub modified: i64,
     /// When it was created, seconds since 1970 (UTC); 0 if unknown.
@@ -346,8 +351,8 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, shall
     if ctx.progress.is_cancelled() {
         return;
     }
-    let read_dir = match fs::read_dir(path) {
-        Ok(read_dir) => read_dir,
+    let (read, errors) = match read_entries(path) {
+        Ok(read) => read,
         // Listed again: what is known stays (gone, the folder above says so).
         Err(_) if known.is_some() => return,
         Err(_) => {
@@ -357,57 +362,32 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, shall
         }
     };
 
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(read.len());
     let mut subdirs = Vec::new();
-    let (mut errors, mut files, mut bytes) = (0u32, 0u64, 0u64);
-    for entry in read_dir {
-        let Ok(entry) = entry else {
-            errors += 1;
-            continue;
-        };
-        let Ok(file_type) = entry.file_type() else {
-            errors += 1;
-            continue;
-        };
-        // TODO: names that are not valid Unicode are stored lossily. Keep the
-        // raw OsString once rename/copy operate on scan results.
-        let name = entry.file_name().to_string_lossy().into_owned();
-        // On Windows size and dates come with the directory listing for free;
-        // elsewhere this is one lstat per entry.
-        let metadata = entry.metadata();
-        let modified = metadata.as_ref().ok().and_then(|m| m.modified().ok()).map_or(0, unix_seconds);
-        let created = metadata.as_ref().ok().and_then(|m| m.created().ok()).map_or(0, unix_seconds);
-        // On Windows `is_dir` and `is_symlink` are exclusive; junctions count
-        // as symlinks, so they are never followed.
-        if file_type.is_dir() {
-            let child_path = entry.path();
-            if ctx.excluded.contains(&child_path) {
-                continue;
-            }
-            // Known (listed again): what lies below it is known as well.
-            // Shallow: read when it is opened.
-            if shallow || known.is_some_and(|known| known.contains(&name_key(&name))) {
-                entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, created, subdir: None });
-                continue;
-            }
-            let child_token = ctx.next_token.fetch_add(1, Ordering::Relaxed);
-            subdirs.push((child_path, child_token));
-            let subdir = Some(child_token);
-            entries.push(Entry { name, kind: NodeKind::Dir, size: 0, modified, created, subdir });
-        } else if file_type.is_symlink() {
-            entries.push(Entry { name, kind: NodeKind::Link, size: 0, modified, created, subdir: None });
-        } else {
-            let size = match &metadata {
-                Ok(metadata) => metadata.len(),
-                Err(_) => {
-                    errors += 1;
-                    0
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for (mut entry, raw_name) in read {
+        match entry.kind {
+            NodeKind::Dir => {
+                // By its name as it is (stored, it may have lost a character).
+                let child_path = path.join(raw_name);
+                if ctx.excluded.contains(&child_path) {
+                    continue;
                 }
-            };
-            files += 1;
-            bytes += size;
-            entries.push(Entry { name, kind: NodeKind::File, size, modified, created, subdir: None });
+                // Known (listed again): what lies below it is known as well.
+                // Shallow: read when it is opened.
+                if !shallow && !known.is_some_and(|known| known.contains(&name_key(&entry.name))) {
+                    let child_token = ctx.next_token.fetch_add(1, Ordering::Relaxed);
+                    subdirs.push((child_path, child_token));
+                    entry.subdir = Some(child_token);
+                }
+            }
+            NodeKind::File => {
+                files += 1;
+                bytes += entry.size;
+            }
+            NodeKind::Link => {}
         }
+        entries.push(entry);
     }
 
     let p = &ctx.progress;
@@ -428,6 +408,275 @@ fn scan_dir(path: &Path, token: DirToken, known: Option<&HashSet<String>>, shall
 
 pub(crate) fn unix_seconds(time: std::time::SystemTime) -> i64 {
     time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The entries of the directory `path`, each with its name as it is (the
+/// entry's name may have lost a character that is no Unicode), and how
+/// many could not be read. Symbolic links and junctions are links, never
+/// folders.
+type Read = (Vec<(Entry, std::ffi::OsString)>, u32);
+
+fn read_entries(path: &Path) -> std::io::Result<Read> {
+    // On Windows the system's own listing brings what a file takes on the
+    // drive; where it cannot (some network file systems), the usual one.
+    #[cfg(windows)]
+    if let Some(read) = windows::read(path) {
+        return read;
+    }
+    read_std(path)
+}
+
+/// Through `std::fs::read_dir`. On Windows size and dates come with the
+/// listing (what a file takes on the drive does not: its size counts);
+/// elsewhere this is one lstat per entry.
+fn read_std(path: &Path) -> std::io::Result<Read> {
+    let mut read = Vec::new();
+    let mut errors = 0;
+    for entry in fs::read_dir(path)? {
+        let Ok(entry) = entry else {
+            errors += 1;
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            errors += 1;
+            continue;
+        };
+        let raw_name = entry.file_name();
+        // TODO: names that are not valid Unicode are stored lossily. Keep the
+        // raw OsString once rename/copy operate on scan results.
+        let name = raw_name.to_string_lossy().into_owned();
+        let metadata = entry.metadata();
+        let modified = metadata.as_ref().ok().and_then(|m| m.modified().ok()).map_or(0, unix_seconds);
+        let created = metadata.as_ref().ok().and_then(|m| m.created().ok()).map_or(0, unix_seconds);
+        // On Windows `is_dir` and `is_symlink` are exclusive; junctions count
+        // as symlinks, so they are never followed.
+        let kind = if file_type.is_dir() {
+            NodeKind::Dir
+        } else if file_type.is_symlink() {
+            NodeKind::Link
+        } else {
+            NodeKind::File
+        };
+        let (size, allocated) = match (&metadata, kind) {
+            (Ok(metadata), NodeKind::File) => (metadata.len(), allocated_of(metadata)),
+            (Err(_), NodeKind::File) => {
+                errors += 1;
+                (0, 0)
+            }
+            _ => (0, 0),
+        };
+        let compressed = metadata.as_ref().is_ok_and(compressed_of);
+        read.push((Entry { name, kind, size, allocated, compressed, modified, created, subdir: None }, raw_name));
+    }
+    Ok((read, errors))
+}
+
+/// What a file takes on the drive, as its metadata tell.
+fn allocated_of(metadata: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        metadata.blocks() * 512
+    }
+    // Not in Windows' metadata: its size, as good as it gets.
+    #[cfg(not(unix))]
+    metadata.len()
+}
+
+pub(crate) fn compressed_of(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_attributes() & 0x800 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
+/// What the file at `path` takes on the drive now – for a file that
+/// changed. `None` if that cannot be asked.
+pub fn allocated_size(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        windows::allocated_size(path)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(path).ok().map(|m| allocated_of(&m))
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::ffi::OsString;
+    use std::io;
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileFullDirectoryInfo,
+        FileStandardInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+    };
+
+    use super::{Entry, Read};
+    use crate::tree::NodeKind;
+
+    /// A reparse tag of this kind stands for another name: a symbolic link
+    /// or junction (as `std` tells them apart).
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+
+    struct Handle(HANDLE);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: a handle opened here, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// `path` for the system, NUL-terminated; long ones in the `\\?\` form
+    /// (as `std` does it).
+    fn wide(path: &Path) -> Vec<u16> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+        if wide.len() >= 248 && !wide.starts_with(&verbatim) {
+            let unc: Vec<u16> = r"\\".encode_utf16().collect();
+            let prefix = if wide.starts_with(&unc) { wide.drain(..2); r"\\?\UNC\" } else { r"\\?\" };
+            let slash = u16::from(b'/');
+            wide = prefix.encode_utf16().chain(wide.into_iter().map(|c| if c == slash { u16::from(b'\\') } else { c })).collect();
+        }
+        wide.push(0);
+        wide
+    }
+
+    /// Reads the directory through `GetFileInformationByHandleEx` – the
+    /// listing `FindFirstFileExW` reads as well, with what each file takes
+    /// on the drive. `None` where the file system cannot list that way.
+    pub(super) fn read(path: &Path) -> Option<io::Result<Read>> {
+        let name = wide(path);
+        // SAFETY: `name` is NUL-terminated; no security attributes, no template.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        let handle = Handle(handle);
+        // Room for a few hundred entries at a time, aligned for the system's struct.
+        let mut buf = vec![0u64; 64 * 1024 / 8];
+        let mut read = Vec::new();
+        let mut first = true;
+        loop {
+            // SAFETY: the buffer and its length in bytes match.
+            let ok = unsafe { GetFileInformationByHandleEx(handle.0, FileFullDirectoryInfo, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) };
+            if ok == 0 {
+                // SAFETY: no other call in between.
+                let err = unsafe { GetLastError() };
+                return match err {
+                    ERROR_NO_MORE_FILES => Some(Ok((read, 0))),
+                    ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION if first => None,
+                    _ if first => Some(Err(io::Error::from_raw_os_error(err as i32))),
+                    // Cut short: what came so far, the rest unread.
+                    _ => Some(Ok((read, 1))),
+                };
+            }
+            first = false;
+            let start = buf.as_ptr().cast::<u8>();
+            let mut offset = 0;
+            loop {
+                // SAFETY: the system put whole entries into the buffer, each
+                // starting 8-byte aligned where the one before says; the name
+                // (`FileNameLength` bytes) runs on past the struct's end.
+                let (info, name) = unsafe {
+                    let at = start.add(offset);
+                    let info = at.cast::<FILE_FULL_DIR_INFO>().read();
+                    let name = at.add(std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName)).cast::<u16>();
+                    (info, std::slice::from_raw_parts(name, info.FileNameLength as usize / 2))
+                };
+                let dots = |n: usize| name.len() == n && name.iter().all(|&c| c == u16::from(b'.'));
+                if !dots(1) && !dots(2) {
+                    read.push(entry(&info, OsString::from_wide(name)));
+                }
+                if info.NextEntryOffset == 0 {
+                    break;
+                }
+                offset += info.NextEntryOffset as usize;
+            }
+        }
+    }
+
+    fn entry(info: &FILE_FULL_DIR_INFO, raw_name: OsString) -> (Entry, OsString) {
+        let attributes = info.FileAttributes;
+        // For a reparse point the field of the extended attributes' size
+        // holds its tag.
+        let link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && info.EaSize & NAME_SURROGATE != 0;
+        let kind = if link {
+            NodeKind::Link
+        } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            NodeKind::Dir
+        } else {
+            NodeKind::File
+        };
+        let file = kind == NodeKind::File;
+        let bytes = |n: i64| if file { u64::try_from(n).unwrap_or(0) } else { 0 };
+        let entry = Entry {
+            name: raw_name.to_string_lossy().into_owned(),
+            kind,
+            size: bytes(info.EndOfFile),
+            allocated: bytes(info.AllocationSize),
+            compressed: attributes & FILE_ATTRIBUTE_COMPRESSED != 0,
+            modified: seconds(info.LastWriteTime),
+            created: seconds(info.CreationTime),
+            subdir: None,
+        };
+        (entry, raw_name)
+    }
+
+    /// A file time (100 ns since 1601) in seconds since 1970; 0 if unknown
+    /// or earlier.
+    fn seconds(time: i64) -> i64 {
+        const TO_1970: i64 = 11_644_473_600;
+        (time / 10_000_000 - TO_1970).max(0)
+    }
+
+    pub(super) fn allocated_size(path: &Path) -> Option<u64> {
+        // Its attributes only: opens what another program holds, never
+        // fetches a file kept in the cloud.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)
+            .ok()?;
+        let mut info = FILE_STANDARD_INFO::default();
+        // SAFETY: the struct and its size match.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        };
+        (ok != 0).then(|| u64::try_from(info.AllocationSize).unwrap_or(0))
+    }
 }
 
 #[cfg(test)]
@@ -607,4 +856,46 @@ mod tests {
         assert!(tree.node(deep).on_demand);
         assert_eq!(tree.node(shallow).size, 30);
     }
+
+    /// What files take on the drive: whole clusters, less when compressed
+    /// or sparse – as the listing brings it, as a file changed asks it, and
+    /// added up in the folders above.
+    #[cfg(windows)]
+    #[test]
+    fn what_files_take_on_the_drive() {
+        use std::io::{Seek as _, Write as _};
+        let root = std::env::temp_dir().join(format!("platzwart-allocated-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("inner")).unwrap();
+        write(&root.join("normal.bin"), 5000);
+        fs::write(root.join("inner/packed.txt"), "abc".repeat(100_000)).unwrap();
+        let compact = std::process::Command::new("compact").arg("/c").arg(root.join("inner/packed.txt")).output().unwrap();
+        assert!(compact.status.success(), "{compact:?}");
+        write(&root.join("sparse.bin"), 0);
+        let sparse = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(root.join("sparse.bin")).output().unwrap();
+        assert!(sparse.status.success(), "{sparse:?}");
+        let mut file = fs::OpenOptions::new().write(true).open(root.join("sparse.bin")).unwrap();
+        file.seek(std::io::SeekFrom::Start(10 << 20)).unwrap();
+        file.write_all(b"end").unwrap();
+        drop(file);
+
+        let tree = scan(&root).unwrap();
+        let node = |path: &str| tree.node(tree.find_path(&root.join(path)).unwrap());
+        let normal = node("normal.bin");
+        assert!(normal.allocated >= 5000 && normal.allocated.is_multiple_of(512), "whole clusters: {normal:?}");
+        assert!(!normal.compressed);
+        let packed = node("inner/packed.txt");
+        assert!(packed.compressed && packed.allocated < packed.size / 4, "{packed:?}");
+        let sparse = node("sparse.bin");
+        assert!(!sparse.compressed && sparse.allocated < 1 << 20 && sparse.size > 10 << 20, "{sparse:?}");
+        for path in ["normal.bin", "inner/packed.txt", "sparse.bin"] {
+            assert_eq!(allocated_size(&root.join(path)), Some(node(path).allocated), "{path}");
+        }
+        assert_eq!(node("inner").allocated, packed.allocated);
+        let top = tree.node(tree.node(tree.root()).first_child);
+        assert_eq!(top.allocated, normal.allocated + packed.allocated + sparse.allocated);
+        assert_eq!(top.size, 5000 + 300_000 + (10 << 20) + 3);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
+
