@@ -341,12 +341,14 @@ impl Query {
         self.contents.as_ref().is_none_or(|contents| contents.is_match(bytes))
     }
 
-    /// The extension filter: with one, only files with a listed extension.
+    /// The extension filter: with one, only files with a listed extension –
+    /// of one part or more (`tar.gz` for `Fotos.tar.gz`), with a name
+    /// before it.
     fn type_ok(&self, name: &str, is_dir: bool) -> bool {
         if self.extensions.is_empty() {
             return true;
         }
-        !is_dir && name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && self.extensions.matches(ext))
+        !is_dir && name.match_indices('.').any(|(at, _)| at > 0 && self.extensions.matches(&name[at + 1..]))
     }
 
     /// Whether a folder of this name lets what is inside it through.
@@ -364,8 +366,10 @@ impl Query {
     }
 }
 
+/// As a whole word: no letter or digit right before or after it. (`\b`
+/// would want one inside: `C#`, `C++` and `.NET` never matched.)
 fn word(pattern: String, options: &SearchOptions) -> String {
-    if options.whole_word { format!(r"\b(?:{pattern})\b") } else { pattern }
+    if options.whole_word { format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}") } else { pattern }
 }
 
 fn name_term(term: &str, options: &SearchOptions) -> String {
@@ -679,6 +683,14 @@ mod tests {
         let q = query(&["port"], |o| o.whole_word = true);
         assert!(!q.matches_name("report.pdf"));
         assert!(q.matches_name("port 8080.txt"));
+        // Words that begin or end in something else than a letter.
+        for (term, hit, miss) in [("C#", "Kurs C# 2.pdf", "ABC#.txt"), ("C++", "C++ Buch.pdf", "C++11.txt"), (".NET", "Das .NET-Buch.pdf", "x.NETZ.txt")] {
+            let q = query(&[term], |o| o.whole_word = true);
+            assert!(q.matches_name(hit) && q.matches_bytes(hit.as_bytes()), "{term} in {hit}");
+            assert!(!q.matches_name(miss) && !q.matches_bytes(miss.as_bytes()), "{term} in {miss}");
+        }
+        let q = query(&[r"C\+\+"], |o| (o.regex, o.whole_word) = (true, true));
+        assert!(q.matches_name("C++ Buch.pdf"));
 
         let q = query(&[r"^\d{4}-\d\d"], |o| o.regex = true);
         assert!(q.matches_name("2024-05 Bericht.docx"));
@@ -694,6 +706,22 @@ mod tests {
 
         assert!(Query::new(&SearchOptions { terms: vec!["(".into()], regex: true, ..Default::default() }).is_err());
         assert!(Query::new(&SearchOptions { terms: vec!["  ".into()], ..Default::default() }).unwrap().is_none());
+    }
+
+    /// Extensions of more than one part (`*.tar.gz` typed: `tar.gz`), with
+    /// a name before them; the last part alone still does.
+    #[test]
+    fn extensions_of_several_parts() {
+        let filter = |extensions: &[&str]| {
+            Query::new(&SearchOptions { extensions: extensions.iter().map(|e| e.to_string()).collect(), ..Default::default() }).unwrap().unwrap()
+        };
+        let accepts = |q: &Query, name: &str| q.accepts_path(std::path::Path::new(name));
+        let q = filter(&["tar.gz"]);
+        assert!(accepts(&q, "Fotos.tar.gz") && accepts(&q, "FOTOS.TAR.GZ") && accepts(&q, "a.b.tar.gz"));
+        assert!(!accepts(&q, "Fotos.gz") && !accepts(&q, ".tar.gz") && !accepts(&q, "Fotos.tar.gz.part"));
+        assert!(accepts(&filter(&["gz"]), "Fotos.tar.gz"));
+        assert!(accepts(&filter(&["tar.*"]), "Fotos.tar.zst"));
+        assert!(!accepts(&filter(&["txt"]), ".txt"), "a hidden file has no extension");
     }
 
     #[test]

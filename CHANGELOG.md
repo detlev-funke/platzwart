@@ -89,6 +89,11 @@ in the file properties of `platzwart.exe`.
   cursor – deleting what was not selected. Now they are for what is
   selected, as in Explorer; with nothing selected, for the entry at the
   cursor as before.
+- **Search:**
+  - `*.tar.gz` as a file type finds `Fotos.tar.gz` – it never found
+    anything, only the last part of a name counted.
+  - "Whole words only" finds `C#`, `C++` and `.NET`: a word may begin or
+    end in something else than a letter.
 
 ## [2026.1208.1251] – 2026-12-08
 
