@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -638,6 +638,7 @@ impl RemotePanel {
                 let menu_entry = self.menu_entry.clone();
                 h_flex()
                     .id(("remote-row", ix))
+                    .debug_selector(move || format!("remote-row-{ix}"))
                     .w_full()
                     .h(crate::zoom::scaled(26., cx))
                     .px_2()
@@ -668,6 +669,27 @@ impl RemotePanel {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// The menu of the empty area below the rows, about the folder shown:
+    /// a new folder there, read it again, its path. None for search hits.
+    fn background_menu(&self, this: &Entity<Self>, menu: PopupMenu) -> PopupMenu {
+        if self.hits.is_some() || self.path.is_empty() {
+            return menu;
+        }
+        let ready = matches!(self.state, State::Ready) && self.busy.is_none();
+        let item = |label: &'static str, icon: IconName| PopupMenuItem::new(label).icon(Icon::new(icon)).disabled(!ready);
+        let (new, refresh, path) = (this.clone(), this.clone(), self.path.clone());
+        menu.item(item(tr!("New folder"), IconName::Plus).on_click(move |_, window, cx| {
+            new.update(cx, |this, cx| this.new_folder(window, cx));
+        }))
+        .item(item(tr!("Read again"), IconName::RefreshCw).on_click(move |_, _, cx| {
+            refresh.update(cx, |this, cx| this.refresh(cx));
+        }))
+        .separator()
+        .item(PopupMenuItem::new(tr!("Copy as path")).icon(Icon::new(IconName::ClipboardCopy)).on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+        }))
     }
 
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -741,8 +763,10 @@ impl Render for RemotePanel {
                     )
                     .context_menu(move |menu, _, cx| {
                         let Some(this) = weak.upgrade() else { return menu };
-                        let Some(entry) = menu_entry.get().and_then(|ix| this.read(cx).shown().get(ix).cloned()) else { return menu };
                         let item = |label: &'static str, icon: IconName| PopupMenuItem::new(label).icon(Icon::new(icon));
+                        let Some(entry) = menu_entry.get().and_then(|ix| this.read(cx).shown().get(ix).cloned()) else {
+                            return this.read(cx).background_menu(&this, menu);
+                        };
                         let (open, download, rename, size, copy, delete) = (this.clone(), this.clone(), this.clone(), this.clone(), entry.clone(), this.clone());
                         let (e1, e2, e3) = (entry.clone(), entry.clone(), entry.clone());
                         let menu = menu
@@ -1166,6 +1190,62 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(ready(&panel, cx));
         assert!(!root.join("alpha.txt").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A right click on the empty area below the rows opens the menu of
+    /// the folder shown: a new folder there (named in place), read it
+    /// again, copy its path. One on a row still opens the entry's menu.
+    #[gpui_kit::test]
+    fn the_empty_area_has_the_folders_menu(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        use gpui_kit::{MouseButton, point, px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "menu");
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(800.), px(500.)));
+        cx.run_until_parked();
+        let right_click = |cx: &mut VisualTestContext, at| {
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        let click_item = |cx: &mut VisualTestContext, label: &str| {
+            let item = cx.update(|window, _| window.try_find_by_label(label)).unwrap_or_else(|| panic!("“{label}” in the menu"));
+            cx.simulate_click(item.bounds().center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let has = |cx: &mut VisualTestContext, label: &str| cx.update(|window, _| window.try_find_by_label(label).is_some());
+        let below = point(px(400.), px(400.));
+
+        // "Read again".
+        std::fs::write(root.join("neu.txt"), "x").unwrap();
+        right_click(cx, below);
+        assert!(!has(cx, tr!("Open")), "nothing about an entry");
+        click_item(cx, tr!("Read again"));
+        assert!(ready(&panel, cx));
+        assert!(panel.read_with(cx, |p, _| p.shown_folder().1.contains(&"neu.txt".to_string())));
+
+        // "Copy as path": the folder's.
+        right_click(cx, below);
+        click_item(cx, tr!("Copy as path"));
+        assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())).as_deref(), Some("/"));
+
+        // "New folder": made there, its name edited in place.
+        right_click(cx, below);
+        click_item(cx, tr!("New folder"));
+        assert!(ready(&panel, cx));
+        assert!(root.join(tr!("New folder")).is_dir());
+        assert_eq!(panel.read_with(cx, |p, _| p.name_edited()).as_deref(), Some(tr!("New folder")));
+        cx.simulate_keystrokes("enter");
+        assert!(ready(&panel, cx));
+
+        // On a row: the entry's menu.
+        let row = cx.debug_bounds("remote-row-1").expect("the row drawn");
+        right_click(cx, row.center());
+        assert!(has(cx, tr!("Open")) && has(cx, tr!("Delete on the host")), "the entry's menu");
+        assert!(!has(cx, tr!("Read again")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

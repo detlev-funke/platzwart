@@ -30,6 +30,8 @@ in the file properties of `platzwart.exe`.
   between the tiles: "New" (folder, text document …), paste, console and
   terminal there, copy path, rescan and properties, all for the folder
   shown.
+- **A context menu on the empty area of the remote list** too: "New
+  folder", "Read again" and "Copy as path" for the host's folder shown.
 
 ### Changed
 
