@@ -1,10 +1,14 @@
 //! "Open as administrator" starts Platzwart once more, and this one closes
-//! as soon as the new one is there. The settings are shared anyway (the
-//! new one keeps to this one's settings folder); what lives only in this
-//! run goes over in a file of its own, named after [`FLAG`] on the command
-//! line: the search, whether the exclusions apply, the Files panels, the way
-//! back and forward, where the window is. The new one reads the file and
-//! deletes it once its window is open – which tells this one it may go.
+//! as soon as the new one is there. What lives only in this run goes over in
+//! a file of its own, named after [`FLAG`] on the command line: the search,
+//! whether the exclusions apply, the Files panels, the way back and forward,
+//! where the window is. The new one reads the file and deletes it once its
+//! window is open – which tells this one it may go.
+//!
+//! The settings do not go over: the new one keeps to its own account's
+//! settings folder – the same one, with this account's administrator
+//! rights. With another account's, the folder of this account would let it
+//! put programs into the menus that then run with those rights.
 //!
 //! Not to be confused with `crate::single_instance`, which only sends a
 //! later start's folder to the Platzwart already running.
@@ -26,8 +30,6 @@ pub const WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Handover {
-    /// The settings folder this one uses.
-    pub settings: Option<PathBuf>,
     pub window: Option<WindowBounds>,
     pub search: Search,
     /// The exclusions' main switch.
@@ -81,9 +83,6 @@ impl Handover {
             text.push('\n');
         };
         let on = |on: bool| if on { "an" } else { "aus" };
-        if let Some(settings) = &self.settings {
-            line(&["einstellungen", &settings.to_string_lossy()]);
-        }
         if let Some(window) = self.window {
             let (state, bounds) = match window {
                 WindowBounds::Windowed(b) => ("normal", b),
@@ -149,7 +148,6 @@ impl Handover {
             let on = |ix: usize| part(ix) == "an";
             let search = &mut handover.search;
             match part(0) {
-                "einstellungen" => handover.settings = folder(1),
                 "fenster" => handover.window = window(part(1), [part(2), part(3), part(4), part(5)]),
                 "suche" => search.line = part(1).to_string(),
                 "suche-erweitert" => search.expanded = true,
@@ -290,7 +288,6 @@ mod tests {
 
     fn full() -> Handover {
         Handover {
-            settings: Some(PathBuf::from(r"C:\Users\Anna\AppData\Roaming\Platzwart")),
             window: Some(WindowBounds::Maximized(Bounds { origin: point(px(-7.5), px(12.)), size: size(px(1500.), px(900.25)) })),
             search: Search {
                 line: "bericht\t2026".into(),
@@ -329,6 +326,17 @@ mod tests {
         // Unknown lines and a broken window are left out.
         let odd = Handover::parse("neu\tirgendwas\nfenster\tnormal\t1\tzwei\t3\t4\nflach\n");
         assert_eq!(odd, Handover { flat: true, ..Handover::default() });
+    }
+
+    /// A settings folder named in the file (as older versions wrote it) is
+    /// not taken: it may be another account's, whose programs in the menus
+    /// would run with these administrator rights.
+    #[test]
+    fn no_settings_folder_goes_over() {
+        let text = "einstellungen\tC:\\\\Users\\\\Anna\\\\AppData\\\\Roaming\\\\Platzwart\nflach\n";
+        assert_eq!(Handover::parse(text), Handover { flat: true, ..Handover::default() });
+        assert!(!full().to_text().contains("Platzwart"));
+        assert!(!full().to_text().contains("einstellungen"));
     }
 
     /// From the command line after the flag; the file read, kept until

@@ -123,23 +123,10 @@ pub fn known_folders() -> Vec<(String, PathBuf)> {
     platform::known_folders().into_iter().filter(|(_, path)| path.is_dir()).collect()
 }
 
-/// The settings folder given at startup, in place of the usual one.
-static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// From now on the settings are kept in `dir` – for a Platzwart started by
-/// another one, which goes on with that one's settings (with another
-/// account's administrator rights, too). Only the first call counts.
-pub fn use_config_dir(dir: PathBuf) {
-    let _ = CONFIG_DIR.set(dir);
-}
-
 /// Where the app keeps its settings (`%APPDATA%\Platzwart`,
-/// `~/Library/Application Support/Platzwart`, `~/.config/platzwart`), or
-/// the folder given with [`use_config_dir`].
+/// `~/Library/Application Support/Platzwart`, `~/.config/platzwart`) – the
+/// account's own, also with administrator rights.
 pub fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = CONFIG_DIR.get() {
-        return Some(dir.clone());
-    }
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Platzwart"))
     } else if cfg!(target_os = "macos") {

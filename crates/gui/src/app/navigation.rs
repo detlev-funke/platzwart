@@ -343,7 +343,6 @@ impl Platzwart {
             })
             .collect();
         Handover {
-            settings: browse::config_dir(),
             window: Some(window.window_bounds()),
             search,
             exclusions_on: self.exclusion_editor.read(cx).is_active(),

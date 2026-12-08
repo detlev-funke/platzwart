@@ -36,6 +36,12 @@ in the file properties of `platzwart.exe`.
   have no common folder, and with the path included they were moved into
   the folder Platzwart was started in (`…\Users\…`). Now each path counts
   from its own drive, and the entry stays on it.
+- **"Open as administrator" keeps to its own account's settings:** Opened
+  with another account's administrator rights, Platzwart went on with the
+  settings folder of the account it came from – whose programs added to
+  the context menu then ran with those rights. Now it uses the settings of
+  the account it runs as; with the same account they are the same as
+  before.
 
 ## [2026.1208.1251] – 2026-12-08
 

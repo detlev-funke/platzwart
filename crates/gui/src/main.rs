@@ -5,8 +5,8 @@
 //! - `--win-e` ([`win_e::ARG`]): the Win+E helper of before, started at
 //!   sign-in – it starts the helper of its own (`win_e`) and ends.
 //! - `--handover <file>` ([`handover::FLAG`]): "Open as administrator" – this
-//!   one takes over the settings folder, the search, the window of the one
-//!   before; that one ends once the window is open.
+//!   one takes over the search, the folders, the window of the one before;
+//!   that one ends once the window is open.
 //! - A later start (Win+E, a double click, "Open folder" while Platzwart
 //!   stands in for Explorer): its folder goes to the Platzwart already
 //!   running ([`single_instance`]), which opens a window for it; this one
@@ -107,12 +107,9 @@ fn main() {
         win_e::ensure_running();
         return;
     }
-    // Started by another Platzwart ("Open as administrator"): its settings
-    // and where it was. Before anything reads the settings.
+    // Started by another Platzwart ("Open as administrator"): where it was.
+    // The settings are this account's own (see `handover`).
     let handover = handover::from_args();
-    if let Some(settings) = handover.as_ref().and_then(|(_, h)| h.settings.clone()) {
-        platzwart_core::browse::use_config_dir(settings);
-    }
     // The folder from the command line (Win+E / "Open folder" when
     // Platzwart replaces Explorer).
     let folder = std::env::args_os().nth(1).map(default_explorer::folder_arg).filter(|p| p.exists());
