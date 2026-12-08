@@ -283,10 +283,10 @@ impl TextAsk {
     }
 }
 
-/// A name for one entry: not empty, no `/` or `\`.
+/// A name for one entry (spaces around it go): see
+/// [`platzwart_core::rename::valid_name`].
 pub fn valid_name(text: &str) -> bool {
-    let text = text.trim();
-    !text.is_empty() && !text.contains(['/', '\\'])
+    platzwart_core::rename::valid_name(text.trim())
 }
 
 /// Asks for a line of text: the field with the focus, "Cancel" and the main

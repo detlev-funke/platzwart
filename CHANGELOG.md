@@ -73,6 +73,13 @@ in the file properties of `platzwart.exe`.
   - tar and 7z archives giving a file a time no computer can hold – the
     files come out, without that time;
   - deleting a computer or share of the network that was never opened.
+- **Renaming never replaces another file:** F2 from `a.txt` to `A.txt`
+  replaced a file `A.txt` where a folder tells case apart (WSL's, or on
+  Linux) – now it is refused, as any name taken is.
+- **A name cannot carry a drive:** Renamed or created as `c:notiz.txt`,
+  the file went to drive C's current folder, somewhere else entirely; with
+  `a:b` it became hidden in the file `a`. Names now follow the rules of
+  "Rename many": no `:`, nothing else Windows refuses.
 
 ## [2026.1208.1251] – 2026-12-08
 

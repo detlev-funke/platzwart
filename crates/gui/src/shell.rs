@@ -140,20 +140,17 @@ fn program_command(program: &Path, paths: &[PathBuf]) -> std::process::Command {
 /// Rename within the same folder; returns the new path.
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     let new_name = new_name.trim();
-    if new_name.is_empty() || new_name.contains(['/', '\\']) {
+    if !platzwart_core::rename::valid_name(new_name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, tr!("Invalid name")));
     }
     let target = path.with_file_name(new_name);
-    if target.exists() && !same_file_name_ignoring_case(path, &target) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, tr!("Name already exists")));
+    // Never over something there – `a.txt` → `A.txt` too, where a folder
+    // tells case apart and `A.txt` is another file.
+    match platzwart_shell::rename_no_replace(path, &target) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(io::ErrorKind::AlreadyExists, tr!("Name already exists"))),
+        Err(err) => Err(err),
+        Ok(()) => Ok(target),
     }
-    std::fs::rename(path, &target)?;
-    Ok(target)
-}
-
-/// Renaming `a.txt` to `A.txt` is fine on case-insensitive file systems.
-fn same_file_name_ignoring_case(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// Whether the folder may not be read (access denied, not just missing).
@@ -334,6 +331,60 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(quoted_argument(&root), format!("\"C:{0}{0}\"", std::path::MAIN_SEPARATOR));
         }
+    }
+
+    /// A name with a drive would move the file into that drive's current
+    /// folder, one with `:` make a stream of another file: refused, and the
+    /// file stays where it was.
+    #[test]
+    fn a_name_with_a_drive_is_refused() {
+        let dir = std::env::temp_dir().join(format!("platzwart-drive-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notiz.txt"), "bleibt").unwrap();
+        for name in ["c:notiz.txt", "a:b", ".."] {
+            let err = super::rename(&dir.join("notiz.txt"), name).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("notiz.txt")).unwrap(), "bleibt");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F2 to another case of the name: fine where the folder does not tell
+    /// case apart; refused where it does and that name is another file
+    /// (a folder of WSL's, say) – which stays as it was.
+    #[cfg(windows)]
+    #[test]
+    fn another_case_never_replaces_a_file() {
+        use std::os::windows::process::CommandExt as _;
+        let dir = std::env::temp_dir().join(format!("platzwart-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        assert_eq!(super::rename(&dir.join("a.txt"), "A.txt").unwrap(), dir.join("A.txt"));
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name() == "A.txt"));
+        std::fs::remove_file(dir.join("A.txt")).unwrap();
+
+        let enabled = std::process::Command::new("fsutil")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&dir)
+            .arg("enable")
+            .creation_flags(0x0800_0000)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !enabled {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("no folders telling case apart here: skipped");
+            return;
+        }
+        std::fs::write(dir.join("a.txt"), "klein").unwrap();
+        std::fs::write(dir.join("A.txt"), "gross").unwrap();
+        let err = super::rename(&dir.join("a.txt"), "A.txt").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!((read("a.txt"), read("A.txt")), ("klein".to_string(), "gross".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A folder the user may not read is locked; a missing one is not.

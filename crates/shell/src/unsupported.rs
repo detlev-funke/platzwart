@@ -191,10 +191,15 @@ pub(crate) mod registry {
 }
 
 /// Checked, then renamed: no atomic way here yet (renameat2 / renamex_np
-/// would be); another case of the same name is the same entry.
+/// would be). Another case of the same name goes where the file system
+/// finds the entry itself by it – not where it tells case apart and finds
+/// another one.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
-    if !same && std::fs::symlink_metadata(to).is_ok() {
+    use std::os::unix::fs::MetadataExt as _;
+    let source = std::fs::symlink_metadata(from)?;
+    if let Ok(there) = std::fs::symlink_metadata(to)
+        && (there.dev(), there.ino()) != (source.dev(), source.ino())
+    {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
     std::fs::rename(from, to)

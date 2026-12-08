@@ -343,6 +343,14 @@ fn relative(path: &Path, root: &Path) -> String {
         .join("/")
 }
 
+/// A name for one entry, as Windows takes it (and so anywhere): not empty,
+/// not `.` or `..`, no `/` or `\`, no `:` – `c:notiz.txt` is a file in
+/// drive C's current folder, `a:b` a stream of the file `a` – nor any other
+/// character Windows refuses, not ending in a space or a dot.
+pub fn valid_name(name: &str) -> bool {
+    !name.contains(['/', '\\']) && valid(name)
+}
+
 /// Every part of `text` (split at `/`) is a valid file name.
 fn valid(text: &str) -> bool {
     let text = text.replace('\\', "/");
@@ -594,6 +602,18 @@ mod tests {
         let rule = Rule::Replace { find: "a".into(), with: "?".into(), case_sensitive: true };
         let planned = plan(&paths[..1], &Options { rule, with_path: false }).unwrap();
         assert_eq!(planned[0].status, Status::Invalid);
+    }
+
+    /// One entry's name: no drive, no stream, no folder, nothing Windows
+    /// refuses.
+    #[test]
+    fn names_for_one_entry() {
+        for good in ["notiz.txt", "Bericht 2024 (final).docx", ".gitignore", "ü€"] {
+            assert!(super::valid_name(good), "{good}");
+        }
+        for bad in ["", ".", "..", "c:notiz.txt", "a:b", "a/b", r"a\b", "a?", "a.", "a ", "a\tb"] {
+            assert!(!super::valid_name(bad), "{bad:?}");
+        }
     }
 
     /// A fresh folder for a test that touches the disk.

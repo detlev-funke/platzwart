@@ -35,7 +35,7 @@ impl Platzwart {
     }
 
     pub(super) fn create_entry(&mut self, kind: NewKind, dir: &std::path::Path, name: &str, cx: &mut Context<Self>) {
-        if name.is_empty() || name.contains(['/', '\\']) {
+        if !platzwart_core::rename::valid_name(name) {
             self.message = Some(tr!("Invalid name").into());
             return cx.notify();
         }
