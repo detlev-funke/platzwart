@@ -32,6 +32,10 @@ in the file properties of `platzwart.exe`.
   table cells with repeated rows and cells multiplied their text level by
   level – a file of a few KB could fill the memory before the preview's
   limit took effect. The limit now holds while tables are read.
+- **"Rename many" with the path, across drives:** Entries on two drives
+  have no common folder, and with the path included they were moved into
+  the folder Platzwart was started in (`…\Users\…`). Now each path counts
+  from its own drive, and the entry stays on it.
 
 ## [2026.1208.1251] – 2026-12-08
 

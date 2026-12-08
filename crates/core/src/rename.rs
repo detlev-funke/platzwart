@@ -108,6 +108,17 @@ pub fn common_root(paths: &[PathBuf]) -> PathBuf {
     root.unwrap_or_default()
 }
 
+/// What the path of `from` counts from with the path included: the common
+/// folder `root` – or, for entries on different drives, which have none,
+/// the drive `from` is on. (An empty `root` taken as the base would make
+/// the target relative: into the current folder.)
+fn path_base(from: &Path, root: &Path) -> PathBuf {
+    if !root.as_os_str().is_empty() && from.starts_with(root) {
+        return root.to_path_buf();
+    }
+    from.ancestors().last().unwrap_or(from).to_path_buf()
+}
+
 /// The new names of `paths` under `options`, with conflicts marked.
 pub fn plan(paths: &[PathBuf], options: &Options) -> Result<Vec<Planned>, RuleError> {
     let rule = Compiled::new(&options.rule)?;
@@ -116,9 +127,9 @@ pub fn plan(paths: &[PathBuf], options: &Options) -> Result<Vec<Planned>, RuleEr
         .iter()
         .enumerate()
         .map(|(ix, from)| {
-            let old_text = text_of(from, &root, options.with_path);
+            let base = if options.with_path { path_base(from, &root) } else { from.parent().map(Path::to_path_buf).unwrap_or_default() };
+            let old_text = text_of(from, &base, options.with_path);
             let new_text = rule.apply(&old_text, ix + 1).unwrap_or_else(|| old_text.clone());
-            let base = if options.with_path { root.clone() } else { from.parent().map(Path::to_path_buf).unwrap_or_default() };
             let to = base.join(new_text.replace('\\', "/").split('/').filter(|p| !p.is_empty()).collect::<PathBuf>());
             let status = if new_text == old_text {
                 Status::Unchanged
@@ -591,6 +602,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Entries on two drives have no common folder: with the path, each
+    /// counts from its own drive and stays on it – never a target relative
+    /// to the current folder.
+    #[cfg(windows)]
+    #[test]
+    fn with_the_path_across_drives() {
+        let paths = vec![PathBuf::from(r"C:\Users\A\alt.txt"), PathBuf::from(r"D:\Daten\alt\b.txt")];
+        assert_eq!(common_root(&paths), PathBuf::new());
+        let rule = Rule::Replace { find: "alt".into(), with: "neu".into(), case_sensitive: true };
+        let planned = plan(&paths, &Options { rule, with_path: true }).unwrap();
+        assert_eq!(planned[0].old_text, "Users/A/alt.txt");
+        assert_eq!(planned[0].to, PathBuf::from(r"C:\Users\A\neu.txt"));
+        assert_eq!(planned[1].old_text, "Daten/alt/b.txt");
+        assert_eq!(planned[1].to, PathBuf::from(r"D:\Daten\neu\b.txt"));
+        assert!(planned.iter().all(|p| p.to.is_absolute()));
+
+        // Shares of one server are different drives too.
+        let shares = vec![PathBuf::from(r"\\nas\a\alt.txt"), PathBuf::from(r"\\nas\b\alt.txt")];
+        let rule = Rule::Replace { find: "alt".into(), with: "neu".into(), case_sensitive: true };
+        let planned = plan(&shares, &Options { rule, with_path: true }).unwrap();
+        assert_eq!(planned[0].to, PathBuf::from(r"\\nas\a\neu.txt"));
+        assert_eq!(planned[1].to, PathBuf::from(r"\\nas\b\neu.txt"));
     }
 
     #[test]
