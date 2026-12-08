@@ -134,7 +134,7 @@ impl Platzwart {
     /// A LocalSend device offers files: accept or decline.
     pub(super) fn ask_offer(&mut self, offer: platzwart_localsend::Offer, window: &mut Window, cx: &mut Context<Self>) {
         let nearby = self.nearby.clone();
-        let total: u64 = offer.files.iter().map(|(_, size)| size).sum();
+        let total = offer_total(&offer.files);
         let names: Vec<String> = offer.files.iter().take(8).map(|(name, _)| name.clone()).collect();
         let more = offer.files.len().saturating_sub(names.len());
         let list = if more > 0 { format!("{} …", names.join(", ")) } else { names.join(", ") };
@@ -151,8 +151,9 @@ impl Platzwart {
             let nearby = nearby.clone();
             move |_: &mut Window, cx: &mut App| nearby.read(cx).answer(id, yes)
         };
+        // It comes unasked, maybe while typing: Enter declines.
         let choices =
-            Choices::new(vec![Choice::new(tr!("Decline"), Kind::Plain, answer(false)), Choice::new(tr!("Accept"), Kind::Plain, answer(true))], 1, cx);
+            Choices::new(vec![Choice::new(tr!("Decline"), Kind::Plain, answer(false)), Choice::new(tr!("Accept"), Kind::Plain, answer(true))], 0, cx);
         window.open_dialog(cx, move |dialog, window, cx| {
             dialog
                 .title("LocalSend")
@@ -714,5 +715,21 @@ impl Platzwart {
         } else {
             shell::open(&path, cx);
         }
+    }
+}
+
+/// What an offer's files come to – never wrapping round: the sizes are what
+/// the other device says.
+fn offer_total(files: &[(String, u64)]) -> u64 {
+    files.iter().fold(0u64, |total, (_, size)| total.saturating_add(*size))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_offers_total_does_not_wrap() {
+        assert_eq!(super::offer_total(&[("a".into(), 3), ("b".into(), 4)]), 7);
+        assert_eq!(super::offer_total(&[("a".into(), u64::MAX), ("b".into(), 6)]), u64::MAX);
+        assert_eq!(super::offer_total(&[]), 0);
     }
 }

@@ -122,6 +122,11 @@ fn localsend_is_shared(cx: &mut TestAppContext) {
         serde_json::from_value(serde_json::json!({ "alias": "Handy", "fingerprint": "f" })).expect("a device");
     nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Offer(platzwart_localsend::Offer { id: 1, from, files: vec![("a.jpg".into(), 5)] })));
     assert_eq!(dialogs(&mut first_cx, &mut second_cx), (false, true), "asked once, in front");
+    // It comes unasked, maybe while typing: Enter declines.
+    second_cx.simulate_keystrokes("enter");
+    second_cx.run_until_parked();
+    assert!(!second_cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(nearby.read_with(cx, |n, _| n.answers.borrow().clone()), [(1, false)]);
 
     // What a send brings: in the window that sent.
     nearby.update(cx, |_, cx| cx.emit(NearbyEvent::Message { text: "sent".into(), to: Some(first_window) }));

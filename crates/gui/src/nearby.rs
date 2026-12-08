@@ -34,6 +34,9 @@ pub struct Nearby {
     sending: Option<Arc<AtomicU64>>,
     pub failed: Option<String>,
     _events: Option<Task<()>>,
+    /// The answers given to offers (tests: there is no node).
+    #[cfg(test)]
+    pub answers: std::cell::RefCell<Vec<(u64, bool)>>,
 }
 
 impl Nearby {
@@ -49,7 +52,15 @@ impl Nearby {
     }
 
     fn new() -> Self {
-        Self { node: None, devices: Vec::new(), sending: None, failed: None, _events: None }
+        Self {
+            node: None,
+            devices: Vec::new(),
+            sending: None,
+            failed: None,
+            _events: None,
+            #[cfg(test)]
+            answers: Default::default(),
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -127,6 +138,8 @@ impl Nearby {
     }
 
     pub fn answer(&self, offer: u64, accept: bool) {
+        #[cfg(test)]
+        self.answers.borrow_mut().push((offer, accept));
         if let Some(node) = &self.node {
             node.answer(offer, accept);
         }

@@ -42,6 +42,19 @@ in the file properties of `platzwart.exe`.
   the context menu then ran with those rights. Now it uses the settings of
   the account it runs as; with the same account they are the same as
   before.
+- **LocalSend:**
+  - Files only go to the device they are meant for: its certificate must be
+    the one whose fingerprint it announced. Until then any computer nearby
+    could pass itself off as "my phone".
+  - What another device sends Platzwart about itself and the files it
+    offers is refused beyond 4 MB, unread; until now any device nearby
+    could fill the memory without asking.
+  - An offer arriving unasked declines with Enter – a press of Enter while
+    typing accepted it.
+  - The size of the files offered no longer wraps round (and shows "5 B").
+  - Files accepted whose sender broke off no longer keep receiving busy
+    until Platzwart restarts: after a minute without uploads the next offer
+    is asked about.
 
 ## [2026.1208.1251] – 2026-12-08
 

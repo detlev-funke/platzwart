@@ -40,6 +40,12 @@ const MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 const VERSION: &str = "2.1";
 /// How long a request waits for the user's answer.
 const ANSWER_TIME: Duration = Duration::from_secs(120);
+/// The most a request to this node's server (who it is, what it offers)
+/// or another device's answer may hold; more is refused unread.
+const MAX_MESSAGE: usize = 4 << 20;
+/// Files accepted but no upload for this long, none running: the sender is
+/// gone, and the next offer is asked about.
+const STALE: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(60) };
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
@@ -280,6 +286,9 @@ struct Receiving {
     /// How many files were accepted, and how many of them arrived.
     total: usize,
     done: usize,
+    /// Uploads running, and since when none has (see [`STALE`]).
+    active: usize,
+    idle_since: std::time::Instant,
 }
 
 struct Shared {
@@ -418,11 +427,16 @@ impl Node {
         runtime().block_on(async move {
             let target = Device { info: DeviceInfo { port: Some(port), protocol: Some("https".into()), ..shared.info.clone() }, ip };
             let body = serde_json::to_vec(&shared.info).map_err(other)?;
-            let (status, reply) = request(&shared, &target, "/api/localsend/v2/register", Full::new(Bytes::from(body))).await?;
+            let (status, reply, certificate) =
+                request(&shared, &target, false, "/api/localsend/v2/register", Full::new(Bytes::from(body))).await?;
             if status != StatusCode::OK {
                 return Err(Error::Other(format!("HTTP {status}")));
             }
             let mut info: DeviceInfo = serde_json::from_slice(&reply).map_err(other)?;
+            // Its fingerprint is the certificate it showed, or it is not who it says.
+            if !certificate.is_some_and(|c| c.eq_ignore_ascii_case(&info.fingerprint)) {
+                return Err(not_who_it_says(&Device { info, ip }));
+            }
             info.port = info.port.or(Some(port));
             info.protocol = info.protocol.or(Some("https".into()));
             shared.found(info, ip).ok_or_else(|| Error::Other("that is this device".into()))
@@ -471,8 +485,10 @@ fn server_config(identity: &Identity) -> io::Result<Arc<rustls::ServerConfig>> {
     Ok(Arc::new(config))
 }
 
-/// LocalSend devices use self-signed certificates: any is taken (the
-/// fingerprint they announced is the check).
+/// LocalSend devices use self-signed certificates: any is taken here, its
+/// signatures checked – that the device holds its key. Who it is, is
+/// `request`'s check: the certificate's SHA-256 must be the fingerprint the
+/// device announced.
 #[derive(Debug)]
 struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
 
@@ -528,8 +544,12 @@ fn client_config() -> Arc<rustls::ClientConfig> {
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
 
-/// A POST to `device`: status and body of the answer.
-async fn request<B>(shared: &Shared, device: &Device, path_and_query: &str, body: B) -> Result<(StatusCode, Bytes), Error>
+/// A POST to `device`: status and body of the answer, and over HTTPS the
+/// SHA-256 of the certificate it showed. `pinned`: that must be the
+/// fingerprint the device announced – else it is not the device it says
+/// it is, and nothing is sent. (Registering by address, the fingerprint is
+/// not known yet; the caller compares it with the answer.)
+async fn request<B>(shared: &Shared, device: &Device, pinned: bool, path_and_query: &str, body: B) -> Result<(StatusCode, Bytes, Option<String>), Error>
 where
     B: Body<Data = Bytes> + Send + Unpin + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -538,12 +558,17 @@ where
         .await
         .map_err(|_| Error::Other(format!("{} does not answer", device.info.alias)))?
         .map_err(other)?;
-    let stream: Box<dyn Stream> = if device.https() {
+    let (stream, certificate): (Box<dyn Stream>, Option<String>) = if device.https() {
         let connector = tokio_rustls::TlsConnector::from(shared.client.clone());
         let name = rustls::pki_types::ServerName::IpAddress(device.ip.into());
-        Box::new(connector.connect(name, tcp).await.map_err(other)?)
+        let tls = connector.connect(name, tcp).await.map_err(other)?;
+        let certificate = tls.get_ref().1.peer_certificates().and_then(|certs| certs.first()).map(|cert| hex(&Sha256::digest(cert)));
+        if pinned && !certificate.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&device.info.fingerprint)) {
+            return Err(not_who_it_says(device));
+        }
+        (Box::new(tls), certificate)
     } else {
-        Box::new(tcp)
+        (Box::new(tcp), None)
     };
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(other)?;
     tokio::spawn(async move {
@@ -556,8 +581,12 @@ where
         .map_err(other)?;
     let response = sender.send_request(request).await.map_err(other)?;
     let status = response.status();
-    let body = response.into_body().collect().await.map_err(other)?.to_bytes();
-    Ok((status, body))
+    let body = message(response.into_body()).await.ok_or_else(|| Error::Other(format!("{} answers too much", device.info.alias)))?;
+    Ok((status, body, certificate))
+}
+
+fn not_who_it_says(device: &Device) -> Error {
+    Error::Other(format!("{} shows another certificate than the one it announced", device.info.alias))
 }
 
 /// A file as a request body, read piece by piece.
@@ -606,7 +635,7 @@ async fn send(shared: Arc<Shared>, device: Device, files: Vec<PathBuf>, progress
         paths.insert(id, (path.clone(), size));
     }
     let body = serde_json::to_vec(&PrepareRequest { info: shared.info.clone(), files: metas }).map_err(other)?;
-    let (status, reply) = request(&shared, &device, "/api/localsend/v2/prepare-upload", Full::new(Bytes::from(body))).await?;
+    let (status, reply, _) = request(&shared, &device, true, "/api/localsend/v2/prepare-upload", Full::new(Bytes::from(body))).await?;
     let prepared: PrepareResponse = match status {
         StatusCode::OK => serde_json::from_slice(&reply).map_err(other)?,
         StatusCode::NO_CONTENT => return Ok(0),
@@ -627,10 +656,10 @@ async fn send(shared: Arc<Shared>, device: Device, files: Vec<PathBuf>, progress
             encode(token)
         );
         // The progress follows the bytes while the upload runs.
-        let upload = request(&shared, &device, &query, body);
+        let upload = request(&shared, &device, true, &query, body);
         tokio::pin!(upload);
         let mut tick = tokio::time::interval(Duration::from_millis(200));
-        let (status, _) = loop {
+        let (status, _, _) = loop {
             tokio::select! {
                 result = &mut upload => break result?,
                 _ = tick.tick() => progress(sent.load(Ordering::Relaxed)),
@@ -728,7 +757,7 @@ async fn handle(shared: Arc<Shared>, from: IpAddr, request: Request<IncomingBody
             reply(StatusCode::OK, serde_json::to_vec(&shared.info).unwrap_or_default())
         }
         "/api/localsend/v2/register" | "/api/localsend/v1/register" => {
-            let body = request.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+            let Some(body) = message(request.into_body()).await else { return Ok(reply(StatusCode::PAYLOAD_TOO_LARGE, "")) };
             if let Ok(info) = serde_json::from_slice::<DeviceInfo>(&body) {
                 shared.found(info, from);
             }
@@ -749,11 +778,27 @@ async fn handle(shared: Arc<Shared>, from: IpAddr, request: Request<IncomingBody
     Ok(response)
 }
 
+/// A message's body, unless it holds more than [`MAX_MESSAGE`] (or breaks
+/// off): what anyone nearby may send is never read whole first.
+async fn message(body: impl Body<Data = Bytes, Error = impl Into<Box<dyn std::error::Error + Send + Sync>>>) -> Option<Bytes> {
+    http_body_util::Limited::new(body, MAX_MESSAGE).collect().await.ok().map(|b| b.to_bytes())
+}
+
 async fn prepare(shared: &Arc<Shared>, from: IpAddr, request: Request<IncomingBody>) -> Response<Full<Bytes>> {
-    if shared.receiving.lock().is_ok_and(|r| r.is_some()) {
-        return reply(StatusCode::CONFLICT, "");
+    {
+        let mut receiving = shared.receiving.lock().unwrap_or_else(|e| e.into_inner());
+        match receiving.as_ref() {
+            // The sender of those went (broke off): they end.
+            Some(r) if r.active == 0 && r.idle_since.elapsed() >= STALE => {
+                let files = r.done;
+                *receiving = None;
+                shared.emit(Event::Finished { files });
+            }
+            Some(_) => return reply(StatusCode::CONFLICT, ""),
+            None => {}
+        }
     }
-    let body = request.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    let Some(body) = message(request.into_body()).await else { return reply(StatusCode::PAYLOAD_TOO_LARGE, "") };
     let Ok(prepared) = serde_json::from_slice::<PrepareRequest>(&body) else { return reply(StatusCode::BAD_REQUEST, "") };
     shared.found(prepared.info.clone(), from);
     let id = shared.next.fetch_add(1, Ordering::Relaxed);
@@ -780,7 +825,14 @@ async fn prepare(shared: &Arc<Shared>, from: IpAddr, request: Request<IncomingBo
         known.insert(file_id, (meta.file_name, meta.size, token));
     }
     if let Ok(mut receiving) = shared.receiving.lock() {
-        *receiving = Some(Receiving { id: session.clone(), total: known.len(), files: known, done: 0 });
+        *receiving = Some(Receiving {
+            id: session.clone(),
+            total: known.len(),
+            files: known,
+            done: 0,
+            active: 0,
+            idle_since: std::time::Instant::now(),
+        });
     }
     let response = PrepareResponse { session_id: session, files: tokens };
     reply(StatusCode::OK, serde_json::to_vec(&response).unwrap_or_default())
@@ -797,7 +849,10 @@ async fn upload(shared: &Arc<Shared>, request: Request<IncomingBody>) -> Respons
         let Ok(mut receiving) = shared.receiving.lock() else { return reply(StatusCode::INTERNAL_SERVER_ERROR, "") };
         let Some(r) = receiving.as_mut().filter(|r| r.id == *session) else { return reply(StatusCode::FORBIDDEN, "") };
         match r.files.remove(file_id) {
-            Some((name, size, wanted)) if wanted == *token => (name, size, wanted),
+            Some((name, size, wanted)) if wanted == *token => {
+                r.active += 1;
+                (name, size, wanted)
+            }
             Some(other) => {
                 r.files.insert(file_id.clone(), other);
                 return reply(StatusCode::FORBIDDEN, "");
@@ -806,37 +861,44 @@ async fn upload(shared: &Arc<Shared>, request: Request<IncomingBody>) -> Respons
         }
     };
     let received = receive_file(&shared.config.download_dir, &name, size, &wanted, request.into_body()).await;
-    match received {
-        Ok(path) => {
-            shared.emit(Event::Received { path, size });
-            let finished = {
-                let mut receiving = shared.receiving.lock().unwrap_or_else(|e| e.into_inner());
-                match receiving.as_mut() {
-                    Some(r) => {
-                        r.done += 1;
-                        (r.done >= r.total).then_some(r.done)
-                    }
-                    None => None,
+    let finished = {
+        let mut receiving = shared.receiving.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(r) = receiving.as_mut().filter(|r| r.id == *session) else {
+            // Cancelled meanwhile.
+            return match received {
+                Ok(path) => {
+                    shared.emit(Event::Received { path, size });
+                    reply(StatusCode::OK, "")
                 }
+                Err(_) => reply(StatusCode::INTERNAL_SERVER_ERROR, ""),
             };
-            if let Some(files) = finished {
-                if let Ok(mut receiving) = shared.receiving.lock() {
-                    *receiving = None;
-                }
-                shared.emit(Event::Finished { files });
-            }
-            reply(StatusCode::OK, "")
-        }
-        Err(_) => {
+        };
+        r.active = r.active.saturating_sub(1);
+        r.idle_since = std::time::Instant::now();
+        match &received {
+            Ok(_) => r.done += 1,
             // Failed: the file may come again (its own .part is gone).
-            if let Ok(mut receiving) = shared.receiving.lock()
-                && let Some(r) = receiving.as_mut().filter(|r| r.id == *session)
-            {
+            Err(_) => {
                 r.files.insert(file_id.clone(), (name, size, wanted));
             }
-            reply(StatusCode::INTERNAL_SERVER_ERROR, "")
         }
+        let finished = (r.done >= r.total).then_some(r.done);
+        if finished.is_some() {
+            *receiving = None;
+        }
+        finished
+    };
+    let status = match received {
+        Ok(path) => {
+            shared.emit(Event::Received { path, size });
+            StatusCode::OK
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    if let Some(files) = finished {
+        shared.emit(Event::Finished { files });
     }
+    reply(status, "")
 }
 
 /// Receives one file of `size` bytes into `dir`, named after `name`: it is
@@ -944,7 +1006,7 @@ async fn listen_multicast(socket: tokio::net::UdpSocket, shared: Arc<Shared>) {
             let shared = shared.clone();
             tokio::spawn(async move {
                 let body = serde_json::to_vec(&shared.info).unwrap_or_default();
-                let registered = request(&shared, &device, "/api/localsend/v2/register", Full::new(Bytes::from(body))).await;
+                let registered = request(&shared, &device, true, "/api/localsend/v2/register", Full::new(Bytes::from(body))).await;
                 if registered.is_err() {
                     let answer = DeviceInfo { announce: Some(false), ..shared.info.clone() };
                     if let (Ok(socket), Ok(json)) = (
@@ -962,6 +1024,8 @@ async fn listen_multicast(socket: tokio::net::UdpSocket, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::{Config, Error, Event, Identity, Node, base64_decode, decode, encode, free_path};
+    use bytes::Bytes;
+    use http_body_util::Full;
     use std::net::{IpAddr, Ipv4Addr};
 
     fn node(alias: &str, downloads: &std::path::Path) -> Node {
@@ -1057,5 +1121,101 @@ mod tests {
         assert_eq!(received, [("bild.png".to_string(), 300_000), ("notiz (2).txt".to_string(), 5)]);
         assert_eq!(std::fs::read_to_string(inbox_b.join("notiz (2).txt")).unwrap(), "Hallo");
         assert_eq!(std::fs::read_to_string(inbox_b.join("notiz.txt")).unwrap(), "alt");
+    }
+
+    /// A device whose certificate is not the one it announced is not who it
+    /// says: nothing is offered to it, let alone sent.
+    #[test]
+    fn an_impostor_gets_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (node("Laptop", &dir.path().join("a")), node("Telefon", &dir.path().join("b")));
+        let found = a.register_with(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port()).unwrap();
+        let events_b = b.events();
+        assert!(matches!(events_b.recv_blocking().unwrap(), Event::Device(_)));
+        let file = dir.path().join("geheim.txt");
+        std::fs::write(&file, "geheim").unwrap();
+
+        let impostor = super::Device { info: super::DeviceInfo { fingerprint: "ab".repeat(32), ..found.info.clone() }, ip: found.ip };
+        let a = std::sync::Arc::new(a);
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let (a, file) = (a.clone(), file.clone());
+            move || done.send(a.send(&impostor, &[file], &|_| {}))
+        });
+        let refused = result.recv_timeout(std::time::Duration::from_secs(5)).expect("refused at once, not asked about");
+        assert!(matches!(refused, Err(Error::Other(_))), "{refused:?}");
+        assert!(events_b.try_recv().is_err(), "no offer reached it");
+        // The device itself still gets it.
+        let sending = std::thread::spawn(move || a.send(&found, &[file], &|_| {}));
+        let Event::Offer(offer) = events_b.recv_blocking().unwrap() else { panic!("an offer") };
+        b.answer(offer.id, true);
+        assert_eq!(sending.join().unwrap(), Ok(1));
+    }
+
+    /// What anyone nearby sends is refused unread beyond the limit; the
+    /// node goes on.
+    #[test]
+    fn messages_too_large_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (node("Laptop", &dir.path().join("a")), node("Telefon", &dir.path().join("b")));
+        let found = a.register_with(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port()).unwrap();
+        let huge = Full::new(Bytes::from(vec![b' '; super::MAX_MESSAGE + 1]));
+        for path in ["/api/localsend/v2/register", "/api/localsend/v2/prepare-upload"] {
+            let (status, _, _) = super::runtime().block_on(super::request(&a.shared, &found, true, path, huge.clone())).unwrap();
+            assert_eq!(status, hyper::StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
+        assert!(a.register_with(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port()).is_ok());
+    }
+
+    /// Files accepted, then the sender went without sending any: after a
+    /// while the next offer is asked about again (until then: busy).
+    #[test]
+    fn a_sender_gone_frees_the_receiver() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (node("Laptop", &dir.path().join("a")), node("Telefon", &dir.path().join("b")));
+        let found = a.register_with(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port()).unwrap();
+        let events_b = b.events();
+        assert!(matches!(events_b.recv_blocking().unwrap(), Event::Device(_)));
+        let file = dir.path().join("bild.png");
+        std::fs::write(&file, "png").unwrap();
+        let a = std::sync::Arc::new(a);
+
+        // Offered and accepted, never uploaded.
+        let meta = super::FileMeta {
+            id: "1".into(),
+            file_name: "bild.png".into(),
+            size: 3,
+            file_type: "image/png".into(),
+            sha256: None,
+            preview: None,
+        };
+        let prepare = super::PrepareRequest { info: a.info().clone(), files: [("1".to_string(), meta)].into() };
+        let body = Full::new(Bytes::from(serde_json::to_vec(&prepare).unwrap()));
+        let gone = std::thread::spawn({
+            let (a, found) = (a.clone(), found.clone());
+            move || super::runtime().block_on(super::request(&a.shared, &found, true, "/api/localsend/v2/prepare-upload", body)).unwrap().0
+        });
+        let Event::Offer(offer) = events_b.recv_blocking().unwrap() else { panic!("an offer") };
+        b.answer(offer.id, true);
+        assert_eq!(gone.join().unwrap(), hyper::StatusCode::OK);
+
+        assert_eq!(a.send(&found, std::slice::from_ref(&file), &|_| {}), Err(Error::Busy));
+        std::thread::sleep(super::STALE + std::time::Duration::from_millis(100));
+        let sending = std::thread::spawn({
+            let a = a.clone();
+            move || a.send(&found, &[file], &|_| {})
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let first = loop {
+            match events_b.try_recv() {
+                Ok(event) => break event,
+                Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => panic!("still busy: the files accepted before never end"),
+            }
+        };
+        assert!(matches!(first, Event::Finished { files: 0 }), "the ones before end");
+        let Event::Offer(offer) = events_b.recv_blocking().unwrap() else { panic!("an offer") };
+        b.answer(offer.id, true);
+        assert_eq!(sending.join().unwrap(), Ok(1));
     }
 }
