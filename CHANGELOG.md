@@ -10,36 +10,7 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
-### Added
-
-- **Pasting files that are not on a drive yet:** Files copied on the host of
-  a virtual machine or in a remote desktop session, attachments copied in a
-  mail program, what is inside a ZIP file copied in Explorer – the program
-  that has them hands them over only when they are pasted. Ctrl+V now pastes
-  them as Explorer does, with its progress and conflict dialogs, and Ctrl+Z
-  takes them out again. The clipboard field shows them as files, with their
-  number and size, and the card lists them; until now it only showed
-  "DataObject".
-- **What other programs change, anywhere:** Files and folders that other
-  programs create, delete or rename now come into the index wherever they
-  are – also in folders no window shows –, so they can be found right away,
-  by a search that is on, too. Only the folder where something happened is
-  read again (its own entries); a renamed folder keeps everything known
-  below it, and the windows are not redrawn all the time for what goes on
-  somewhere on the drive. On Windows internal disks are watched whole, on
-  macOS all drives. On Linux – and on Windows for USB drives and memory
-  cards, so they can still be ejected – only the folders shown are watched;
-  a folder you open is compared with the disk, with everything below it, and
-  what changed meanwhile is read again. Nothing runs in the background until
-  then. Should the system lose changes under heavy load, the folders known
-  are compared with the disk the same way.
-- **Subst drives in the folder tree:** Drives made with `subst` stand among
-  the drives of "This PC" in the tree too, by their letter, as in the list
-  of drives: with their folders, unfolded apart from the folder they stand
-  for, and what is opened inside one stays below it. Their menu is that of a
-  drive; Del and F2 do nothing there, Ctrl+V pastes into the folder.
-
-## [2026.1205.2332] – 2026-12-05
+## [2026.1208.1251] – 2026-12-08
 
 The first version. Platzwart is a file manager for Windows (and, in parts,
 macOS) that knows from the start where the space went: at startup it reads all
@@ -80,12 +51,23 @@ built-in console.
   and oldest change, a breakdown by file type and the largest files, which
   you can jump to directly.
 - **Always up to date:**
-  - The folders shown are watched: whatever other programs change shows up
-    at once. Platzwart picks up new entries by reading just that one folder
-    level again – known subfolders keep what is known below them, new ones
-    are read in full. This also works while the scan below is still running,
-    and in folders of any size; the selection, open folders in the tree and
-    the history are kept.
+  - What other programs create, delete or rename comes into the index
+    wherever it is – also in folders no window shows –, so it can be found
+    right away, by a search that is on, too; in the folders shown it appears
+    at once. Platzwart reads just the folder where something happened again
+    (its own entries): known subfolders keep what is known below them, a
+    renamed folder keeps everything below it, new ones are read in full.
+    This also works while the scan below is still running, and in folders of
+    any size; the selection, open folders in the tree and the history are
+    kept, and the windows are not redrawn all the time for what goes on
+    somewhere on the drive.
+  - On Windows internal disks are watched whole, on macOS all drives. On
+    Linux – and on Windows for USB drives and memory cards, so they can
+    still be ejected – only the folders shown are watched; a folder you open
+    is compared with the disk, with everything below it, and what changed
+    meanwhile is read again. Nothing runs in the background until then.
+    Should the system lose changes under heavy load, the folders known are
+    compared with the disk the same way.
   - F5 reads the folder again; on "This PC", everything.
 
 ### Works like Explorer
@@ -100,6 +82,11 @@ built-in console.
     access, the recent folders, "This PC" with the network, the remote hosts
     with LocalSend. The arrow keys pass over them and over the section
     headings.
+  - Drives made with `subst` stand among the drives of "This PC", by their
+    letter, as in the list of drives: with their folders, unfolded apart
+    from the folder they stand for, and what is opened inside one stays
+    below it. Their menu is that of a drive; Del and F2 do nothing there,
+    Ctrl+V pastes into the folder.
   - Git repositories appear in a calm turquoise with a branch icon.
   - Sortable by name, size, files, date modified or date created, ascending
     or descending, via the button in the panel bar. While searching, what the
@@ -139,6 +126,13 @@ built-in console.
   - The clipboard uses Explorer's format, so copy and paste work in both
     directions. Ctrl+C/X/V, Del and F2 work in the file list as in the folder
     tree (there for the selected folder).
+  - Files that are not on a drive yet – copied on the host of a virtual
+    machine or in a remote desktop session, attachments copied in a mail
+    program, what is inside a ZIP file copied in Explorer – are pasted as
+    Explorer does, with its progress and conflict dialogs; Ctrl+Z takes them
+    out again.
+  - After a paste or a drop the list stays where it is and what landed is
+    selected – just as after a new item, extracting, renaming or undo.
   - If exclusions or a search hide something, Ctrl+C/X and Ctrl+V in
     Platzwart copy or move only what is visible, in the same folder
     structure; the status bar says what is left out. (Pasting in Explorer
@@ -151,8 +145,8 @@ built-in console.
     files, folders and panels go back where they came from, and letting go
     then drops nothing.
   - A field in the command bar shows what is on the clipboard: files with
-    count and size (with a note when only what is visible goes along) or
-    other content with MIME type and size. A click unfolds a card, as with
+    count and size, also those not on a drive yet (with a note when only
+    what is visible goes along), or other content with MIME type and size. A click unfolds a card, as with
     the search: all formats as a table (Format, MIME type, Size) and the
     selected one as a view (HTML, picture, file list) or as source or hex
     dump.
