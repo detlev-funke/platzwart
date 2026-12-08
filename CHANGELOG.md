@@ -98,7 +98,8 @@ in the file properties of `platzwart.exe`.
   Markdown or HTML file could name an image on another computer
   (`\\server\bild.png`); just showing the file made Windows sign in there
   with the user's account – handing over the password hash. Images now
-  come from this computer, the web, or the share the file itself is on.
+  come from this computer, the web, the server the file itself is on, or
+  a server a network drive is connected to – never from any other.
 - **The console starts the shell it names:** PowerShell 7 and Git Bash
   under `C:\Program Files` started unquoted – a `C:\Program.exe` put there
   would have started in their place.

@@ -133,6 +133,15 @@ pub fn computer_names(parsing_names: impl IntoIterator<Item = String>) -> Vec<St
     )
 }
 
+/// The computers of network paths (`\\NAS\Daten` → `nas`), in lower case,
+/// each once; anything else left out.
+pub fn servers_of(remotes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut servers: Vec<String> = remotes.into_iter().filter_map(|r| UncPath::parse(&r)?.server().map(str::to_lowercase)).collect();
+    servers.sort();
+    servers.dedup();
+    servers
+}
+
 /// How Explorer names a network drive after what it is connected to:
 /// `Daten (\\NAS)` for `\\NAS\Daten`, `Fotos (\\NAS\Daten)` for
 /// `\\NAS\Daten\Fotos`. `None` if `remote` is no share.
@@ -188,6 +197,12 @@ mod tests {
         assert_eq!(computer_names(found), ["Alpha", "NAS", "pc-2"]);
         assert!(is_hidden_share("ADMIN$") && !is_hidden_share("Daten"));
         assert_eq!(tidy_names(["b", "A", " a ", "", "B"].map(String::from)), ["A", "b"]);
+    }
+
+    #[test]
+    fn servers_of_network_drives() {
+        let remotes = [r"\\NAS\Daten", r"\\nas\Fotos", r"\\Server2\x\y", r"C:\Daten", r"\\", r"\\.\pipe\x", ""];
+        assert_eq!(servers_of(remotes.map(String::from)), ["nas", "server2"]);
     }
 
     #[test]

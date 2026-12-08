@@ -61,6 +61,14 @@ pub fn drives() -> Vec<DriveInfo> {
     platform::drives()
 }
 
+/// The computers network drives are connected to (`nas` for `Z:` on
+/// `\\NAS\Daten`), in lower case – also of those remembered but not
+/// connected right now. Asks only the local connection list, never the
+/// network. Empty off Windows.
+pub fn network_drive_servers() -> Vec<String> {
+    platform::network_drive_servers()
+}
+
 /// The folders read only when opened: network drives (whole, once opened)
 /// and on Windows the network (one level at a time; see
 /// [`crate::network`]). The startup scan leaves them out.
@@ -288,6 +296,10 @@ mod platform {
         drives
     }
 
+    pub fn network_drive_servers() -> Vec<String> {
+        crate::network::servers_of(('A'..='Z').filter_map(|letter| remote_name(&format!("{letter}:"))))
+    }
+
     /// What the network drive `letter` (`Z:`) is connected to: `\\NAS\Daten`.
     /// Asks only the local connection list, never the network.
     fn remote_name(letter: &str) -> Option<String> {
@@ -433,6 +445,10 @@ mod platform {
             excluded.push(PathBuf::from("/System/Volumes"));
         }
         excluded
+    }
+
+    pub fn network_drive_servers() -> Vec<String> {
+        Vec::new()
     }
 
     // TODO: total/free space via statvfs.
