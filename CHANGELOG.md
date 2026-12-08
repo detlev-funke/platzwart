@@ -46,6 +46,12 @@ in the file properties of `platzwart.exe`.
   name in the row; Escape takes it away again while it is empty. "Rename"
   there edits in place as well – no dialog for either –, and so does F2,
   like in the Files panel.
+- **The remote panel's keys work like the Files panel's:** the arrows,
+  Page Up/Down, Home and End move the selection (Shift extends it, Ctrl
+  moves only the cursor, Ctrl+Space puts an entry in or out), Enter opens,
+  Backspace goes up, Ctrl+A selects all, Del deletes on the host (after
+  asking), Escape lets go of the selection or of the search hits, and
+  letters jump to a name.
 
 ### Fixed
 

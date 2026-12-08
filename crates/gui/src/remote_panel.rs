@@ -25,6 +25,9 @@ use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_
 
 use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::model::DragEntries;
+use crate::type_ahead::TypeAhead;
+
+mod keys;
 
 /// The local folder downloads go to (the one the app shows).
 pub type FolderSource = Rc<dyn Fn(&App) -> Option<PathBuf>>;
@@ -49,7 +52,12 @@ pub struct RemotePanel {
     /// Search hits shown instead of the folder.
     hits: Option<Vec<Entry>>,
     selected: HashSet<String>,
-    anchor: Option<usize>,
+    /// Where Shift+click and Shift+arrows select from (a path).
+    anchor: Option<String>,
+    /// The entry the arrow keys go from (a path); with Ctrl it moves alone.
+    cursor: Option<String>,
+    /// Letters typed in the list: a name to jump to.
+    typing: TypeAhead,
     address: Entity<InputState>,
     search: Entity<InputState>,
     status: Option<String>,
@@ -103,6 +111,8 @@ impl RemotePanel {
             hits: None,
             selected: HashSet::new(),
             anchor: None,
+            cursor: None,
+            typing: TypeAhead::default(),
             address,
             search,
             status: None,
@@ -250,6 +260,7 @@ impl RemotePanel {
         self.hits = None;
         self.selected.clear();
         self.anchor = None;
+        self.cursor = None;
         // A name edited in place of an entry gone: nothing left to edit.
         if self.editing.as_ref().is_some_and(|editing| !self.entries.iter().any(|e| e.path == editing.entry.path)) {
             self.editing = None;
@@ -281,6 +292,7 @@ impl RemotePanel {
         self.run(tr!("Searching on the host …"), cx, move || session.search(&dir, &text, SEARCH_LIMIT), |this, hits, cx| {
             this.status = Some(trn!(hits.len(), "{n} found on the host", "{n} found on the host"));
             this.selected.clear();
+            (this.anchor, this.cursor) = (None, None);
             this.hits = Some(hits);
             cx.notify();
         });
@@ -345,6 +357,11 @@ impl RemotePanel {
         self.hits.as_deref().unwrap_or(&self.entries)
     }
 
+    /// Where the entry at `path` is in the list.
+    fn index_of(&self, path: &str) -> Option<usize> {
+        self.shown().iter().position(|e| e.path == path)
+    }
+
     fn selection(&self) -> Vec<Entry> {
         self.shown().iter().filter(|e| self.selected.contains(&e.path)).cloned().collect()
     }
@@ -352,14 +369,9 @@ impl RemotePanel {
     fn click(&mut self, ix: usize, modifiers: Modifiers, count: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.shown().get(ix).cloned() else { return };
         if count >= 2 {
-            if entry.is_dir {
-                self.open_dir(entry.path, cx);
-            } else {
-                self.open_file(entry, cx);
-            }
-            return;
+            return self.open(entry, cx);
         }
-        if modifiers.shift && let Some(anchor) = self.anchor {
+        if modifiers.shift && let Some(anchor) = self.anchor.as_deref().and_then(|a| self.index_of(a)) {
             let (a, b) = (anchor.min(ix), anchor.max(ix));
             let paths: Vec<String> = self.shown()[a..=b].iter().map(|e| e.path.clone()).collect();
             if !modifiers.control {
@@ -368,14 +380,15 @@ impl RemotePanel {
             self.selected.extend(paths);
         } else if modifiers.control {
             if !self.selected.remove(&entry.path) {
-                self.selected.insert(entry.path);
+                self.selected.insert(entry.path.clone());
             }
-            self.anchor = Some(ix);
+            self.anchor = Some(entry.path.clone());
         } else {
             self.selected.clear();
-            self.selected.insert(entry.path);
-            self.anchor = Some(ix);
+            self.selected.insert(entry.path.clone());
+            self.anchor = Some(entry.path.clone());
         }
+        self.cursor = Some(entry.path);
         cx.notify();
     }
 
@@ -477,7 +490,7 @@ impl RemotePanel {
             this.show_dir(dir, entries, cx);
             if let Some(ix) = this.entries.iter().position(|e| e.path == path) {
                 this.selected.insert(path.clone());
-                this.anchor = Some(ix);
+                (this.anchor, this.cursor) = (Some(path.clone()), Some(path.clone()));
                 this.scroll.scroll_to_item(ix, ScrollStrategy::Center);
             }
             this.start_edit(&path, true, window, cx);
@@ -488,12 +501,12 @@ impl RemotePanel {
         self.start_edit(&entry.path, false, window, cx);
     }
 
-    /// What F2 renames: the entry clicked last if it is selected, else the
-    /// first one selected.
+    /// What F2 renames: the entry at the cursor (clicked last) if it is
+    /// selected, else the first one selected.
     fn to_rename(&self) -> Option<Entry> {
         let shown = self.shown();
         let selected = |e: &&Entry| self.selected.contains(&e.path);
-        self.anchor.and_then(|ix| shown.get(ix)).filter(selected).or_else(|| shown.iter().find(selected)).cloned()
+        self.cursor.as_deref().and_then(|c| shown.iter().find(|e| e.path == c)).filter(selected).or_else(|| shown.iter().find(selected)).cloned()
     }
 
     /// Edits the name of the entry at `path` in place (`fresh`: a folder
@@ -605,6 +618,8 @@ impl RemotePanel {
             .filter_map(|ix| self.shown().get(ix).cloned().map(|e| (ix, e)))
             .map(|(ix, entry)| {
                 let selected = self.selected.contains(&entry.path);
+                // The cursor moved with Ctrl, on a row not selected: a frame.
+                let framed = !selected && self.cursor.as_deref() == Some(entry.path.as_str());
                 let modified = chrono::DateTime::from_timestamp(entry.modified, 0)
                     .map(|t| t.with_timezone(&chrono::Local).format(crate::i18n::date_format()).to_string())
                     .unwrap_or_default();
@@ -628,6 +643,8 @@ impl RemotePanel {
                     .px_2()
                     .gap_2()
                     .text_sm()
+                    .border_1()
+                    .border_color(if framed { theme.primary } else { transparent_black() })
                     .when(selected, |this| this.bg(theme.list_active))
                     .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
                     .child(Icon::new(if entry.is_dir { IconName::Folder } else { IconName::File }).small().text_color(if entry.is_dir { theme.primary } else { theme.muted_foreground }))
@@ -643,8 +660,8 @@ impl RemotePanel {
                         let path = this.shown().get(ix).map(|e| e.path.clone()).unwrap_or_default();
                         if !this.selected.contains(&path) {
                             this.selected.clear();
-                            this.selected.insert(path);
-                            this.anchor = Some(ix);
+                            this.selected.insert(path.clone());
+                            (this.anchor, this.cursor) = (Some(path.clone()), Some(path));
                             cx.notify();
                         }
                     }))
@@ -663,10 +680,7 @@ impl RemotePanel {
             .gap_1()
             .px_1()
             .py_1()
-            .child(button("remote-up", IconName::ArrowUp, tr!("Up"), ready && self.path != "/").on_click(cx.listener(|this, _, _, cx| {
-                let up = parent(&this.path);
-                this.open_dir(up, cx);
-            })))
+            .child(button("remote-up", IconName::ArrowUp, tr!("Up"), ready && self.path != "/").on_click(cx.listener(|this, _, _, cx| this.go_up(cx))))
             .child(button("remote-refresh", IconName::RefreshCw, tr!("Read again"), ready).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
             .child(div().flex_1().min_w(px(120.)).child(Input::new(&self.address).small()))
             .child(div().w(px(220.)).child(Input::new(&self.search).small().cleanable(true)))
@@ -733,7 +747,7 @@ impl Render for RemotePanel {
                         let (e1, e2, e3) = (entry.clone(), entry.clone(), entry.clone());
                         let menu = menu
                             .item(item(tr!("Open"), IconName::FolderOpen).on_click(move |_, _, cx| {
-                                open.update(cx, |this, cx| if e1.is_dir { this.open_dir(e1.path.clone(), cx) } else { this.open_file(e1.clone(), cx) });
+                                open.update(cx, |this, cx| this.open(e1.clone(), cx));
                             }))
                             .item(item(tr!("Download into the local folder shown"), IconName::ArrowDown).on_click(move |_, _, cx| {
                                 download.update(cx, |this, cx| this.download(cx));
@@ -764,19 +778,15 @@ impl Render for RemotePanel {
             .track_focus(&self.focus)
             .size_full()
             // Escape while a name is edited in place: not renamed; a folder
-            // just made goes again. F2 in the list (not in its text fields)
-            // renames in place, like in the Files panel.
+            // just made goes again. The list's own keys (see `keys`) – not
+            // in the panel's text fields.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.editing.is_some() {
                     if event.keystroke.key == "escape" {
                         this.finish_edit(false, window, cx);
                         cx.stop_propagation();
                     }
-                } else if crate::model::command_for_key(&event.keystroke) == Some(crate::model::Command::Rename)
-                    && this.focus.is_focused(window)
-                    && let Some(entry) = this.to_rename()
-                {
-                    this.rename(entry, window, cx);
+                } else if this.focus.is_focused(window) && this.on_list_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -884,6 +894,7 @@ fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &Atomic
 mod tests {
     use super::{RemotePanel, State};
     use gpui_kit::component::input::InputEvent;
+    use gpui_kit::AppContext as _;
     use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
     use platzwart_remote::{Profile, test_server};
     use std::path::PathBuf;
@@ -893,7 +904,7 @@ mod tests {
     /// on a folder of the test's own (`name`) holding `docs` and
     /// `liesmich.txt`; the panel shows its start folder. The panel, the
     /// test's folder and the server's.
-    fn on_test_server<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<RemotePanel>, &'a mut VisualTestContext, PathBuf, PathBuf) {
+    fn on_test_server(cx: &mut TestAppContext, name: &str) -> (Entity<RemotePanel>, VisualTestContext, PathBuf, PathBuf) {
         cx.update(gpui_kit::init);
         let dir = tempfile_dir(name);
         let root = dir.join("server");
@@ -908,13 +919,21 @@ mod tests {
         profile.port = port;
         profile.key_file = Some(key);
 
-        let (panel, cx) = cx.add_window_view(move |window, cx| {
-            let mut panel = RemotePanel::new(profile, window, cx);
-            panel.known_hosts = known;
-            panel.start(window, cx);
-            panel
+        // In a window's root, as in the app: dialogs open there.
+        let mut made = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut panel = RemotePanel::new(profile, window, cx);
+                panel.known_hosts = known;
+                panel.start(window, cx);
+                panel
+            });
+            made = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
         });
-        assert!(ready(&panel, cx), "{}", panel.read_with(cx, |p, _| match &p.state {
+        let panel = made.expect("the panel");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        assert!(ready(&panel, &mut cx), "{}", panel.read_with(&mut cx, |p, _| match &p.state {
             State::Failed(e) => e.clone(),
             _ => "still busy".into(),
         }));
@@ -937,7 +956,8 @@ mod tests {
     /// into it.
     #[gpui_kit::test]
     fn browses_a_host(cx: &mut TestAppContext) {
-        let (panel, cx, dir, root) = on_test_server(cx, "browse");
+        let (panel, mut cx, dir, root) = on_test_server(cx, "browse");
+        let cx = &mut cx;
         let names: Vec<String> = panel.read_with(cx, |p, _| p.entries.iter().map(|e| e.name.clone()).collect());
         assert_eq!(names, ["docs", "liesmich.txt"]);
 
@@ -956,7 +976,8 @@ mod tests {
     /// is in it. "Rename" edits in place too.
     #[gpui_kit::test]
     fn new_folders_are_named_in_place(cx: &mut TestAppContext) {
-        let (panel, cx, dir, root) = on_test_server(cx, "new");
+        let (panel, mut cx, dir, root) = on_test_server(cx, "new");
+        let cx = &mut cx;
         let editing = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.editing.as_ref().map(|e| e.entry.name.clone()));
         let names = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
         let status = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.status.clone().unwrap_or_default());
@@ -1023,7 +1044,8 @@ mod tests {
     /// none selected, nor while typing in the panel's address field.
     #[gpui_kit::test]
     fn f2_renames_in_place(cx: &mut TestAppContext) {
-        let (panel, cx, dir, root) = on_test_server(cx, "f2");
+        let (panel, mut cx, dir, root) = on_test_server(cx, "f2");
+        let cx = &mut cx;
         let editing = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.editing.as_ref().map(|e| e.entry.name.clone()));
         panel.update_in(cx, |p, window, cx| p.focus.focus(window, cx));
         cx.simulate_keystrokes("f2");
@@ -1042,6 +1064,55 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(ready(&panel, cx));
         assert_eq!(std::fs::read_to_string(root.join("lies.txt")).unwrap(), "Hallo");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The list's keys, as in the Files panel: arrows (Shift extends, Ctrl
+    /// moves the cursor alone, Ctrl+Space puts in or out), Ctrl+A, Escape,
+    /// letters, Home, Enter into a folder, Backspace up, Del after asking.
+    #[gpui_kit::test]
+    fn keys_like_in_the_files_panel(cx: &mut TestAppContext) {
+        let (panel, mut cx, dir, root) = on_test_server(cx, "keys");
+        let cx = &mut cx;
+        for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        let selected = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |p, _| p.shown().iter().filter(|e| p.selected.contains(&e.path)).map(|e| e.name.clone()).collect::<Vec<_>>())
+        };
+        let path = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.path.clone());
+        panel.update_in(cx, |p, window, cx| p.focus.focus(window, cx));
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), ["docs"], "down: the first");
+        cx.simulate_keystrokes("down down shift-down shift-down");
+        assert_eq!(selected(cx), ["beta.txt", "gamma.txt", "liesmich.txt"]);
+        cx.simulate_keystrokes("ctrl-up ctrl-space");
+        assert_eq!(selected(cx), ["beta.txt", "liesmich.txt"], "the cursor's entry out");
+        cx.simulate_keystrokes("ctrl-a");
+        assert_eq!(selected(cx).len(), 5);
+        cx.simulate_keystrokes("escape");
+        assert!(selected(cx).is_empty());
+        cx.simulate_input("g");
+        assert_eq!(selected(cx), ["gamma.txt"], "a letter: the first name with it");
+
+        cx.simulate_keystrokes("home enter");
+        assert!(ready(&panel, cx));
+        assert_eq!(path(cx), "/docs");
+        cx.simulate_keystrokes("backspace");
+        assert!(ready(&panel, cx));
+        assert_eq!(path(cx), "/");
+
+        // Del asks; Enter there deletes on the host.
+        cx.simulate_input("a");
+        assert_eq!(selected(cx), ["alpha.txt"]);
+        cx.simulate_keystrokes("delete");
+        assert!(root.join("alpha.txt").exists(), "not before asking");
+        cx.simulate_keystrokes("enter");
+        assert!(ready(&panel, cx));
+        assert!(!root.join("alpha.txt").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
