@@ -26,6 +26,10 @@ in the file properties of `platzwart.exe`.
   as tiles and in the folder tree. Their size stays the uncompressed one;
   what they take is in "Size on disk". Hard links still count under each
   of their names.
+- **A context menu on the empty area of the file list** – below the rows,
+  between the tiles: "New" (folder, text document …), paste, console and
+  terminal there, copy path, rescan and properties, all for the folder
+  shown.
 
 ### Fixed
 

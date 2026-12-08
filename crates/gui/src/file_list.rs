@@ -1686,6 +1686,21 @@ impl FileList {
         entry_menu::build(menu, target, handler, new_item, explorer)
     }
 
+    /// The context menu of the empty area – below the rows, between the
+    /// tiles: for the folder shown (see `entry_menu::background`). Empty
+    /// for search hits and "This PC", so none opens.
+    pub fn background_menu(&mut self, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
+        let (Some(handler), Some(tree)) = (self.on_command.clone(), self.tree.clone()) else {
+            return menu;
+        };
+        let ListMode::Folder(folder) = self.mode else { return menu };
+        if folder == tree.borrow().root() {
+            return menu;
+        }
+        let new_item = model::new_submenu(handler.clone(), folder, window, cx);
+        entry_menu::background(menu, folder, handler, new_item)
+    }
+
     pub fn is_selected(&self, node: NodeId) -> bool {
         self.selection.contains(&node)
     }

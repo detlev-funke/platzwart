@@ -620,8 +620,19 @@ impl Render for FilesPanel {
                     this.child(self.render_tiles(window, cx))
                 } else {
                     let row = crate::zoom::scaled(ROW_HEIGHT, cx);
-                    this.child(DataTable::new(&self.table).with_size(Size::Size(row)))
-                        .child(self.render_columns_button(row, cx))
+                    let table = self.table.clone();
+                    // Rows and titles have menus of their own; below the
+                    // rows the table has none and leaves it to this one.
+                    this.child(
+                        div()
+                            .id("table-area")
+                            .size_full()
+                            .child(DataTable::new(&self.table).with_size(Size::Size(row)))
+                            .context_menu(move |menu, window, cx| {
+                                table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx))
+                            }),
+                    )
+                    .child(self.render_columns_button(row, cx))
                 }
             });
 
@@ -775,15 +786,10 @@ impl FilesPanel {
                 .size_full(),
             )
             .vertical_scrollbar(&self.tile_scroll)
-            .context_menu(move |menu, window, cx| {
-                let node = menu_node.get().or_else(|| match table.read(cx).delegate().mode() {
-                    crate::file_list::ListMode::Folder(folder) if *folder != 0 => Some(*folder),
-                    _ => None,
-                });
-                match node {
-                    Some(node) => table.update(cx, |t, cx| t.delegate_mut().menu_for(node, menu, window, cx)),
-                    None => menu,
-                }
+            .context_menu(move |menu, window, cx| match menu_node.get() {
+                Some(node) => table.update(cx, |t, cx| t.delegate_mut().menu_for(node, menu, window, cx)),
+                // Between the tiles: for the folder shown.
+                None => table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx)),
             })
             .into_any_element()
     }
@@ -1259,6 +1265,94 @@ mod tests {
         cx.run_until_parked();
         assert!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection()).is_empty());
         assert_eq!(*ran.borrow(), [(Command::Trash, names[1])]);
+    }
+
+    /// A right click on the empty area – below the rows, between the
+    /// tiles – opens the menu of the folder shown: "New" and the like, its
+    /// commands for that folder; one on an entry still that of the entry;
+    /// for search hits there is none (in a window never shown).
+    #[gpui_kit::test]
+    fn the_empty_area_has_the_folders_menu(cx: &mut TestAppContext) {
+        use crate::menu_custom::Own;
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["apfel.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let ran: Rc<RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            let record = ran.clone();
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_handlers(Rc::new(move |command, node, _, _| record.borrow_mut().push((command, node))), Rc::new(|_, _, _, _| {}));
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let right_click = |cx: &mut gpui_kit::VisualTestContext, at| {
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        let entry = |cx: &mut gpui_kit::VisualTestContext, own: Own| cx.debug_bounds(format!("menu-entry-{}", own.label()).leak());
+        let close = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        };
+        let below = point(px(450.), px(450.));
+
+        // Below the rows.
+        right_click(cx, below);
+        assert!(cx.update(|window, _| window.try_find_by_label(tr!("New")).is_some()), "“New” in the menu");
+        assert!(entry(cx, Own::Console).is_some() && entry(cx, Own::Paste).is_some());
+        assert!(entry(cx, Own::Open).is_none() && entry(cx, Own::Rename).is_none(), "nothing about an entry");
+        let rescan = entry(cx, Own::Rescan).expect("“Rescan” in the menu");
+        cx.simulate_click(rescan.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), [(Command::Rescan, folder)], "for the folder shown");
+
+        // On a row: the entry's menu.
+        let row = cx.update(|window, _| window.try_find_by_label("apfel.txt")).expect("the row drawn").bounds();
+        right_click(cx, row.center());
+        assert!(entry(cx, Own::Open).is_some() && entry(cx, Own::Console).is_some(), "the entry's menu");
+        close(cx);
+
+        // Between the tiles: the same as below the rows.
+        let table = panel.read_with(cx, |p, _| p.table.clone());
+        cx.update(|_, cx| table.update(cx, |t, _| t.delegate_mut().choose_tiles(true)));
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        right_click(cx, below);
+        assert!(entry(cx, Own::Rescan).is_some() && entry(cx, Own::Open).is_none(), "the folder's menu between the tiles");
+        close(cx);
+        cx.update(|_, cx| table.update(cx, |t, _| t.delegate_mut().choose_tiles(false)));
+
+        // Search hits: no folder shown, no menu.
+        cx.update(|_, cx| {
+            table.update(cx, |t, cx| {
+                let apfel = t.delegate().entries()[0];
+                t.delegate_mut().set_mode(ListMode::Flat(vec![apfel]));
+                t.delegate_mut().rebuild();
+                t.refresh(cx);
+            })
+        });
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        right_click(cx, below);
+        assert!(entry(cx, Own::Console).is_none() && entry(cx, Own::Rescan).is_none());
     }
 
     /// In the panel too (with its frame selection and dragging around the

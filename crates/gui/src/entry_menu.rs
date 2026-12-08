@@ -119,6 +119,35 @@ pub fn build(
     fill(menu, items)
 }
 
+/// The menu of the empty area beside the entries, about the folder shown –
+/// like Explorer's: "New" first, pasting into it, console and terminal
+/// there, its path, reading it again, its properties.
+pub fn background(menu: PopupMenu, folder: NodeId, handler: CommandHandler, new_item: PopupMenuItem) -> PopupMenu {
+    let item = |own: Own, icon: IconName, command: Command| {
+        let handler = handler.clone();
+        (!menu_custom::own_hidden(own)).then(|| {
+            let label = own.label();
+            menu_custom::item(Entry::own(own, label.clone()), label, Some(Icon::new(icon)), None)
+                .on_click(move |_, window, cx| handler(command, folder, window, cx))
+        })
+    };
+    let mut items = vec![
+        (!menu_custom::own_hidden(Own::New)).then(|| new_item.icon(Icon::new(IconName::Plus))),
+        Some(PopupMenuItem::separator()),
+        item(Own::Paste, IconName::ClipboardPaste, Command::Paste),
+        Some(PopupMenuItem::separator()),
+        item(Own::Console, IconName::SquareTerminal, Command::OpenConsole),
+        item(Own::Terminal, IconName::AppWindow, Command::OpenTerminal),
+        item(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath),
+        item(Own::Rescan, IconName::RefreshCw, Command::Rescan),
+    ];
+    if shell::HAS_PROPERTIES {
+        items.push(Some(PopupMenuItem::separator()));
+        items.push(item(Own::Properties, IconName::Wrench, Command::Properties));
+    }
+    fill(menu, items)
+}
+
 /// `items` into `menu`, without what is hidden and without separators
 /// that would then stand together.
 fn fill(menu: PopupMenu, items: Vec<Option<PopupMenuItem>>) -> PopupMenu {
