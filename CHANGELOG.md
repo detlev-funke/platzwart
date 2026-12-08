@@ -36,6 +36,9 @@ in the file properties of `platzwart.exe`.
   "Date modified" above the rows sorts by it, another click the other way
   round; folders stay first, as in the Files panel. Search hits on the
   host sort by their path.
+- **Back and forward in the remote panel:** arrows in its toolbar, Alt+←
+  and Alt+→, and the mouse's side buttons go through the host's folders
+  opened, as in the Files panel.
 
 ### Changed
 

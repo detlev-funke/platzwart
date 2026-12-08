@@ -117,9 +117,9 @@ impl RemotePanel {
 
     /// The window's own shortcuts while the focus is in this panel, in its
     /// text fields too: meant for the host. F5 reads the folder again,
-    /// Ctrl+Shift+N makes a folder, Alt+↑ goes up; Ctrl+Alt+N (a text
-    /// document) has nothing to make here. Whether it was one of them –
-    /// then the Files panel does not get it.
+    /// Ctrl+Shift+N makes a folder, Alt+←/→/↑ go back, forward and up;
+    /// Ctrl+Alt+N (a text document) has nothing to make here. Whether it
+    /// was one of them – then the Files panel does not get it.
     pub fn on_window_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = keystroke.modifiers;
         let ctrl = m.control || m.platform;
@@ -139,6 +139,16 @@ impl RemotePanel {
             ("up", false, _, true) => {
                 if ready {
                     self.go_up(cx);
+                }
+            }
+            ("left", false, _, true) => {
+                if ready {
+                    self.go_history(false, cx);
+                }
+            }
+            ("right", false, _, true) => {
+                if ready {
+                    self.go_history(true, cx);
                 }
             }
             _ => return false,
@@ -202,6 +212,14 @@ impl RemotePanel {
             self.open_dir(entry.path, cx);
         } else {
             self.open_file(entry, cx);
+        }
+    }
+
+    /// Back to the folder left last, or `forward` again.
+    pub(super) fn go_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let (list, how) = if forward { (&self.forward, Visit::Forward) } else { (&self.back, Visit::Back) };
+        if let Some(path) = list.last().cloned() {
+            self.visit(path, how, cx);
         }
     }
 

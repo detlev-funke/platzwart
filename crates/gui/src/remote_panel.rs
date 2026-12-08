@@ -60,6 +60,10 @@ pub struct RemotePanel {
     typing: TypeAhead,
     /// What the list is sorted by (folders first either way).
     sort: Sort,
+    /// The folders left, the latest last (Back goes there).
+    back: Vec<String>,
+    /// The folders gone back from (Forward goes there).
+    forward: Vec<String>,
     address: Entity<InputState>,
     search: Entity<InputState>,
     status: Option<String>,
@@ -116,6 +120,8 @@ impl RemotePanel {
             cursor: None,
             typing: TypeAhead::default(),
             sort: Sort::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
             address,
             search,
             status: None,
@@ -250,9 +256,34 @@ impl RemotePanel {
     }
 
     fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        self.visit(path, Visit::New, cx);
+    }
+
+    /// Shows the folder `path` once read – come to as `how` says, which
+    /// the back and forward lists follow (not when it cannot be read).
+    fn visit(&mut self, path: String, how: Visit, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
         let dir = path.clone();
-        self.run(tr!("Reading …"), cx, move || session.list(&dir), move |this, entries, cx| this.show_dir(path, entries, cx));
+        self.run(tr!("Reading …"), cx, move || session.list(&dir), move |this, entries, cx| {
+            let left = std::mem::take(&mut this.path);
+            match how {
+                // The same folder again (F5): nothing to go back to.
+                Visit::New if left.is_empty() || left == path => {}
+                Visit::New => {
+                    this.back.push(left);
+                    this.forward.clear();
+                }
+                Visit::Back => {
+                    this.back.pop();
+                    this.forward.push(left);
+                }
+                Visit::Forward => {
+                    this.forward.pop();
+                    this.back.push(left);
+                }
+            }
+            this.show_dir(path, entries, cx);
+        });
     }
 
     /// Shows `entries` as the folder `path`, from the top.
@@ -757,6 +788,18 @@ impl RemotePanel {
             .gap_1()
             .px_1()
             .py_1()
+            .child(
+                div().debug_selector(|| "remote-back".into()).child(
+                    button("remote-back", IconName::ArrowLeft, tr!("Back (Alt+←)"), ready && !self.back.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.go_history(false, cx))),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "remote-forward".into()).child(
+                    button("remote-forward", IconName::ArrowRight, tr!("Forward (Alt+→)"), ready && !self.forward.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.go_history(true, cx))),
+                ),
+            )
             .child(button("remote-up", IconName::ArrowUp, tr!("Up"), ready && self.path != "/").on_click(cx.listener(|this, _, _, cx| this.go_up(cx))))
             .child(button("remote-refresh", IconName::RefreshCw, tr!("Read again"), ready).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
             .child(div().flex_1().min_w(px(120.)).child(Input::new(&self.address).small()))
@@ -870,6 +913,22 @@ impl Render for RemotePanel {
                     cx.stop_propagation();
                 }
             }))
+            // The mouse's back and forward buttons: on the host (not in the
+            // Files panel).
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.go_history(false, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.go_history(true, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .when(matches!(self.state, State::Ready), |this| this.child(self.render_toolbar(cx)))
             .child(body)
             .child(
@@ -918,6 +977,17 @@ struct Editing {
     /// A folder just made ("New folder"): Escape takes it away again.
     fresh: bool,
     _subscription: Subscription,
+}
+
+/// How a folder is come to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Visit {
+    /// Opened: the one left goes on the back list.
+    New,
+    /// Back, to the last folder left.
+    Back,
+    /// Forward again.
+    Forward,
 }
 
 /// A column of the remote list.
@@ -1383,6 +1453,64 @@ mod tests {
         panel.update(cx, |p, cx| p.refresh(cx));
         assert!(ready(&panel, cx));
         assert_eq!(names(cx), ["docs", "liesmich.txt", "a.txt", "z.txt"], "read again: sorted the same");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Back and forward go through the folders opened, as in the Files
+    /// panel – the toolbar's arrows, the mouse's side buttons (Alt+←/→ are
+    /// the window's: see the app's tests). Reading again is no step of its
+    /// own; opening another folder after going back ends the way forward.
+    #[gpui_kit::test]
+    fn back_and_forward(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, NavigationDirection, point, px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "history");
+        let cx = &mut cx;
+        std::fs::create_dir(root.join("docs/inner")).unwrap();
+        cx.simulate_resize(size(px(800.), px(500.)));
+        cx.run_until_parked();
+        let path = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.path.clone());
+        let go = |cx: &mut VisualTestContext, to: &str| {
+            panel.update(cx, |p, cx| p.open_dir(to.into(), cx));
+            assert!(ready(&panel, cx));
+        };
+        let side = |cx: &mut VisualTestContext, direction| {
+            let at = point(px(400.), px(400.));
+            cx.simulate_mouse_down(at, MouseButton::Navigate(direction), Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Navigate(direction), Modifiers::none());
+            assert!(ready(&panel, cx));
+        };
+        let button = |cx: &mut VisualTestContext, which: &'static str| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let button = cx.debug_bounds(which).unwrap_or_else(|| panic!("{which} drawn"));
+            cx.simulate_click(button.center(), Modifiers::none());
+            assert!(ready(&panel, cx));
+        };
+
+        go(cx, "/docs");
+        go(cx, "/docs/inner");
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        side(cx, NavigationDirection::Back);
+        assert_eq!(path(cx), "/docs", "read again: no step of its own");
+        button(cx, "remote-back");
+        assert_eq!(path(cx), "/");
+        side(cx, NavigationDirection::Back);
+        assert_eq!(path(cx), "/", "nothing further back");
+        side(cx, NavigationDirection::Forward);
+        assert_eq!(path(cx), "/docs");
+        button(cx, "remote-forward");
+        assert_eq!(path(cx), "/docs/inner");
+
+        // Back, then another folder: nothing forward any more.
+        side(cx, NavigationDirection::Back);
+        assert_eq!(path(cx), "/docs");
+        panel.update(cx, |p, cx| p.go_up(cx));
+        assert!(ready(&panel, cx));
+        side(cx, NavigationDirection::Forward);
+        assert_eq!(path(cx), "/", "nothing forward");
+        side(cx, NavigationDirection::Back);
+        assert_eq!(path(cx), "/docs");
         std::fs::remove_dir_all(&dir).ok();
     }
 

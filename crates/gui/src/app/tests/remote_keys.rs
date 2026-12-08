@@ -5,10 +5,11 @@ use crate::app::Origin;
 use crate::remote_panel::RemotePanel;
 use crate::remote_panel::test_host::{host, ready};
 use gpui_kit::component::dock::PanelId;
-use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Focusable as _, Modifiers, MouseButton, NavigationDirection, TestAppContext, VisualTestContext, px, size};
 
-/// F5, Ctrl+Shift+N and Alt+↑ in a remote panel are meant for the host:
-/// its folder read again, a folder made there (named in place), up there.
+/// F5, Ctrl+Shift+N and Alt+←/→/↑ in a remote panel are meant for the
+/// host: its folder read again, a folder made there (named in place),
+/// back, forward and up there – the mouse's side buttons too.
 /// Ctrl+Alt+N (a text document) makes nothing, and Escape in the panel's
 /// address field leaves the Files panel's search alone. Back in the Files
 /// panel the keys are its own again (the whole app in a window never
@@ -24,6 +25,7 @@ fn window_keys_go_to_the_remote_panel(cx: &mut TestAppContext) {
     let lokal = tree.find_path(&local.join("lokal")).unwrap();
     let (app, mut cx) = app_in_window(cx, tree);
     let cx = &mut cx;
+    cx.simulate_resize(size(px(1200.), px(800.)));
     let host = host("window-keys");
     let panel = app.update_in(cx, |app, window, cx| {
         app.open_folder(lokal, Origin::Other, window, cx);
@@ -66,6 +68,22 @@ fn window_keys_go_to_the_remote_panel(cx: &mut TestAppContext) {
     assert!(ready(&panel, cx));
     assert_eq!(shown(cx).0, "/");
     assert_eq!(app.read_with(cx, |app, _| app.current), lokal, "the Files panel did not go up");
+
+    // Alt+← / →, the mouse's side buttons: back and forward on the host.
+    let not_local = "the Files panel did not go back or forward";
+    cx.simulate_keystrokes("alt-left");
+    assert!(ready(&panel, cx));
+    assert_eq!(shown(cx).0, "/docs", "back on the host");
+    cx.simulate_keystrokes("alt-right");
+    assert!(ready(&panel, cx));
+    assert_eq!(shown(cx).0, "/");
+    assert_eq!(app.read_with(cx, |app, _| app.current), lokal, "{not_local}");
+    let row = cx.debug_bounds("remote-row-0").expect("the host's rows drawn").center();
+    cx.simulate_mouse_down(row, MouseButton::Navigate(NavigationDirection::Back), Modifiers::none());
+    cx.simulate_mouse_up(row, MouseButton::Navigate(NavigationDirection::Back), Modifiers::none());
+    assert!(ready(&panel, cx));
+    assert_eq!(shown(cx).0, "/docs");
+    assert_eq!(app.read_with(cx, |app, _| app.current), lokal, "{not_local}");
 
     // Escape in the remote panel's address field: the Files panel's
     // search stays.
