@@ -99,6 +99,9 @@ in the file properties of `platzwart.exe`.
   (`\\server\bild.png`); just showing the file made Windows sign in there
   with the user's account – handing over the password hash. Images now
   come from this computer, the web, or the share the file itself is on.
+- **The console starts the shell it names:** PowerShell 7 and Git Bash
+  under `C:\Program Files` started unquoted – a `C:\Program.exe` put there
+  would have started in their place.
 
 ## [2026.1208.1251] – 2026-12-08
 

@@ -219,8 +219,14 @@ type Started = (Arc<FairMutex<Term<Listener>>>, EventLoopSender, async_channel::
 /// Starts `shell` at `dir` in a pseudo console of `size`.
 fn spawn_shell(shell: &Shell, dir: &Path, size: Size, window_size: WindowSize, id: u64) -> std::io::Result<Started> {
     let (tx, rx) = async_channel::unbounded();
+    let program = shell.program.to_string_lossy().into_owned();
+    // On Windows the program goes into the command line as it is: quoted,
+    // or `C:\Program Files\PowerShell\7\pwsh.exe` starts a `C:\Program.exe`
+    // someone put there.
+    #[cfg(windows)]
+    let program = format!("\"{program}\"");
     let options = tty::Options {
-        shell: Some(tty::Shell::new(shell.program.to_string_lossy().into_owned(), shell.args.clone())),
+        shell: Some(tty::Shell::new(program, shell.args.clone())),
         working_directory: Some(dir.to_path_buf()),
         drain_on_exit: true,
         env: HashMap::new(),
@@ -1326,6 +1332,42 @@ mod session_tests {
         assert!(wait_for("platzwart-Windows_NT"), "{}", screen());
         let _ = sender.send(alacritty_terminal::event_loop::Msg::Shutdown);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A shell in a folder with a space in its name starts – not a program
+    /// put where the name breaks (`…\Programme.exe` beside `…\Programme
+    /// Ordner\`), as Windows takes an unquoted command line.
+    #[test]
+    fn a_path_with_a_space_starts_that_program() {
+        let dir = std::env::temp_dir().join(format!("platzwart-console-space-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Programme Ordner")).unwrap();
+        let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32");
+        std::fs::copy(system.join("cmd.exe"), dir.join(r"Programme Ordner\cmd.exe")).unwrap();
+        // What would start instead: prints the computer's name and ends.
+        std::fs::copy(system.join("hostname.exe"), dir.join("Programme.exe")).unwrap();
+        let shell = Shell { name: "cmd".into(), program: dir.join(r"Programme Ordner\cmd.exe"), args: Vec::new() };
+        let size = Size { columns: 100, lines: 20 };
+        let cells = WindowSize { num_lines: 20, num_cols: 100, cell_width: 8, cell_height: 16 };
+        let (term, sender, _events) = spawn_shell(&shell, &dir, size, cells, 2).unwrap();
+        let screen = || {
+            let term = term.lock();
+            let grid = term.grid();
+            (0..grid.screen_lines())
+                .map(|line| (0..grid.columns()).map(|c| grid[Line(line as i32)][Column(c)].c).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let _ = sender.send(alacritty_terminal::event_loop::Msg::Input(b"echo platzwart-%OS%\r".to_vec().into()));
+        let found = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            screen().contains("platzwart-Windows_NT")
+        });
+        let _ = sender.send(alacritty_terminal::event_loop::Msg::Shutdown);
+        let shown = screen();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(found, "the shell did not start:\n{}", shown.trim_end());
     }
 }
 
