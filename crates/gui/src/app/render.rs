@@ -816,16 +816,26 @@ impl Render for Platzwart {
                 if this.console_focused(window, cx) {
                     return;
                 }
+                // In a remote panel F5, new folder and up are meant for the host.
+                if let Some(remote) = this.remote_focused(window, cx)
+                    && remote.update(cx, |p, cx| p.on_window_key(&event.keystroke, window, cx))
+                {
+                    return cx.stop_propagation();
+                }
                 if this.on_global_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             // [Esc] no one else took (a name edited, full screen, a menu …):
             // the search and filters off, and on again – not while renaming
-            // many, where Esc belongs to its fields.
+            // many, where Esc belongs to its fields, nor in a remote panel.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
-                if k.key == "escape" && !k.modifiers.modified() && !this.rename.focus_handle(cx).contains_focused(window, cx) {
+                if k.key == "escape"
+                    && !k.modifiers.modified()
+                    && !this.rename.focus_handle(cx).contains_focused(window, cx)
+                    && this.remote_focused(window, cx).is_none()
+                {
                     this.toggle_filters(window, cx);
                     cx.stop_propagation();
                 }

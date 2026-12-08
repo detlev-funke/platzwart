@@ -13,6 +13,7 @@ mod own_change;
 #[cfg(windows)]
 mod own_console;
 mod paste;
+mod remote_keys;
 mod watch;
 mod window;
 

@@ -19,6 +19,13 @@ impl Platzwart {
         }
         let Some(profile) = crate::hosts::find(name) else { return };
         let panel = cx.new(|cx| RemotePanel::new(profile, window, cx));
+        self.add_remote_panel(panel.clone(), window, cx);
+        panel.update(cx, |p, cx| p.start(window, cx));
+    }
+
+    /// `panel` beside the Files panels: its downloads go to the folder
+    /// shown, which is listed again after one.
+    pub(super) fn add_remote_panel(&mut self, panel: Entity<RemotePanel>, window: &mut Window, cx: &mut Context<Self>) {
         let app = cx.entity().downgrade();
         let (folder_app, change_app) = (app.clone(), app.clone());
         panel.update(cx, |p, _| {
@@ -31,7 +38,6 @@ impl Platzwart {
                 }),
             );
         });
-        panel.update(cx, |p, cx| p.start(window, cx));
         let panel_id = panel.entity_id();
         panels::register(
             panel_id,
@@ -53,6 +59,11 @@ impl Platzwart {
         self.remote_panels.push(panel.clone());
         self.dock.update(cx, |area, cx| area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx));
         cx.notify();
+    }
+
+    /// The remote panel the keyboard is in, if any.
+    pub(super) fn remote_focused(&self, window: &Window, cx: &App) -> Option<Entity<RemotePanel>> {
+        self.remote_panels.iter().find(|p| p.focus_handle(cx).contains_focused(window, cx)).cloned()
     }
 
     /// Whether a console (the one or one of their own) has the keyboard.

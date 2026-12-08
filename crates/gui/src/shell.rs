@@ -19,9 +19,14 @@ pub fn reveal_label() -> &'static str {
 /// Open with the program the desktop associates with the file. On Windows,
 /// as Explorer does on a double-click: with the file's default verb and
 /// in its own folder, so a batch file (`.cmd`, `.bat`) with relative paths
-/// finds what lies next to it.
+/// finds what lies next to it. (Tests start nothing: see `OPENED`.)
 pub fn open(path: &Path, cx: &App) {
-    #[cfg(windows)]
+    #[cfg(test)]
+    {
+        let _ = cx;
+        OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
+    }
+    #[cfg(all(windows, not(test)))]
     {
         let _ = cx;
         // On a thread of its own: the shell may take a while to answer;
@@ -31,8 +36,14 @@ pub fn open(path: &Path, cx: &App) {
             let _ = platzwart_shell::open(&path, platzwart_shell::Show::Normal);
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(test)))]
     cx.open_with_system(path);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What tests opened with its program, in turn (nothing is started).
+    pub static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Show the entry selected in Explorer or Finder. On Windows explorer.exe

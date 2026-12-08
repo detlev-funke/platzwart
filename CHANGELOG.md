@@ -52,6 +52,10 @@ in the file properties of `platzwart.exe`.
   Backspace goes up, Ctrl+A selects all, Del deletes on the host (after
   asking), Escape lets go of the selection or of the search hits, and
   letters jump to a name.
+- **The window's keys in a remote panel are meant for the host:** F5 reads
+  its folder again, Ctrl+Shift+N makes a folder there, Alt+↑ goes up there;
+  Ctrl+Alt+N makes nothing. Until now they acted on the Files panel behind
+  it, and Escape in the panel's fields put the Files panel's search aside.
 
 ### Fixed
 

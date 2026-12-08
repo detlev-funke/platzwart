@@ -890,23 +890,29 @@ fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &Atomic
     Ok(total)
 }
 
+/// A host for tests – the SSH server in the test process, on a folder of
+/// the test's own – and panels on it, for the app's tests too.
 #[cfg(test)]
-mod tests {
-    use super::{RemotePanel, State};
-    use gpui_kit::component::input::InputEvent;
-    use gpui_kit::AppContext as _;
-    use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
-    use platzwart_remote::{Profile, test_server};
-    use std::path::PathBuf;
+pub(crate) mod test_host {
+    use super::*;
+    use platzwart_remote::test_server;
 
-    /// A panel logged in with a key to the SSH server in the test process
-    /// (the server's key is known from a known_hosts of the test's own),
-    /// on a folder of the test's own (`name`) holding `docs` and
-    /// `liesmich.txt`; the panel shows its start folder. The panel, the
-    /// test's folder and the server's.
-    fn on_test_server(cx: &mut TestAppContext, name: &str) -> (Entity<RemotePanel>, VisualTestContext, PathBuf, PathBuf) {
-        cx.update(gpui_kit::init);
-        let dir = tempfile_dir(name);
+    /// The server's folder holds `docs` and `liesmich.txt`; its key is
+    /// known from a known_hosts of the test's own, the panel logs in with
+    /// a key.
+    pub(crate) struct Host {
+        profile: Profile,
+        known: PathBuf,
+        /// The test's folder (for the test to take away at the end).
+        pub dir: PathBuf,
+        /// The server's folder, inside `dir`.
+        pub root: PathBuf,
+    }
+
+    /// A host on a folder of its own for the test `name`.
+    pub(crate) fn host(name: &str) -> Host {
+        let dir = std::env::temp_dir().join(format!("platzwart-remote-panel-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("server");
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("liesmich.txt"), "Hallo").unwrap();
@@ -918,30 +924,44 @@ mod tests {
         let mut profile = Profile::new("Testserver", "127.0.0.1", test_server::USER);
         profile.port = port;
         profile.key_file = Some(key);
+        Host { profile, known, dir, root }
+    }
 
-        // In a window's root, as in the app: dialogs open there.
-        let mut made = None;
-        let window = cx.add_window(|window, cx| {
-            let view = cx.new(|cx| {
-                let mut panel = RemotePanel::new(profile, window, cx);
-                panel.known_hosts = known;
-                panel.start(window, cx);
-                panel
-            });
-            made = Some(view.clone());
-            gpui_kit::base::Root::new(view, window, cx)
-        });
-        let panel = made.expect("the panel");
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        assert!(ready(&panel, &mut cx), "{}", panel.read_with(&mut cx, |p, _| match &p.state {
-            State::Failed(e) => e.clone(),
-            _ => "still busy".into(),
-        }));
-        (panel, cx, dir, root)
+    impl RemotePanel {
+        /// A panel on `host`, connecting.
+        pub(crate) fn on_host(host: &Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let mut panel = Self::new(host.profile.clone(), window, cx);
+            panel.known_hosts = host.known.clone();
+            panel.start(window, cx);
+            panel
+        }
+
+        /// The folder shown and the names listed.
+        pub(crate) fn shown_folder(&self) -> (String, Vec<String>) {
+            (self.path.clone(), self.shown().iter().map(|e| e.name.clone()).collect())
+        }
+
+        /// The name of the entry edited in place, if one is.
+        pub(crate) fn name_edited(&self) -> Option<String> {
+            self.editing.as_ref().map(|e| e.entry.name.clone())
+        }
+
+        pub(crate) fn address_focus(&self, cx: &App) -> FocusHandle {
+            self.address.focus_handle(cx)
+        }
+
+        /// Why it is not ready (for a test's failure).
+        pub(crate) fn not_ready(&self) -> String {
+            match &self.state {
+                State::Failed(error) => error.clone(),
+                State::Connecting => "connecting".into(),
+                State::Ready => self.busy.clone().unwrap_or_else(|| "nothing shown".into()),
+            }
+        }
     }
 
     /// Waits until nothing runs and a folder is shown.
-    fn ready(panel: &Entity<RemotePanel>, cx: &mut VisualTestContext) -> bool {
+    pub(crate) fn ready(panel: &Entity<RemotePanel>, cx: &mut VisualTestContext) -> bool {
         for _ in 0..100 {
             cx.run_until_parked();
             if panel.read_with(cx, |p, _| p.busy.is_none() && !p.path.is_empty()) {
@@ -950,6 +970,35 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RemotePanel;
+    use super::test_host::{host, ready};
+    use gpui_kit::component::input::InputEvent;
+    use gpui_kit::AppContext as _;
+    use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
+    use std::path::PathBuf;
+
+    /// A panel logged in to a host of the test's own (see
+    /// [`host`](super::test_host::host)) showing its start folder. The
+    /// panel, the test's folder and the server's.
+    fn on_test_server(cx: &mut TestAppContext, name: &str) -> (Entity<RemotePanel>, VisualTestContext, PathBuf, PathBuf) {
+        cx.update(gpui_kit::init);
+        let host = host(name);
+        // In a window's root, as in the app: dialogs open there.
+        let mut made = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| RemotePanel::on_host(&host, window, cx));
+            made = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let panel = made.expect("the panel");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        assert!(ready(&panel, &mut cx), "{}", panel.read_with(&cx, |p, _| p.not_ready()));
+        (panel, cx, host.dir, host.root)
     }
 
     /// The panel lists the host's start folder and uploads a dropped file
@@ -1104,6 +1153,10 @@ mod tests {
         cx.simulate_keystrokes("backspace");
         assert!(ready(&panel, cx));
         assert_eq!(path(cx), "/");
+        cx.simulate_keystrokes("home");
+        assert_eq!(selected(cx), ["docs"], "Home with nothing selected yet: the first");
+        cx.simulate_keystrokes("end");
+        assert_eq!(selected(cx), ["liesmich.txt"]);
 
         // Del asks; Enter there deletes on the host.
         cx.simulate_input("a");
@@ -1123,12 +1176,5 @@ mod tests {
         let entry = |name: &str| platzwart_remote::Entry { name: name.into(), path: format!("/{name}"), is_dir: true, size: 0, modified: 0 };
         assert_eq!(super::free_name("Neu", &[entry("docs")]), "Neu");
         assert_eq!(super::free_name("Neu", &[entry("neu"), entry("Neu (2)"), entry("Neu (4)")]), "Neu (3)");
-    }
-
-    fn tempfile_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("platzwart-remote-panel-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 }

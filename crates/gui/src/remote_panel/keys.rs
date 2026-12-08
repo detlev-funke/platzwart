@@ -115,6 +115,37 @@ impl RemotePanel {
         true
     }
 
+    /// The window's own shortcuts while the focus is in this panel, in its
+    /// text fields too: meant for the host. F5 reads the folder again,
+    /// Ctrl+Shift+N makes a folder, Alt+↑ goes up; Ctrl+Alt+N (a text
+    /// document) has nothing to make here. Whether it was one of them –
+    /// then the Files panel does not get it.
+    pub fn on_window_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = keystroke.modifiers;
+        let ctrl = m.control || m.platform;
+        let ready = matches!(self.state, State::Ready) && self.busy.is_none();
+        match (keystroke.key.as_str(), ctrl, m.shift, m.alt) {
+            ("f5", false, _, _) => {
+                if ready {
+                    self.refresh(cx);
+                }
+            }
+            ("n", true, true, _) => {
+                if ready && self.hits.is_none() && self.editing.is_none() {
+                    self.new_folder(window, cx);
+                }
+            }
+            ("n", true, false, true) => {}
+            ("up", false, _, true) => {
+                if ready {
+                    self.go_up(cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Moves the cursor `step` rows (far: to the first or the last), and
     /// the selection with it as `how` says; the row comes into sight.
     pub(super) fn move_by(&mut self, step: isize, how: Move, cx: &mut Context<Self>) {
@@ -123,11 +154,14 @@ impl RemotePanel {
             return;
         }
         let to = match self.cursor.as_deref().and_then(|c| self.index_of(c)) {
-            Some(ix) => (ix as isize).saturating_add(step).clamp(0, len - 1),
-            // Nothing there yet: down starts at the first, up at the last.
-            None if step > 0 => 0,
-            None => len - 1,
-        } as usize;
+            Some(ix) => (ix as isize).saturating_add(step),
+            // Nothing there yet: down as from above the first (↓ the
+            // first), up as from below the last (↑ the last, Home the
+            // first).
+            None if step > 0 => step - 1,
+            None => len.saturating_add(step),
+        }
+        .clamp(0, len - 1) as usize;
         self.move_to(to, how, cx);
     }
 
