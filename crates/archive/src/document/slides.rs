@@ -36,7 +36,7 @@ pub(super) fn read(package: &mut Package, out: &mut Collector) -> io::Result<()>
         slides = found.into_iter().map(|(_, name)| name).collect();
     }
     for (ix, slide) in slides.iter().enumerate() {
-        if out.truncated {
+        if out.full {
             break;
         }
         if let Some(xml) = package.part(slide) {
@@ -88,7 +88,7 @@ impl<'a> Slide<'a> {
         // Inside the fallback copy of newer content: the depth it began at.
         let mut skipping: Option<usize> = None;
         for event in Events::new(xml) {
-            if self.out.truncated {
+            if self.out.full {
                 break;
             }
             match event {

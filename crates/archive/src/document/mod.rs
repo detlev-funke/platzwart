@@ -25,6 +25,9 @@ const MAX_PART: u64 = 64 * 1024 * 1024;
 const MAX_COLUMNS: usize = 64;
 /// A row repeated (OpenDocument) is shown at most this often.
 const MAX_REPEAT: usize = 100;
+/// What a table cell costs of the limit besides its text: many empty cells
+/// count too.
+const CELL_COST: usize = 8;
 
 /// A piece of a document. Text may hold tabs and line breaks (`\n`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,12 +209,28 @@ struct Collector {
     size: usize,
     blocks: Vec<Block>,
     truncated: bool,
+    /// The limit is reached: the readers stop. (Cut inside a table, the
+    /// document goes on.)
+    full: bool,
     /// Tables being read, with their rows so far.
     tables: Vec<Vec<Vec<String>>>,
     /// Table rows being read, with their cells so far.
     rows: Vec<Vec<String>>,
     /// Table cells being read.
     cells: Vec<String>,
+    /// What the open tables, rows and cells hold, as `cost` counts it: the
+    /// limit holds for them while they grow – repeated cells and rows of
+    /// tables nested in cells would multiply their text level by level.
+    pending: usize,
+}
+
+/// What a cell holding `text` costs of the limit.
+fn cost(text: &str) -> usize {
+    text.len() + CELL_COST
+}
+
+fn row_cost(row: &[String]) -> usize {
+    row.iter().map(|cell| cost(cell)).sum()
 }
 
 impl Collector {
@@ -221,14 +240,32 @@ impl Collector {
             size: 0,
             blocks: Vec::new(),
             truncated: false,
+            full: false,
             tables: Vec::new(),
             rows: Vec::new(),
             cells: Vec::new(),
+            pending: 0,
         }
     }
 
     fn in_cell(&self) -> bool {
         !self.cells.is_empty()
+    }
+
+    /// What is left of the limit.
+    fn room(&self) -> usize {
+        self.limit.saturating_sub(self.size + self.pending)
+    }
+
+    /// How many of `wanted` more copies of something costing `each` fit;
+    /// what does not fit is cut off.
+    fn copies(&mut self, wanted: usize, each: usize) -> usize {
+        let fit = wanted.min(self.room() / each.max(1));
+        if fit < wanted {
+            self.truncated = true;
+        }
+        self.pending += fit * each;
+        fit
     }
 
     fn table_start(&mut self) {
@@ -241,37 +278,53 @@ impl Collector {
 
     fn cell_start(&mut self) {
         self.cells.push(String::new());
+        self.pending += CELL_COST;
     }
 
     /// Ends a cell, standing for `repeat` equal cells.
     fn cell_end(&mut self, repeat: usize) {
-        if let (Some(cell), Some(row)) = (self.cells.pop(), self.rows.last_mut()) {
-            let room = MAX_COLUMNS.saturating_sub(row.len());
-            row.extend(std::iter::repeat_n(cell, repeat.min(room)));
+        let Some(cell) = self.cells.pop() else { return };
+        let each = cost(&cell);
+        let columns = self.rows.last().map_or(0, |row| MAX_COLUMNS.saturating_sub(row.len()).min(repeat));
+        if columns == 0 {
+            self.pending = self.pending.saturating_sub(each);
+            return;
+        }
+        let more = self.copies(columns - 1, each);
+        if let Some(row) = self.rows.last_mut() {
+            row.extend(std::iter::repeat_n(cell, 1 + more));
         }
     }
 
     /// Ends a row, standing for `repeat` equal rows; empty rows are left out.
     fn row_end(&mut self, repeat: usize) {
-        if let (Some(mut row), Some(table)) = (self.rows.pop(), self.tables.last_mut()) {
-            while row.last().is_some_and(String::is_empty) {
-                row.pop();
-            }
-            if !row.is_empty() {
-                table.extend(std::iter::repeat_n(row, repeat.clamp(1, MAX_REPEAT)));
-            }
+        let Some(mut row) = self.rows.pop() else { return };
+        while row.last().is_some_and(String::is_empty) {
+            row.pop();
+            self.pending = self.pending.saturating_sub(CELL_COST);
+        }
+        let each = row_cost(&row);
+        if row.is_empty() || self.tables.is_empty() {
+            self.pending = self.pending.saturating_sub(each);
+            return;
+        }
+        let more = self.copies(repeat.clamp(1, MAX_REPEAT) - 1, each);
+        if let Some(table) = self.tables.last_mut() {
+            table.extend(std::iter::repeat_n(row, 1 + more));
         }
     }
 
     fn table_end(&mut self) {
-        if let Some(table) = self.tables.pop().filter(|rows| !rows.is_empty()) {
+        let Some(table) = self.tables.pop() else { return };
+        self.pending = self.pending.saturating_sub(table.iter().map(|row| row_cost(row)).sum());
+        if !table.is_empty() {
             self.add(Block::Table(table));
         }
     }
 
     /// Adds a block to the document, or, inside a table cell, its text to the cell.
     fn add(&mut self, block: Block) {
-        if let Some(cell) = self.cells.last_mut() {
+        if self.in_cell() {
             let text = match block {
                 Block::Heading { text, .. } | Block::Paragraph(text) => text,
                 Block::ListItem { label, text, .. } if !label.is_empty() => format!("{label} {text}"),
@@ -279,14 +332,27 @@ impl Collector {
                 Block::Table(rows) => rows.iter().flatten().filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join(" "),
                 Block::Slide { .. } | Block::Sheet(_) => return,
             };
-            if !cell.is_empty() {
+            let mut room = self.room();
+            let Some(cell) = self.cells.last_mut() else { return };
+            let before = cell.len();
+            if !cell.is_empty() && room > 0 {
                 cell.push(' ');
+                room -= 1;
             }
-            cell.extend(text.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }));
+            for c in text.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }) {
+                if c.len_utf8() > room {
+                    self.truncated = true;
+                    break;
+                }
+                cell.push(c);
+                room -= c.len_utf8();
+            }
+            self.pending += cell.len() - before;
             return;
         }
         if self.size >= self.limit {
             self.truncated = true;
+            self.full = true;
             return;
         }
         self.size += block.len();

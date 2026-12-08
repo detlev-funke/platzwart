@@ -246,7 +246,7 @@ impl Writer<'_> {
         // While inside a skipped element: the depth it was opened at.
         let mut skipping: Option<usize> = None;
         for event in Events::new(xml) {
-            if self.out.truncated {
+            if self.out.full {
                 break;
             }
             match event {

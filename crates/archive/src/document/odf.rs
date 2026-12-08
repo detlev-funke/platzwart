@@ -163,7 +163,7 @@ impl Writer<'_> {
         // Inside a skipped element: the depth it began at.
         let mut skipping: Option<usize> = None;
         for event in Events::new(xml) {
-            if self.out.truncated {
+            if self.out.full {
                 break;
             }
             match event {
@@ -431,6 +431,32 @@ mod tests {
                 Sheet("Leer".into()),
             ]
         );
+    }
+
+    /// Tables in cells of tables, with repeated rows and cells: a few KB
+    /// that would come to many GB of text, level by level. The limit holds
+    /// while they are read.
+    #[test]
+    fn nested_repeated_tables_stay_within_the_limit() {
+        fn nest(level: usize) -> String {
+            if level == 0 {
+                return format!("<text:p>{}</text:p>", "x".repeat(1000));
+            }
+            format!(
+                r#"<table:table><table:table-row table:number-rows-repeated="100"><table:table-cell table:number-columns-repeated="64">{}</table:table-cell></table:table-row></table:table>"#,
+                nest(level - 1)
+            )
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = document(dir.path(), "Bombe.odt", &format!("<office:body><office:text>{}</office:text></office:body>", nest(4)));
+        assert!(std::fs::metadata(&file).unwrap().len() < 10_000);
+        let limit = 256 * 1024;
+        let read = read_document(&file, limit).unwrap();
+        assert!(read.truncated);
+        let Some(Table(rows)) = read.blocks.first() else { panic!("no table but {} blocks", read.blocks.len()) };
+        let text: usize = rows.iter().flatten().map(String::len).sum();
+        assert!((limit / 2..=limit).contains(&text), "{text} bytes");
+        assert_eq!(read.blocks.len(), 1);
     }
 
     /// Slides with their titles; outlines as lists; speaker notes left out.

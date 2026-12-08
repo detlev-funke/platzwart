@@ -28,6 +28,10 @@ in the file properties of `platzwart.exe`.
   opened as administrator, it ran with those rights, and so did everything
   Win+E opened. Now it starts with the next Platzwart without them, or at
   sign-in.
+- **OpenDocument files can no longer bring the preview down:** Tables in
+  table cells with repeated rows and cells multiplied their text level by
+  level – a file of a few KB could fill the memory before the preview's
+  limit took effect. The limit now holds while tables are read.
 
 ## [2026.1208.1251] – 2026-12-08
 
