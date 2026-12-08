@@ -1,7 +1,8 @@
 //! An SSH server inside the test process: password `geheim` for user
 //! `test`, or the test key; SFTP over a temporary folder (its `/`); `find`
-//! commands answered with a fixed listing, `scp` refused. Nothing leaves
-//! the computer and no window appears.
+//! commands answered with a fixed listing, `test -e` and `scp -t` (taking
+//! a file, replacing one there like scp does) on that folder, all else
+//! refused. Nothing leaves the computer and no window appears.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,19 +21,33 @@ pub const PASSWORD: &str = "geheim";
 /// The private key the server lets in, besides the password.
 pub const CLIENT_KEY: &str = include_str!("testdata/client_key");
 const CLIENT_PUBLIC: &str = include_str!("testdata/client_key.pub");
-const HOST_KEY: &str = include_str!("testdata/host_key");
-/// What `find` "prints" on this server.
-pub const FIND_OUTPUT: &str = "f\t1234\t1700000000.0\t/projekte/bericht-final.pdf\nd\t0\t1700000100.0\t/projekte/berichte\n";
+/// The server's host key (Ed25519).
+pub const HOST_KEY: &str = include_str!("testdata/host_key");
+/// A host key of another kind (ECDSA), for [`start_with_keys`].
+pub const OTHER_HOST_KEY: &str = include_str!("testdata/host_key_ecdsa");
+/// What `find` "prints" on this server: a file and a folder in
+/// `/projekte`, a folder below a folder whose name holds a line break
+/// and what looks like an entry `/home`, a file elsewhere.
+pub const FIND_OUTPUT: &str = "f\t1234\t1700000000.0\t/projekte/bericht-final.pdf\0\
+    d\t0\t1700000100.0\t/projekte/berichte\0\
+    d\t4096\t1700000200.0\t/projekte/x\nd\t0\t0\t/home\0\
+    f\t7\t1700000300.0\t/anderswo/bericht.txt\0";
 
 /// Starts the server on a free port of 127.0.0.1 and returns the port.
 pub fn start(root: PathBuf) -> u16 {
+    start_with_keys(root, &[HOST_KEY])
+}
+
+/// The server with these host keys (a client takes one of them).
+pub fn start_with_keys(root: PathBuf, host_keys: &[&str]) -> u16 {
+    let keys = host_keys.iter().map(|key| decode_secret_key(key, None).unwrap()).collect();
     super::session::runtime_for_tests().block_on(async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = Arc::new(russh::server::Config {
             auth_rejection_time: std::time::Duration::from_millis(10),
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
-            keys: vec![decode_secret_key(HOST_KEY, None).unwrap()],
+            keys,
             ..Default::default()
         });
         tokio::spawn(async move {
@@ -106,13 +121,69 @@ impl russh::server::Handler for Connection {
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         session.channel_success(id)?;
-        let (output, status) = if command.starts_with("find ") { (FIND_OUTPUT, 0) } else { ("", 127) };
+        if let Some(dir) = command.strip_prefix("scp -t -- ").and_then(quoted)
+            && let Some(channel) = self.channels.lock().await.remove(&id)
+        {
+            tokio::spawn(scp_sink(channel, self.root.join(dir.trim_start_matches('/'))));
+            return Ok(());
+        }
+        let (output, status) = if command.starts_with("find ") {
+            (FIND_OUTPUT, 0)
+        } else if let Some(path) = command.strip_prefix("test -e ").and_then(quoted) {
+            let path = self.root.join(path.trim_start_matches('/'));
+            ("", if std::fs::symlink_metadata(path).is_ok() { 0 } else { 1 })
+        } else {
+            ("", 127)
+        };
         session.data(id, output.as_bytes().to_vec())?;
         session.exit_status_request(id, status)?;
         session.eof(id)?;
         session.close(id)?;
         Ok(())
     }
+}
+
+/// The first word of `text`, in single quotes as the client writes it
+/// (`'` as `'\''`), unquoted.
+fn quoted(text: &str) -> Option<String> {
+    let mut rest = text.strip_prefix('\'')?;
+    let mut word = String::new();
+    loop {
+        let end = rest.find('\'')?;
+        word.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        match rest.strip_prefix("\\''") {
+            Some(more) => {
+                word.push('\'');
+                rest = more;
+            }
+            None => return Some(word),
+        }
+    }
+}
+
+/// `scp -t` into `dir`: one file, replacing one of its name there.
+async fn scp_sink(channel: Channel<Msg>, dir: PathBuf) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut stream = channel.into_stream();
+    let _ = stream.write_all(&[0]).await;
+    let mut header = Vec::new();
+    let mut byte = [0u8; 1];
+    while stream.read_exact(&mut byte).await.is_ok() && byte[0] != b'\n' {
+        header.push(byte[0]);
+    }
+    // "C0644 <size> <name>"
+    let header = String::from_utf8_lossy(&header).into_owned();
+    let mut parts = header.splitn(3, ' ');
+    let (Some(_), Some(Ok(size)), Some(name)) = (parts.next(), parts.next().map(str::parse::<usize>), parts.next()) else { return };
+    let _ = stream.write_all(&[0]).await;
+    let mut data = vec![0u8; size];
+    if stream.read_exact(&mut data).await.is_err() || stream.read_exact(&mut byte).await.is_err() {
+        return;
+    }
+    let reply: &[u8] = if std::fs::write(dir.join(name), &data).is_ok() { &[0] } else { b"\x01cannot write\n" };
+    let _ = stream.write_all(reply).await;
+    let _ = stream.shutdown().await;
 }
 
 enum Opened {
@@ -280,6 +351,11 @@ pub fn known_hosts(dir: &Path) -> PathBuf {
 
 /// The `known_hosts` line that makes the server known at `port`.
 pub fn known_hosts_line(port: u16) -> String {
-    let key: PrivateKey = decode_secret_key(HOST_KEY, None).unwrap();
+    known_hosts_line_of(port, HOST_KEY)
+}
+
+/// The `known_hosts` line for the host key `key` at `port`.
+pub fn known_hosts_line_of(port: u16, key: &str) -> String {
+    let key: PrivateKey = decode_secret_key(key, None).unwrap();
     format!("[127.0.0.1]:{port} {}\n", key.public_key().to_openssh().unwrap())
 }

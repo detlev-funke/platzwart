@@ -14,6 +14,7 @@ use russh::client::{self, Handle};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::OpenFlags;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::profile::{Profile, Protocol};
@@ -103,12 +104,16 @@ struct KeyCheck {
     fingerprint: String,
     unknown: bool,
     changed: bool,
+    /// `known_hosts` could not be read for this host.
+    unreadable: Option<String>,
 }
 
 struct Client {
     host: String,
     port: u16,
     known_hosts: PathBuf,
+    /// The keys `known_hosts` has for this host (of any kind).
+    known: Result<Vec<keys::PublicKey>, String>,
     trust_new: bool,
     check: Arc<Mutex<KeyCheck>>,
 }
@@ -120,25 +125,41 @@ impl client::Handler for Client {
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else { return Ok(false) };
         let mut check = self.check.lock().unwrap_or_else(|e| e.into_inner());
         check.fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-        match keys::check_known_hosts_path(&self.host, self.port, key, &self.known_hosts) {
-            Ok(true) => Ok(true),
-            Err(keys::Error::KeyChanged { .. }) => {
+        match &self.known {
+            Err(err) => {
+                check.unreadable = Some(err.clone());
+                Ok(false)
+            }
+            Ok(known) if known.iter().any(|k| k.key_data() == key.key_data()) => Ok(true),
+            // Another key is recorded – of the same kind or not: a host
+            // that no longer shows the key it had is not a new host.
+            Ok(known) if !known.is_empty() => {
                 check.changed = true;
                 Ok(false)
             }
-            _ if self.trust_new => {
+            Ok(_) if self.trust_new => {
                 if let Some(dir) = self.known_hosts.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
                 let _ = keys::known_hosts::learn_known_hosts_path(&self.host, self.port, key, &self.known_hosts);
                 Ok(true)
             }
-            _ => {
+            Ok(_) => {
                 check.unknown = true;
                 Ok(false)
             }
         }
     }
+}
+
+/// The host key kinds to ask for: those of the keys known for the host
+/// first (as OpenSSH does), so a host with several keys shows the one on
+/// record.
+fn host_key_order(known: &[keys::PublicKey]) -> Vec<keys::Algorithm> {
+    let rsa = |algorithm: &keys::Algorithm| matches!(algorithm, keys::Algorithm::Rsa { .. });
+    let fits = |algorithm: &keys::Algorithm| known.iter().any(|k| if rsa(algorithm) { rsa(&k.algorithm()) } else { k.algorithm() == *algorithm });
+    let all = russh::Preferred::DEFAULT.key;
+    all.iter().filter(|a| fits(a)).chain(all.iter().filter(|a| !fits(a))).cloned().collect()
 }
 
 /// A connected, logged-in host.
@@ -197,12 +218,12 @@ impl Session {
 
     /// Lists with `find` (GNU), for hosts without SFTP.
     fn list_with_shell(&self, dir: &str) -> Result<Vec<Entry>, Error> {
-        let command = format!("find {} -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%p\\n'", quote(dir));
+        let command = format!("find {} -mindepth 1 -maxdepth 1 -printf {FIND_FORMAT}", quote(dir));
         let (status, out, err) = self.exec(&command)?;
         if status != 0 && out.is_empty() {
             return Err(Error::Other(err.trim().to_string()));
         }
-        Ok(parse_find(&out))
+        Ok(parse_find(&out).into_iter().filter(|e| below(dir, &e.path).is_some_and(|rest| !rest.contains('/'))).collect())
     }
 
     /// Runs `command` in the host's shell: exit status, output, errors.
@@ -229,13 +250,9 @@ impl Session {
     /// `find` on the host – nothing is transferred to search.
     pub fn search(&self, dir: &str, pattern: &str, limit: usize) -> Result<Vec<Entry>, Error> {
         let pattern = if pattern.contains(['*', '?']) { pattern.to_string() } else { format!("*{pattern}*") };
-        let command = format!(
-            "find {} -mindepth 1 -iname {} -printf '%y\\t%s\\t%T@\\t%p\\n' 2>/dev/null | head -n {limit}",
-            quote(dir),
-            quote(&pattern)
-        );
+        let command = format!("find {} -mindepth 1 -iname {} -printf {FIND_FORMAT} 2>/dev/null | head -z -n {limit}", quote(dir), quote(&pattern));
         let (_, out, _) = self.exec(&command)?;
-        Ok(parse_find(&out))
+        Ok(parse_find(&out).into_iter().filter(|e| below(dir, &e.path).is_some()).collect())
     }
 
     /// The size of everything below `dir` (`du` on the host), in bytes.
@@ -274,7 +291,9 @@ impl Session {
                 if sftp.try_exists(remote).await.unwrap_or(false) {
                     return Err(Error::Other(format!("{remote} exists already")));
                 }
-                let mut target = sftp.create(remote).await.map_err(other)?;
+                // EXCLUDE: still not one that came in the meantime.
+                let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+                let mut target = sftp.open_with_flags(remote, flags).await.map_err(other)?;
                 let mut buffer = vec![0u8; 64 * 1024];
                 let mut done = 0u64;
                 loop {
@@ -361,10 +380,20 @@ impl Session {
         })
     }
 
-    /// `scp -t`: the host takes the file.
+    /// `scp -t`: the host takes the file – a new one: scp itself would
+    /// replace one there, so the host is asked first.
     fn scp_upload(&self, file: &mut std::fs::File, remote: &str, progress: &(dyn Fn(u64) + Sync)) -> Result<u64, Error> {
         let size = file.metadata().map_err(other)?.len();
         let (dir, name) = remote.rsplit_once('/').unwrap_or((".", remote));
+        if name.is_empty() || name.contains('\n') {
+            return Err(Error::Other(format!("{remote}: not a name scp can send")));
+        }
+        // 0: there; 1: not there; anything else: unknown – no upload.
+        match self.exec(&format!("test -e {0} || test -L {0}", quote(remote)))? {
+            (0, ..) => return Err(Error::Other(format!("{remote} exists already"))),
+            (1, ..) => {}
+            (_, _, err) => return Err(Error::Other(format!("{remote}: {}", err.trim()))),
+        }
         runtime().block_on(async {
             let channel = self.handle.channel_open_session().await.map_err(other)?;
             channel.exec(true, format!("scp -t -- {}", quote(if dir.is_empty() { "/" } else { dir }))).await.map_err(other)?;
@@ -398,12 +427,17 @@ impl Drop for Session {
 }
 
 async fn connect(profile: Profile, credentials: Credentials, known_hosts: PathBuf) -> Result<Session, Error> {
-    let config = Arc::new(client::Config { inactivity_timeout: None, ..Default::default() });
+    let known = keys::known_hosts::known_host_keys_path(&profile.host, profile.port, &known_hosts)
+        .map(|found| found.into_iter().map(|(_, key)| key).collect::<Vec<_>>())
+        .map_err(|err| format!("{}: {err}", known_hosts.display()));
+    let preferred = russh::Preferred { key: host_key_order(known.as_deref().unwrap_or_default()).into(), ..Default::default() };
+    let config = Arc::new(client::Config { inactivity_timeout: None, preferred, ..Default::default() });
     let check = Arc::new(Mutex::new(KeyCheck::default()));
     let client = Client {
         host: profile.host.clone(),
         port: profile.port,
         known_hosts,
+        known,
         trust_new: credentials.trust_new_host,
         check: check.clone(),
     };
@@ -417,7 +451,9 @@ async fn connect(profile: Profile, credentials: Credentials, known_hosts: PathBu
         Ok(handle) => handle,
         Err(err) => {
             let check = check.lock().unwrap_or_else(|e| e.into_inner());
-            return Err(if check.changed {
+            return Err(if let Some(unreadable) = &check.unreadable {
+                Error::Other(unreadable.clone())
+            } else if check.changed {
                 Error::HostKeyChanged(check.fingerprint.clone())
             } else if check.unknown {
                 Error::UnknownHost(check.fingerprint.clone())
@@ -559,10 +595,19 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// Lines of `find -printf '%y\t%s\t%T@\t%p\n'`.
+/// What `find` prints of each entry: kind, size, time, path – ended by NUL,
+/// the one byte a path cannot hold (a name may hold line breaks and tabs).
+const FIND_FORMAT: &str = r"'%y\t%s\t%T@\t%p\0'";
+
+/// The rest of `path` below the folder `dir`, if it lies below it.
+fn below<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(dir.trim_end_matches('/'))?.strip_prefix('/').filter(|rest| !rest.is_empty())
+}
+
+/// The entries `find -printf` printed in [`FIND_FORMAT`].
 fn parse_find(output: &str) -> Vec<Entry> {
     output
-        .lines()
+        .split('\0')
         .filter_map(|line| {
             let mut fields = line.splitn(4, '\t');
             let (kind, size, time, path) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
@@ -583,8 +628,8 @@ fn parse_find(output: &str) -> Vec<Entry> {
 #[cfg(test)]
 mod server_tests {
     use super::{Credentials, Error, Session};
-    use crate::profile::Profile;
-    use crate::test_server::{self, CLIENT_KEY, FIND_OUTPUT, PASSWORD, USER};
+    use crate::profile::{Profile, Protocol};
+    use crate::test_server::{self, CLIENT_KEY, HOST_KEY, OTHER_HOST_KEY, PASSWORD, USER};
 
     fn credentials(password: Option<&str>, trust: bool) -> Credentials {
         Credentials { password: password.map(Into::into), passphrase: None, trust_new_host: trust, skip_agent: true }
@@ -636,9 +681,12 @@ mod server_tests {
         session.remove("/docs", true).unwrap();
         assert!(!root.join("docs").exists());
 
-        let found = session.search("/", "bericht", 100).unwrap();
-        assert_eq!(found.len(), FIND_OUTPUT.lines().count());
-        assert_eq!((found[0].name.as_str(), found[0].size, found[1].is_dir), ("bericht-final.pdf", 1234, true));
+        // A line break in a name makes no entry of its own (no `/home`
+        // to delete); what is not below the folder is left out.
+        let found = session.search("/projekte", "bericht", 100).unwrap();
+        let paths: Vec<&str> = found.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/projekte/bericht-final.pdf", "/projekte/berichte", "/projekte/x\nd\t0\t0\t/home"]);
+        assert_eq!((found[0].name.as_str(), found[0].size, found[1].is_dir, found[2].name.as_str()), ("bericht-final.pdf", 1234, true, "home"));
         drop(session);
 
         let key = dir.path().join("test_key");
@@ -647,20 +695,104 @@ mod server_tests {
         let by_key = Session::connect(&profile, &credentials(None, false), &known).unwrap();
         assert!(by_key.list("/").is_ok());
     }
+
+    /// A host without SFTP: listed with `find` (nothing made up by a line
+    /// break in a name), files sent with `scp` – which would replace a file
+    /// there, so one there is refused.
+    #[test]
+    fn scp_and_find_on_a_host_without_sftp() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("server");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let mut profile = Profile::new("Test", "127.0.0.1", USER);
+        profile.port = test_server::start(root.clone());
+        profile.protocol = Protocol::Scp;
+        let known = test_server::known_hosts(dir.path());
+        std::fs::write(&known, test_server::known_hosts_line(profile.port)).unwrap();
+        let session = Session::connect(&profile, &credentials(Some(PASSWORD), false), &known).unwrap();
+
+        let listed = session.list("/projekte").unwrap();
+        assert_eq!(listed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["/projekte/bericht-final.pdf", "/projekte/berichte"]);
+
+        let upload = dir.path().join("neu.txt");
+        std::fs::write(&upload, "erste").unwrap();
+        for name in ["neu.txt", "it's.txt"] {
+            let remote = format!("/docs/{name}");
+            assert_eq!(session.upload(&upload, &remote, &|_| {}).unwrap(), 5, "{name}");
+        }
+        std::fs::write(&upload, "zweite").unwrap();
+        for name in ["neu.txt", "it's.txt"] {
+            let remote = format!("/docs/{name}");
+            assert!(session.upload(&upload, &remote, &|_| {}).is_err(), "{name}: an existing file is not replaced");
+            assert_eq!(std::fs::read_to_string(root.join("docs").join(name)).unwrap(), "erste", "{name}");
+        }
+    }
+
+    /// A host showing a key of another kind than the one on record has
+    /// changed – it is no new host to learn; a host with keys of several
+    /// kinds is asked for the one on record; an entry for the host that
+    /// cannot be read lets nothing in (and nothing is learnt).
+    #[test]
+    fn host_keys_of_another_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = test_server::known_hosts(dir.path());
+        let mut profile = Profile::new("Test", "127.0.0.1", USER);
+
+        profile.port = test_server::start(dir.path().to_path_buf());
+        let line = test_server::known_hosts_line_of(profile.port, OTHER_HOST_KEY);
+        std::fs::write(&known, &line).unwrap();
+        match Session::connect(&profile, &credentials(Some(PASSWORD), true), &known) {
+            Err(Error::HostKeyChanged(fingerprint)) => assert_eq!(fingerprint, test_server::host_fingerprint()),
+            Err(other) => panic!("{other}"),
+            Ok(_) => panic!("a host showing another key was let in"),
+        }
+        assert_eq!(std::fs::read_to_string(&known).unwrap(), line, "nothing learnt");
+
+        profile.port = test_server::start_with_keys(dir.path().to_path_buf(), &[HOST_KEY, OTHER_HOST_KEY]);
+        std::fs::write(&known, test_server::known_hosts_line_of(profile.port, OTHER_HOST_KEY)).unwrap();
+        if let Err(err) = Session::connect(&profile, &credentials(Some(PASSWORD), false), &known) {
+            panic!("the key on record was not asked for: {err}");
+        }
+
+        let broken = format!("[127.0.0.1]:{} ssh-ed25519 kaputt\n", profile.port);
+        std::fs::write(&known, &broken).unwrap();
+        assert!(matches!(Session::connect(&profile, &credentials(Some(PASSWORD), true), &known), Err(Error::Other(_))));
+        assert_eq!(std::fs::read_to_string(&known).unwrap(), broken, "nothing learnt");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{join, parent, parse_find, quote};
+    use super::{below, host_key_order, join, parent, parse_find, quote};
+    use russh::keys::{Algorithm, EcdsaCurve, HashAlg, parse_public_key_base64};
 
     #[test]
     fn shell_pieces() {
         assert_eq!(quote("it's here"), r"'it'\''s here'");
         assert_eq!((join("/home/a", "b"), join("/", "b")), ("/home/a/b".to_string(), "/b".to_string()));
         assert_eq!((parent("/home/a/b"), parent("/home"), parent("/")), ("/home/a".to_string(), "/".to_string(), "/".to_string()));
-        let found = parse_find("d\t4096\t1700000000.5\t/srv/daten\nf\t1234\t1700000001.0\t/srv/daten/notiz.txt\n");
+        // A line break in a name stays in the name.
+        let found = parse_find("d\t4096\t1700000000.5\t/srv/daten\0f\t1234\t1700000001.0\t/srv/daten/no\nf\t0\t0\t/etc\0");
         assert_eq!(found.len(), 2);
         assert!(found[0].is_dir && found[0].size == 0 && found[0].name == "daten");
-        assert_eq!((found[1].name.as_str(), found[1].size, found[1].modified), ("notiz.txt", 1234, 1_700_000_001));
+        assert_eq!((found[1].path.as_str(), found[1].size, found[1].modified), ("/srv/daten/no\nf\t0\t0\t/etc", 1234, 1_700_000_001));
+        assert_eq!((below("/srv", "/srv/a/b"), below("/srv/", "/srv/a"), below("/", "/a")), (Some("a/b"), Some("a"), Some("a")));
+        assert_eq!((below("/srv", "/srvx/a"), below("/srv", "/srv"), below("/srv", "/etc")), (None, None, None));
     }
+
+    /// The kinds of the keys on record are asked for first: all RSA
+    /// signatures for an RSA key.
+    #[test]
+    fn host_keys_on_record_come_first() {
+        assert_eq!(host_key_order(&[]), russh::Preferred::DEFAULT.key.to_vec());
+        let rsa = parse_public_key_base64(RSA).unwrap();
+        let ecdsa = Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 };
+        let order = host_key_order(&[rsa]);
+        let rsa_first = [Some(HashAlg::Sha512), Some(HashAlg::Sha256), None].map(|hash| Algorithm::Rsa { hash });
+        assert_eq!(order[..3], rsa_first);
+        assert_eq!((order[3].clone(), order[4].clone(), order.len()), (Algorithm::Ed25519, ecdsa, russh::Preferred::DEFAULT.key.len()));
+    }
+
+    /// A throwaway public key (its private half is gone).
+    const RSA: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABAQCt+uQGHTAWtwiR9q4hUmyrp8wz15zsPNRnfFtcs+PfaTlxycNLdikuHRL5Q83BtvR2qwzx3DvEHNnlS4zBeCRAYwV7BNKFanNe6/WAEa4IId+mKteBvYJcwR1J/2yK8/egbb/gYEQbWs4AqgOdY/qkpWrP+EU3PuAarGtIl5ROJbKGa41S8HqAZ1g4VsmETSPkNxViZNvUGDR3GBsJQ+uqEaI2tm8BsGVOuzFDNqWRO3buJODHQJsYEPPZbgfeBUsMCCwwNiOjKqRskVEFiivI6Ut7m96P2+/Khj0qjc9KQxcdfEFxUN3xI4eZFUazSPLbQodaFO+Jphdxvc3R4l3V";
 }

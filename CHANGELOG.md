@@ -55,6 +55,18 @@ in the file properties of `platzwart.exe`.
   - Files accepted whose sender broke off no longer keep receiving busy
     until Platzwart restarts: after a minute without uploads the next offer
     is asked about.
+- **Remote hosts (SSH):**
+  - A host that shows a key of another kind than the one on record counts
+    as changed, not as new: "Trust" no longer stands between a changed key
+    and `~/.ssh/known_hosts`. Platzwart asks for the kind on record first,
+    as OpenSSH does, so a host with several keys keeps showing the same.
+    An entry for the host that cannot be read lets nothing in.
+  - Hosts without SFTP: a line break in a file name could make up entries
+    in the list and the search – with "Delete" on such a made-up entry
+    removing another folder, `/home` say. Names now come whole, and only
+    what lies in the folder is shown.
+  - Hosts without SFTP: uploading no longer replaces a file of the same
+    name there unasked; it is refused, as over SFTP.
 
 ## [2026.1208.1251] – 2026-12-08
 
