@@ -49,7 +49,6 @@
   "{n} skipped|one": "{n} overgeslagen",
   "{name}: cancelled": "{name}: geannuleerd",
   "Open a folder first to create something in it": "Open eerst een map om er iets in te maken",
-  "Create": "Maken",
   "Created: {path}": "Gemaakt: {path}",
   "Could not create: {error}": "Kan niet maken: {error}",
   "Create new (Ctrl+Shift+N: folder, Ctrl+Alt+N: text document)": "Nieuw maken (Ctrl+Shift+N: map, Ctrl+Alt+N: tekstdocument)",

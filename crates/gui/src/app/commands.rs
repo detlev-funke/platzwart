@@ -46,7 +46,7 @@ impl Platzwart {
             }
             Command::Rename if targets.len() > 1 => self.open_rename_panel(&targets, window, cx),
             Command::Rename => {
-                if !self.start_inline_rename(node, window, cx) {
+                if !self.start_inline_rename(node, false, window, cx) {
                     self.open_rename_dialog(node, window, cx);
                 }
             }
@@ -381,13 +381,14 @@ impl Platzwart {
         self.transfer(op, paths, None, dest, false, cx);
     }
 
-    /// Renames in place in the active list, if `node` is in it.
-    pub(super) fn start_inline_rename(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Renames in place in the active list, if `node` is in it – `fresh`:
+    /// the entry was just made (see `new_entries`).
+    pub(super) fn start_inline_rename(&mut self, node: NodeId, fresh: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(table) = self.table().cloned() else { return false };
         let Some(row) = table.read(cx).delegate().row_of(node) else { return false };
         table.update(cx, |t, cx| {
             t.scroll_to_row(row, cx);
-            crate::file_list::start_edit(t, node, window, cx);
+            crate::file_list::start_edit(t, node, fresh, window, cx);
         });
         true
     }

@@ -16,6 +16,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, SelectUp};
 use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -862,6 +863,8 @@ impl FilesPanel {
         let accent = theme.accent;
         // The cursor moved with Ctrl, on a tile not selected: a frame.
         let framed = self.table.read(cx).delegate().framed() == Some(node);
+        // Being named in place (F2, or just made): a text field for the name.
+        let editing = self.table.read(cx).delegate().editing_input(node);
         // The lists it is marked for, at the picture's top left.
         let marks = if is_dir { None } else { crate::marks::badges(&crate::marks::lists_of(&path), cx) };
         v_flex()
@@ -887,16 +890,23 @@ impl FilesPanel {
                     .child(picture)
                     .children(marks.map(|marks| div().absolute().top_0().left_0().child(marks))),
             )
-            .child(
-                div()
+            .child(match editing {
+                // Clicks in the field stay there (no selecting, no dragging).
+                Some(input) => div()
+                    .w_full()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(Input::new(&input).small())
+                    .into_any_element(),
+                None => div()
                     .w_full()
                     .text_xs()
                     .text_center()
                     .line_clamp(2)
                     .when(compressed, |this| this.text_color(crate::model::compressed_color(cx)))
                     .when(repository, |this| this.text_color(crate::model::repository_color(cx)))
-                    .child(name),
-            )
+                    .child(name)
+                    .into_any_element(),
+            })
             .on_mouse_down(MouseButton::Left, {
                 let table = table.clone();
                 move |event: &MouseDownEvent, window, cx| {

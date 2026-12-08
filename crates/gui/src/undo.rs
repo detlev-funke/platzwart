@@ -46,6 +46,24 @@ impl History {
     pub fn pop(&mut self) -> Option<(String, Entry)> {
         self.done.pop()
     }
+
+    /// The entry made last (`from`) got its name: undoing it takes it
+    /// away under that – still one step.
+    pub fn renamed_created(&mut self, from: &Path, to: &Path) {
+        if let Some((_, Entry::Created(paths))) = self.done.last_mut()
+            && paths.len() == 1
+            && paths[0] == from
+        {
+            paths[0] = to.to_path_buf();
+        }
+    }
+
+    /// The entry made last went again: so does its step.
+    pub fn forget_created(&mut self, path: &Path) {
+        if matches!(self.done.last(), Some((_, Entry::Created(paths))) if paths.len() == 1 && paths[0] == path) {
+            self.done.pop();
+        }
+    }
 }
 
 /// Moved pairs, as if renamed one by one (for moves through the shell).
@@ -162,5 +180,24 @@ mod tests {
         let gone = PathBuf::from("Z:/does/not/exist.txt");
         let change = reverse(&Entry::Created(vec![gone.clone()])).unwrap().change;
         assert_eq!(change.gone, [gone], "taken out: leaves the lists");
+    }
+
+    /// "New", then named in place: still one step, under the name given;
+    /// taken back with Escape: no step at all – only a new entry's own.
+    #[test]
+    fn a_new_entry_is_one_step() {
+        let (made, named) = (PathBuf::from("C:/x/New folder"), PathBuf::from("C:/x/Fotos"));
+        let mut history = History::default();
+        history.push("Move".into(), moved(vec![(PathBuf::from("C:/x/a"), PathBuf::from("C:/x/b"))]));
+        history.push("New".into(), Entry::Created(vec![made.clone()]));
+        history.renamed_created(&PathBuf::from("C:/x/other"), &named);
+        history.renamed_created(&made, &named);
+        assert!(matches!(history.done.last(), Some((_, Entry::Created(paths))) if *paths == [named.clone()]));
+        history.forget_created(&made);
+        assert_eq!(history.last_label(), Some("New"), "only under its name now");
+        history.forget_created(&named);
+        assert_eq!(history.last_label(), Some("Move"));
+        history.forget_created(&PathBuf::from("C:/x/b"));
+        assert_eq!(history.last_label(), Some("Move"), "nothing but a new entry's step goes");
     }
 }

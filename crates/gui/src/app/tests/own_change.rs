@@ -6,7 +6,7 @@
 use super::app_in_window;
 use crate::app::{Origin, Platzwart};
 use crate::own_change::{Entries, OwnChange, since};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -130,6 +130,107 @@ fn a_new_file_keeps_the_rows(cx: &mut TestAppContext) {
     let cx = &mut cx;
     app.update(cx, |app, cx| app.create_entry(crate::model::NewKind::Text, &root, "neu.txt", cx));
     until(&app, cx, &["Ordner", "a.txt"], "the new file is selected", |cx| shown(&app, cx, true) == ["neu.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// "New": made at once under a free name, then named in place – what is
+/// typed and Enter rename it, still one step to undo; Escape takes it
+/// away again, its step too, but not once something is in it. For a
+/// folder not shown the list goes there first; in tiles the name is
+/// edited in the tile.
+#[gpui_kit::test]
+fn new_entries_are_named_in_place(cx: &mut TestAppContext) {
+    use crate::model::NewKind;
+    let (app, mut cx, root) = app_on(cx, "new-named", &["Ordner"], &["a.txt"]);
+    let cx = &mut cx;
+    app.update_in(cx, |app, window, cx| window.focus(&app.views[app.active].panel.focus_handle(cx), cx));
+    let editing = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.views[app.active].table.read(cx).delegate().is_editing());
+    let message = |cx: &mut VisualTestContext| app.read_with(cx, |app, _| app.message.as_ref().map(|m| m.to_string()));
+    let made = |kind: NewKind| root.join(kind.default_name());
+
+    // Ctrl+Shift+N: a folder, there at once; typed over and Enter.
+    cx.simulate_keystrokes("ctrl-shift-n");
+    assert!(made(NewKind::Folder).is_dir(), "made at once");
+    until(&app, cx, &["Ordner", "a.txt"], "its name edited in place", |cx| editing(cx));
+    cx.simulate_input("Fotos");
+    cx.simulate_keystrokes("enter");
+    until(&app, cx, &["Ordner", "a.txt"], "named", |cx| shown(&app, cx, false) == ["Fotos", "Ordner", "a.txt"]);
+    assert!(root.join("Fotos").is_dir() && !made(NewKind::Folder).exists() && !editing(cx));
+    let (label, entry) = app.update(cx, |app, _| app.history.pop()).expect("a step to undo");
+    assert!(label == tr!("New") && matches!(&entry, crate::undo::Entry::Created(paths) if *paths == [root.join("Fotos")]), "{label}");
+    assert!(app.update(cx, |app, _| app.history.pop()).is_none(), "one step only");
+
+    // Ctrl+Alt+N: a text file; typed into, then Escape: gone again.
+    cx.simulate_keystrokes("ctrl-alt-n");
+    until(&app, cx, &["Fotos", "Ordner", "a.txt"], "a text file to name", |cx| editing(cx));
+    assert!(made(NewKind::Text).is_file());
+    cx.simulate_input("Notiz");
+    cx.simulate_keystrokes("escape");
+    until(&app, cx, &["Fotos", "Ordner", "a.txt"], "taken away", |cx| shown(&app, cx, false) == ["Fotos", "Ordner", "a.txt"]);
+    assert!(!made(NewKind::Text).exists() && !root.join("Notiz.txt").exists() && !editing(cx));
+    assert!(app.read_with(cx, |app, _| app.history.last_label().is_none()), "its step went too");
+    assert_eq!(message(cx), None);
+
+    // Something put into it meanwhile: Escape leaves it – folder and file.
+    for (keys, kind) in [("ctrl-shift-n", NewKind::Folder), ("ctrl-alt-n", NewKind::Text)] {
+        cx.simulate_keystrokes(keys);
+        until(&app, cx, &["Fotos", "Ordner", "a.txt"], "one more to name", |cx| editing(cx));
+        match kind {
+            NewKind::Folder => std::fs::write(made(kind).join("drin.txt"), "x").unwrap(),
+            _ => std::fs::write(made(kind), "Text").unwrap(),
+        }
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        assert!(made(kind).exists() && !editing(cx), "{kind:?} stays");
+        assert!(message(cx).is_some_and(|m| m.contains(kind.default_name())), "{:?}", message(cx));
+        assert!(app.read_with(cx, |app, _| app.history.last_label() == Some(tr!("New"))), "its step stays");
+    }
+
+    // "New" in a folder not shown (the folder tree's menu): the list goes
+    // there; in tiles, typed over in the tile, Enter.
+    let ordner = app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join("Ordner")).unwrap());
+    app.update_in(cx, |app, window, cx| app.new_entry_in(NewKind::Json, ordner, window, cx));
+    app.update(cx, |app, cx| {
+        app.views[app.active].table.update(cx, |t, cx| {
+            t.delegate_mut().choose_tiles(true);
+            cx.notify();
+        })
+    });
+    until(&app, cx, &[], "named in the tile", |cx| editing(cx));
+    assert!(app.read_with(cx, |app, cx| app.current == ordner && app.views[app.active].table.read(cx).delegate().shows_tiles()));
+    cx.simulate_input("Daten");
+    cx.simulate_keystrokes("enter");
+    until(&app, cx, &[], "named", |cx| shown(&app, cx, false) == ["Daten.json"]);
+    assert_eq!(std::fs::read_to_string(root.join("Ordner/Daten.json")).unwrap(), "{}\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// "New" while a search shows its matches flat: the search and its
+/// filters go aside, the folder is shown and the new entry named there;
+/// Escape takes it away, Escape again brings the search back.
+#[gpui_kit::test]
+fn new_puts_the_search_aside(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "new-search", &["Ordner"], &["a.txt", "Ordner/b.txt"]);
+    let cx = &mut cx;
+    app.update_in(cx, |app, window, cx| {
+        let line = app.search_bar.read(cx).line.clone();
+        line.update(cx, |input, cx| input.set_value("b", window, cx));
+        app.refresh_filters(cx);
+        window.focus(&app.views[app.active].panel.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    let searching = |cx: &mut VisualTestContext| app.read_with(cx, |app, _| (app.search.is_some(), app.flat));
+    let editing = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.views[app.active].table.read(cx).delegate().is_editing());
+    assert_eq!(searching(cx), (true, true), "searched, flat");
+
+    cx.simulate_keystrokes("ctrl-shift-n");
+    assert_eq!(searching(cx), (false, false), "put aside");
+    until(&app, cx, &["Ordner", "a.txt"], "named in the folder", |cx| editing(cx));
+    cx.simulate_keystrokes("escape");
+    until(&app, cx, &["Ordner", "a.txt"], "taken away", |cx| shown(&app, cx, false) == ["Ordner", "a.txt"]);
+    assert!(!root.join(crate::model::NewKind::Folder.default_name()).exists());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(searching(cx), (true, true), "the search back");
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -49,7 +49,6 @@
   "{n} skipped|one": "{n} übersprungen",
   "{name}: cancelled": "{name}: abgebrochen",
   "Open a folder first to create something in it": "Zum Anlegen zuerst einen Ordner öffnen",
-  "Create": "Anlegen",
   "Created: {path}": "Angelegt: {path}",
   "Could not create: {error}": "Anlegen fehlgeschlagen: {error}",
   "Create new (Ctrl+Shift+N: folder, Ctrl+Alt+N: text document)": "Neu anlegen (Strg+Umschalt+N: Ordner, Strg+Alt+N: Textdokument)",

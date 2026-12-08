@@ -49,7 +49,6 @@
   "{n} skipped|one": "{n} saltato",
   "{name}: cancelled": "{name}: annullato",
   "Open a folder first to create something in it": "Per creare qualcosa, apri prima una cartella",
-  "Create": "Crea",
   "Created: {path}": "Creato: {path}",
   "Could not create: {error}": "Impossibile creare: {error}",
   "Create new (Ctrl+Shift+N: folder, Ctrl+Alt+N: text document)": "Crea nuovo (Ctrl+Maiusc+N: cartella, Ctrl+Alt+N: documento di testo)",

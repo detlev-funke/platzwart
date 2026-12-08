@@ -77,7 +77,6 @@
   "{n} skipped|many": "pominięto {n}",
   "{name}: cancelled": "{name}: przerwano",
   "Open a folder first to create something in it": "Aby coś utworzyć, najpierw otwórz folder",
-  "Create": "Utwórz",
   "Created: {path}": "Utworzono: {path}",
   "Could not create: {error}": "Nie można utworzyć: {error}",
   "Create new (Ctrl+Shift+N: folder, Ctrl+Alt+N: text document)": "Utwórz nowy (Ctrl+Shift+N: folder, Ctrl+Alt+N: dokument tekstowy)",

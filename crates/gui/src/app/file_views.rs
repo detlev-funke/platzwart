@@ -20,9 +20,12 @@ impl Platzwart {
         table.update(cx, |t, _| {
             let list = t.delegate_mut();
             list.set_handlers(self.on_command.clone(), self.on_drop.clone());
-            let weak = weak.clone();
+            let (weak, named) = (weak.clone(), weak.clone());
             list.set_rename_handler(Rc::new(move |node, name, window, cx| {
                 weak.update(cx, |this, cx| this.finish_rename(node, &name, window, cx)).ok();
+            }));
+            list.set_new_named_handler(Rc::new(move |node, name, window, cx| {
+                named.update(cx, |this, cx| this.finish_new(node, name, window, cx)).ok();
             }));
             list.set_icons(self.icons.clone());
         });

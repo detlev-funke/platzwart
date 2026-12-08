@@ -18,6 +18,8 @@
   "Include the path below {root}": "Uwzględnij ścieżkę poniżej {root}",
   "Rename": "Zmień nazwę",
   "“{name}” is no longer in the Recycle Bin": "„{name}” nie ma już w Koszu",
+  "“{name}” stays: something is in it now": "„{name}” zostaje: jest w nim teraz coś",
+  "“{name}” stays: {error}": "„{name}” zostaje: {error}",
   "Restoring from the Trash is not supported on this system": "Przywracanie z Kosza nie jest obsługiwane w tym systemie",
   "System": "System",
   "Open in Platzwart": "Otwórz w Platzwart",

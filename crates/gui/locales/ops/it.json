@@ -18,6 +18,8 @@
   "Include the path below {root}": "Includi il percorso sotto {root}",
   "Rename": "Rinomina",
   "“{name}” is no longer in the Recycle Bin": "«{name}» non è più nel Cestino",
+  "“{name}” stays: something is in it now": "«{name}» resta: ora contiene qualcosa",
+  "“{name}” stays: {error}": "«{name}» resta: {error}",
   "Restoring from the Trash is not supported on this system": "Il ripristino dal Cestino non è supportato su questo sistema",
   "System": "Sistema",
   "Open in Platzwart": "Apri in Platzwart",

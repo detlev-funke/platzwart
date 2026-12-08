@@ -18,6 +18,8 @@
   "Include the path below {root}": "Incluir la ruta bajo {root}",
   "Rename": "Cambiar nombre",
   "“{name}” is no longer in the Recycle Bin": "«{name}» ya no está en la Papelera de reciclaje",
+  "“{name}” stays: something is in it now": "«{name}» se queda: ahora contiene algo",
+  "“{name}” stays: {error}": "«{name}» se queda: {error}",
   "Restoring from the Trash is not supported on this system": "Este sistema no permite restaurar desde la Papelera",
   "System": "Sistema",
   "Open in Platzwart": "Abrir en Platzwart",

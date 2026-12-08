@@ -264,6 +264,8 @@ pub struct Platzwart {
     /// What an own change brought (see `show_change`), to select in the
     /// list once it is all in the tree; since when it waits.
     pending_select: Option<(Vec<PathBuf>, std::time::Instant)>,
+    /// A folder or file just made with "New", to be named in place.
+    fresh: Option<new_entries::Fresh>,
     /// The folder given on the command line (Win+E / "Open folder" when
     /// Platzwart replaces Explorer): opened once the scan reaches it.
     start_path: Option<PathBuf>,
@@ -583,10 +585,14 @@ impl Platzwart {
             }
         }));
 
-        let ticker = cx.spawn(async move |this, cx| {
+        let ticker = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                let ticked = this.update_in(cx, |this, window, cx| {
+                    this.tick(cx);
+                    this.name_fresh(window, cx);
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -637,6 +643,7 @@ impl Platzwart {
             message: None,
             exclusions: initial_exclusions,
             pending_select: None,
+            fresh: None,
             start_path: None,
             arriving: None,
             parked: None,

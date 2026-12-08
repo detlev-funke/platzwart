@@ -24,7 +24,7 @@ use crate::icons::{self, IconCache, SharedIcons};
 use crate::folder_views;
 use crate::column_fit::{self, widest};
 use crate::model::{
-    self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, RenameHandler,
+    self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, NewNamedHandler, RenameHandler,
     SharedTree,
 };
 
@@ -147,6 +147,9 @@ pub struct FileList {
     on_command: Option<CommandHandler>,
     /// Applies a name typed in place (F2).
     on_rename: Option<RenameHandler>,
+    /// Takes the name of an entry just made ("New"), or (Escape) takes it
+    /// away again.
+    on_new_named: Option<NewNamedHandler>,
     /// The name being edited in place: the entry and its text field.
     editing: Option<Editing>,
     on_drop: Option<DropHandler>,
@@ -189,6 +192,7 @@ impl FileList {
             cursor: None,
             on_command: None,
             on_rename: None,
+            on_new_named: None,
             editing: None,
             on_drop: None,
             icons: None,
@@ -210,6 +214,15 @@ impl FileList {
 
     pub fn set_rename_handler(&mut self, handler: RenameHandler) {
         self.on_rename = Some(handler);
+    }
+
+    pub fn set_new_named_handler(&mut self, handler: NewNamedHandler) {
+        self.on_new_named = Some(handler);
+    }
+
+    /// The text field of `node`, while its name is edited in place.
+    pub fn editing_input(&self, node: NodeId) -> Option<Entity<InputState>> {
+        self.editing.as_ref().filter(|e| e.node == node).map(|e| e.input.clone())
     }
 
     /// Whether a name is being edited in place (keys go to the text field).
@@ -1710,13 +1723,16 @@ impl FileList {
 struct Editing {
     node: NodeId,
     input: Entity<InputState>,
+    /// Just made ("New"): Escape takes it away again.
+    fresh: bool,
     _subscription: Subscription,
 }
 
-/// Starts editing the name of `node` in place (F2): the name without its
-/// extension is selected, like in Explorer. Enter or leaving the field
-/// applies it, Escape (see `cancel_edit`) does not.
-pub fn start_edit(table: &mut TableState<FileList>, node: NodeId, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
+/// Starts editing the name of `node` in place (F2; `fresh`: just made
+/// with "New"): the name without its extension is selected, like in
+/// Explorer. Enter or leaving the field applies it, Escape (see
+/// `cancel_edit`) does not – and takes a `fresh` entry away again.
+pub fn start_edit(table: &mut TableState<FileList>, node: NodeId, fresh: bool, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
     let Some(tree) = table.delegate().tree.clone() else { return };
     let (name, is_dir) = {
         let tree = tree.borrow();
@@ -1731,7 +1747,7 @@ pub fn start_edit(table: &mut TableState<FileList>, node: NodeId, window: &mut W
         }
     });
     window.focus(&input.focus_handle(cx), cx);
-    table.delegate_mut().editing = Some(Editing { node, input, _subscription: subscription });
+    table.delegate_mut().editing = Some(Editing { node, input, fresh, _subscription: subscription });
     cx.notify();
 }
 
@@ -1743,11 +1759,16 @@ pub fn cancel_edit(table: &mut TableState<FileList>, window: &mut Window, cx: &m
 fn finish_edit(table: &mut TableState<FileList>, apply: bool, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
     let Some(editing) = table.delegate_mut().editing.take() else { return };
     let name = editing.input.read(cx).value().trim().to_string();
-    if apply
+    let node = editing.node;
+    if editing.fresh {
+        if let Some(handler) = table.delegate().on_new_named.clone() {
+            let name = apply.then_some(name);
+            window.defer(cx, move |window, cx| handler(node, name, window, cx));
+        }
+    } else if apply
         && !name.is_empty()
         && let Some(handler) = table.delegate().on_rename.clone()
     {
-        let node = editing.node;
         window.defer(cx, move |window, cx| handler(node, name, window, cx));
     }
     window.focus(&table.focus_handle(cx), cx);

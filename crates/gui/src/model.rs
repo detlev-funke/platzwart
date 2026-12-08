@@ -154,6 +154,10 @@ pub type CommandHandler = Rc<dyn Fn(Command, NodeId, &mut Window, &mut App)>;
 /// Renames an entry to a name typed in place (F2 in the Files panel).
 pub type RenameHandler = Rc<dyn Fn(NodeId, String, &mut Window, &mut App)>;
 
+/// The name of an entry just made ("New"), edited in place, is done:
+/// `Some` keeps it under that name, `None` (Escape) takes it away again.
+pub type NewNamedHandler = Rc<dyn Fn(NodeId, Option<String>, &mut Window, &mut App)>;
+
 /// Files or folders dragged inside the app. Dropped on a folder they are
 /// copied or moved there; dropped on Quick access, folders are pinned.
 #[derive(Clone)]
@@ -577,13 +581,6 @@ impl NewKind {
             NewKind::Markdown => tr!("Markdown Document"),
             NewKind::Json => tr!("JSON File"),
             NewKind::Empty => tr!("Empty File"),
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            NewKind::Folder => tr!("New folder"),
-            _ => tr!("New file"),
         }
     }
 
