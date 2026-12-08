@@ -488,6 +488,14 @@ impl RemotePanel {
         self.start_edit(&entry.path, false, window, cx);
     }
 
+    /// What F2 renames: the entry clicked last if it is selected, else the
+    /// first one selected.
+    fn to_rename(&self) -> Option<Entry> {
+        let shown = self.shown();
+        let selected = |e: &&Entry| self.selected.contains(&e.path);
+        self.anchor.and_then(|ix| shown.get(ix)).filter(selected).or_else(|| shown.iter().find(selected)).cloned()
+    }
+
     /// Edits the name of the entry at `path` in place (`fresh`: a folder
     /// just made): all of a folder's name selected, of a file's the part
     /// before the extension. Enter or leaving the field applies it, Escape
@@ -756,10 +764,19 @@ impl Render for RemotePanel {
             .track_focus(&self.focus)
             .size_full()
             // Escape while a name is edited in place: not renamed; a folder
-            // just made goes again.
+            // just made goes again. F2 in the list (not in its text fields)
+            // renames in place, like in the Files panel.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.editing.is_some() && event.keystroke.key == "escape" {
-                    this.finish_edit(false, window, cx);
+                if this.editing.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.finish_edit(false, window, cx);
+                        cx.stop_propagation();
+                    }
+                } else if crate::model::command_for_key(&event.keystroke) == Some(crate::model::Command::Rename)
+                    && this.focus.is_focused(window)
+                    && let Some(entry) = this.to_rename()
+                {
+                    this.rename(entry, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -867,7 +884,7 @@ fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &Atomic
 mod tests {
     use super::{RemotePanel, State};
     use gpui_kit::component::input::InputEvent;
-    use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
     use platzwart_remote::{Profile, test_server};
     use std::path::PathBuf;
 
@@ -999,6 +1016,32 @@ mod tests {
         assert!(ready(&panel, cx));
         assert!(root.join("Archiv").is_dir());
         assert!(panel.update_in(cx, |p, window, cx| p.address.focus_handle(cx).is_focused(window)), "the address keeps the focus");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// F2 in the list renames the entry selected, in place – nothing with
+    /// none selected, nor while typing in the panel's address field.
+    #[gpui_kit::test]
+    fn f2_renames_in_place(cx: &mut TestAppContext) {
+        let (panel, cx, dir, root) = on_test_server(cx, "f2");
+        let editing = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.editing.as_ref().map(|e| e.entry.name.clone()));
+        panel.update_in(cx, |p, window, cx| p.focus.focus(window, cx));
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), None, "none selected");
+
+        let ix = panel.read_with(cx, |p, _| p.entries.iter().position(|e| e.name == "liesmich.txt").unwrap());
+        panel.update(cx, |p, cx| p.click(ix, Modifiers::none(), 1, cx));
+        panel.update_in(cx, |p, window, cx| window.focus(&p.address.focus_handle(cx), cx));
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), None, "typing in the address field");
+
+        panel.update_in(cx, |p, window, cx| p.focus.focus(window, cx));
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx).as_deref(), Some("liesmich.txt"));
+        cx.simulate_input("lies");
+        cx.simulate_keystrokes("enter");
+        assert!(ready(&panel, cx));
+        assert_eq!(std::fs::read_to_string(root.join("lies.txt")).unwrap(), "Hallo");
         std::fs::remove_dir_all(&dir).ok();
     }
 

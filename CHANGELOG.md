@@ -44,7 +44,8 @@ in the file properties of `platzwart.exe`.
 - **The remote panel names in place too:** "New folder" makes the folder
   on the host at once under a free name ("New folder (2)" …) and edits its
   name in the row; Escape takes it away again while it is empty. "Rename"
-  there edits in place as well – no dialog for either.
+  there edits in place as well – no dialog for either –, and so does F2,
+  like in the Files panel.
 
 ### Fixed
 
