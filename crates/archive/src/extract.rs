@@ -91,8 +91,15 @@ impl Kind {
 }
 
 fn ending(path: &Path) -> Option<(&'static str, Kind)> {
-    let name = path.file_name()?.to_string_lossy().to_lowercase();
-    ENDINGS.iter().copied().find(|(ext, _)| name.ends_with(ext) && name.len() > ext.len())
+    let name = path.file_name()?.to_string_lossy();
+    ENDINGS.iter().copied().find(|(ext, _)| has_ending(&name, ext))
+}
+
+/// `name` ends in `ext` (ASCII, in any case) with more before it. Compared
+/// as it stands: lowercased, a `K` (Kelvin sign) became a `k` of another
+/// length, and the name was cut inside a character.
+fn has_ending(name: &str, ext: &str) -> bool {
+    name.len() > ext.len() && name.get(name.len() - ext.len()..).is_some_and(|end| end.eq_ignore_ascii_case(ext))
 }
 
 /// Archives as such (not documents or packages that are ZIP inside).
@@ -450,7 +457,7 @@ fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveErr
         let step = if entry.is_directory() {
             out.dir(entry.name())
         } else {
-            let modified = entry.has_last_modified_date.then(|| SystemTime::from(entry.last_modified_date));
+            let modified = entry.has_last_modified_date.then(|| nt_time(entry.last_modified_date.into())).flatten();
             out.file(entry.name(), data, modified)
         };
         match step {
@@ -467,6 +474,14 @@ fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveErr
     result.map_err(|e| ArchiveError::Archive(e.to_string()))
 }
 
+/// A Windows file time (100 ns since 1601), if the system can hold it – an
+/// archive may say anything (sevenz's own conversion panics then).
+fn nt_time(ticks: u64) -> Option<SystemTime> {
+    const TO_1970: std::time::Duration = std::time::Duration::from_secs(11_644_473_600);
+    let since_1601 = std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    SystemTime::UNIX_EPOCH.checked_sub(TO_1970)?.checked_add(since_1601)
+}
+
 fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
     let mut tar = tar::Archive::new(source);
     let entries = tar.entries().map_err(|e| ArchiveError::Archive(e.to_string()))?;
@@ -478,7 +493,7 @@ fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
         if kind.is_dir() {
             out.dir(&name)?;
         } else if kind.is_file() || kind.is_contiguous() {
-            let modified = entry.header().mtime().ok().map(|s| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s));
+            let modified = entry.header().mtime().ok().and_then(|s| SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s)));
             out.file(&name, &mut entry, modified)?;
         } else if kind.is_symlink() || kind.is_hard_link() {
             out.link(&name);
@@ -533,6 +548,11 @@ mod tests {
         assert_eq!(Kind::stem(Path::new("Fotos 2024.tar.zst")), "Fotos 2024");
         assert_eq!(Kind::of(Path::new("Bericht.DOCX")), Some(Kind::Zip));
         assert_eq!(Kind::stem(Path::new("Bericht.DOCX")), "Bericht (DOCX)");
+        // A Kelvin sign is no K (not for Windows either): no .kmz – and the
+        // name is not cut inside it.
+        assert_eq!(Kind::of(Path::new("Karte.\u{212A}mz")), None);
+        assert_eq!(Kind::stem(Path::new("Karte.\u{212A}mz")), "Karte.\u{212A}mz");
+        assert_eq!(Kind::stem(Path::new("\u{212A}arte.Kmz")), "\u{212A}arte (Kmz)");
         assert_eq!(safe_relative("a/b\\c.txt"), Some(PathBuf::from("a").join("b").join("c.txt")));
         assert_eq!(safe_relative("./a//b"), Some(PathBuf::from("a").join("b")));
         for bad in ["../x", "a/../../x", "/etc/passwd", "\\x", "C:\\x", "c:x", "", "./", "a/.../b"] {
@@ -578,6 +598,36 @@ mod tests {
             assert!(again.created.is_empty());
             assert_eq!(fs::read_to_string(dest.join("Projekt/a.txt")).unwrap(), "geändert");
         }
+    }
+
+    /// Times no system can hold – an archive may say anything – are left
+    /// out; the files come out all the same.
+    #[test]
+    fn times_out_of_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let tar_file = dir.path().join("zeit.tar");
+        let mut tar = tar::Builder::new(fs::File::create(&tar_file).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        header.set_mtime(u64::MAX);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut header, "spaet.txt", &b"Hallo"[..]).unwrap();
+        tar.into_inner().unwrap();
+
+        let sevenz_file = dir.path().join("zeit.7z");
+        let mut sevenz = sevenz_rust2::ArchiveWriter::create(&sevenz_file).unwrap();
+        let mut entry = sevenz_rust2::ArchiveEntry::new_file("spaet.txt");
+        (entry.last_modified_date, entry.has_last_modified_date) = (u64::MAX.into(), true);
+        sevenz.push_archive_entry(entry, Some(&b"Hallo"[..])).unwrap();
+        sevenz.finish().unwrap();
+
+        for archive in [tar_file, sevenz_file] {
+            let dest = dir.path().join(format!("out-{}", archive.extension().unwrap().to_string_lossy()));
+            assert_eq!(extract(&archive, &dest, &Progress::new()).unwrap().files, 1, "{archive:?}");
+            assert_eq!(fs::read_to_string(dest.join("spaet.txt")).unwrap(), "Hallo");
+        }
+        assert_eq!(super::nt_time(116_444_736_000_000_000), Some(std::time::SystemTime::UNIX_EPOCH));
     }
 
     /// Cancelling stops before the next file and deletes nothing – not even

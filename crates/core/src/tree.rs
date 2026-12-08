@@ -803,7 +803,8 @@ impl FsTree {
                 return;
             }
             let p = self.folder_mut(parent);
-            p.pending_subdirs -= 1;
+            debug_assert!(p.pending_subdirs > 0, "a folder nobody waited for");
+            p.pending_subdirs = p.pending_subdirs.saturating_sub(1);
             if p.pending_subdirs > 0 || p.state != DirState::Listed {
                 return;
             }
@@ -839,8 +840,9 @@ impl FsTree {
             }
         }
         // A directory still being scanned will never finish now; let its
-        // parent stop waiting for it.
-        if self.folder(id).is_some_and(|f| f.state != DirState::Complete) {
+        // parent stop waiting for it. One read only when opened, and not
+        // opened yet, was never waited for.
+        if self.folder(id).is_some_and(|f| f.state != DirState::Complete && f.flags & ON_DEMAND == 0) {
             self.complete(id);
         }
         self.version += 1;
@@ -2153,6 +2155,20 @@ mod tests {
         assert!(!tree.is_complete());
         tree.apply(Listing { token: 900, entries: vec![file("c", 3)], errors: 0, relist: false });
         assert!(tree.is_complete());
+
+        // Deleted before ever opened: nobody waited for it, the folders
+        // above go on as they were. Then one opened and deleted while it
+        // is read: they stop waiting for it.
+        let alpha = again[1];
+        tree.remove(sub);
+        tree.remove(shares[1]);
+        assert!(tree.is_complete());
+        let beta = tree.add_on_demand(alpha, &names(&["Beta"]))[0];
+        tree.list_on_demand(beta).unwrap();
+        assert!(!tree.is_complete());
+        tree.remove(beta);
+        assert!(tree.is_complete());
+        assert_eq!(tree.node(alpha).state, DirState::Complete);
 
         // Totals counted as they came are those counted anew.
         let counted = |t: &FsTree, lens: LensId| [0, network, nas, daten, drive].map(|n| {
