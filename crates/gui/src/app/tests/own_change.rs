@@ -181,3 +181,40 @@ fn an_undone_move_keeps_the_rows(cx: &mut TestAppContext) {
     until(&app, cx, &["Unter", "b.txt"], "gone from the folder it was in", |cx| !known(&app, cx, &root.join("Unter/a.txt")));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An undo that fails is not lost: what did not go back stays to be
+/// undone again – and what did go back does not.
+#[gpui_kit::test]
+fn an_undo_that_fails_stays(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "change-undo-fails", &["Unter"], &["Unter/b.txt"]);
+    let cx = &mut cx;
+    // "a.txt" is no longer where it was moved; "b.txt" is.
+    let pairs = vec![(root.join("a.txt"), root.join("Unter/a.txt")), (root.join("b.txt"), root.join("Unter/b.txt"))];
+    app.update(cx, |app, _| app.history.push("Move".into(), crate::undo::moved(pairs)));
+    app.update_in(cx, |app, window, cx| app.undo_last(window, cx));
+    assert!(root.join("b.txt").is_file());
+    let message = app.read_with(cx, |app, _| app.message.as_ref().map(|m| m.to_string())).unwrap_or_default();
+    assert!(message.contains("a.txt"), "{message}");
+    let left = app.update(cx, |app, _| app.history.pop());
+    let Some((label, crate::undo::Entry::Moved(left))) = left else { panic!("the undo is gone") };
+    assert_eq!((label.as_str(), left.moved), ("Move", vec![(root.join("a.txt"), root.join("Unter/a.txt"))]));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Back to another drive (here: the same, through the same way): the
+/// shell moves it, in the background; what went back is selected, and
+/// what did not stays to be undone again.
+#[gpui_kit::test]
+fn back_to_another_drive_through_the_shell(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "change-undo-drive", &["Unter"], &["Unter/a.txt", "b.txt"]);
+    let cx = &mut cx;
+    let pairs = vec![(root.join("Unter/a.txt"), root.join("a.txt")), (root.join("Unter/weg.txt"), root.join("weg.txt"))];
+    app.update(cx, |app, cx| app.move_back("Move".into(), pairs, cx));
+
+    until(&app, cx, &["Unter", "b.txt"], "what went back is selected", |cx| shown(&app, cx, true) == ["a.txt"]);
+    assert!(!root.join("Unter/a.txt").exists());
+    let left = app.update(cx, |app, _| app.history.pop());
+    let Some((_, crate::undo::Entry::Moved(left))) = left else { panic!("what did not go back is gone") };
+    assert_eq!(left.moved, [(root.join("weg.txt"), root.join("Unter/weg.txt"))]);
+    let _ = std::fs::remove_dir_all(&root);
+}

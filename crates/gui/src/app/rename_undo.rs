@@ -159,13 +159,56 @@ impl Platzwart {
             Ok(reversed) => {
                 self.message = Some(tr!("Undone: {action}", action = label).into());
                 self.show_change(reversed.change, cx);
+                if let Some((left, error)) = reversed.left {
+                    self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = error).into());
+                    self.history.push(label.clone(), left);
+                }
                 if !reversed.taken.is_empty() {
                     self.offer_numbered(reversed.taken, window, cx);
                 }
+                if !reversed.elsewhere.is_empty() {
+                    self.move_back(label, reversed.elsewhere, cx);
+                }
             }
-            Err(err) => self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = err).into()),
+            Err(err) => {
+                self.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = err).into());
+                // Kept, to try again.
+                self.history.push(label, entry);
+            }
         }
         cx.notify();
+    }
+
+    /// Entries to go back to another drive (where each is, where it was):
+    /// moved by the shell, in the background – with its progress and its
+    /// question should a name be taken, like the move there. What does not
+    /// go back stays to be undone again.
+    pub(super) fn move_back(&mut self, label: String, pairs: Vec<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
+        use platzwart_shell::{FileOp, OpUi};
+        let ui = if cfg!(test) { OpUi::Silent } else { OpUi::Explorer };
+        // Only what is there: the shell does nothing at all if one is not.
+        let there: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(at, _)| std::fs::symlink_metadata(at).is_ok()).cloned().collect();
+        let work = cx.background_executor().spawn(async move { platzwart_shell::file_operation_each(FileOp::Move, &there, ui) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                // Gone: no longer where it was moved, and back where it was.
+                let gone = |at: &PathBuf, to: &PathBuf| std::fs::symlink_metadata(at).is_err() && std::fs::symlink_metadata(to).is_ok();
+                let (back, left): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(at, to)| gone(at, to));
+                this.show_change(OwnChange::moved(&back, &[]), cx);
+                if !left.is_empty() {
+                    let error = match result {
+                        Err(err) => err.to_string(),
+                        Ok(_) => tr!("Operation cancelled").to_string(),
+                    };
+                    this.message = Some(tr!("Could not undo “{action}”: {error}", action = label, error = error).into());
+                    this.history.push(label, undo::moved(left.into_iter().map(|(at, to)| (to, at)).collect()));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Entries that could not go back, their old name taken by something

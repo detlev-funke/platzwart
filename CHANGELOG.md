@@ -80,6 +80,10 @@ in the file properties of `platzwart.exe`.
   the file went to drive C's current folder, somewhere else entirely; with
   `a:b` it became hidden in the file `a`. Names now follow the rules of
   "Rename many": no `:`, nothing else Windows refuses.
+- **Undo after a move to another drive:** It failed – a rename cannot
+  cross drives – and the step was gone from Undo. Now such entries go back
+  the way they came, moved by Windows with its progress. And whatever
+  cannot be undone stays in Undo, to try again.
 
 ## [2026.1208.1251] – 2026-12-08
 

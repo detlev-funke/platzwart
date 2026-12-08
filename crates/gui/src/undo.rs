@@ -65,11 +65,16 @@ pub struct Reversed {
     /// Entries that could not go back because their old name is taken now
     /// (nothing is replaced): (where each still is, where it was to go).
     pub taken: Vec<(PathBuf, PathBuf)>,
+    /// Entries to go back to another drive: no renaming takes them there,
+    /// a move by the shell does (where each still is, where it was).
+    pub elsewhere: Vec<(PathBuf, PathBuf)>,
+    /// What did not go back, to be undone again, and why.
+    pub left: Option<(Entry, String)>,
 }
 
 /// Reverses `entry`: what it did, or what went wrong.
 pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
-    let done = |change| Ok(Reversed { change, taken: Vec::new() });
+    let done = |change| Ok(Reversed { change, taken: Vec::new(), elsewhere: Vec::new(), left: None });
     let parents = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = paths.filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
         dirs.sort();
@@ -81,10 +86,14 @@ pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
             let undone = rename::undo(applied);
             // Folders made again, and those made for it that went.
             let dirs: Vec<PathBuf> = applied.removed_dirs.iter().chain(&undone.removed_dirs).cloned().collect();
-            match undone.errors.first() {
-                None => Ok(Reversed { change: OwnChange::moved(&undone.moved, &dirs), taken: undone.taken }),
-                Some((path, err)) => Err(format!("{}: {err}", path.display())),
-            }
+            // What failed stays to be undone again (each error names where
+            // the entry is: where it went).
+            let left = undone.errors.first().map(|(path, err)| {
+                let failed: Vec<&PathBuf> = undone.errors.iter().map(|(at, _)| at).collect();
+                let pairs = applied.moved.iter().filter(|(_, to)| failed.contains(&to)).cloned().collect();
+                (moved(pairs), format!("{}: {err}", path.display()))
+            });
+            Ok(Reversed { change: OwnChange::moved(&undone.moved, &dirs), taken: undone.taken, elsewhere: undone.elsewhere, left })
         }
         Entry::Copied(paths) | Entry::Created(paths) => {
             let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();

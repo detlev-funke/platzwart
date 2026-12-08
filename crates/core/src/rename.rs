@@ -176,6 +176,10 @@ pub struct Applied {
     /// replaced): (where it still is, where it was to go). See
     /// [`unique_path`] for putting it there anyway, with a number.
     pub taken: Vec<(PathBuf, PathBuf)>,
+    /// Entries to go to another drive, where no renaming takes them (when
+    /// a move across drives is undone): (where each still is, where it was
+    /// to go) – for a move that copies, the shell's.
+    pub elsewhere: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Renames every entry planned as [`Status::Rename`]. Swaps and chains
@@ -247,9 +251,14 @@ pub fn place_numbered(taken: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
 /// the targets. Nothing is ever replaced ([`platzwart_shell::rename_no_replace`]):
 /// an entry whose target is taken by then goes back where it was and is
 /// noted in [`Applied::taken`]; one whose second step fails otherwise goes
-/// back too, as an error.
+/// back too, as an error – or, if it is to go to another drive, as
+/// [`Applied::elsewhere`].
 fn move_all(pairs: &[(PathBuf, PathBuf)]) -> Applied {
-    use platzwart_shell::rename_no_replace;
+    move_all_with(pairs, &platzwart_shell::rename_no_replace)
+}
+
+/// [`move_all`] with this way of renaming.
+fn move_all_with(pairs: &[(PathBuf, PathBuf)], rename_no_replace: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Applied {
     let mut applied = Applied::default();
     let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     let stamp = std::process::id();
@@ -278,10 +287,10 @@ fn move_all(pairs: &[(PathBuf, PathBuf)]) -> Applied {
             Ok(()) => applied.moved.push((from, to)),
             Err(err) => {
                 let _ = rename_no_replace(&temp, &from);
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    applied.taken.push((from, to));
-                } else {
-                    applied.errors.push((from, err.to_string()));
+                match err.kind() {
+                    std::io::ErrorKind::AlreadyExists => applied.taken.push((from, to)),
+                    std::io::ErrorKind::CrossesDevices => applied.elsewhere.push((from, to)),
+                    _ => applied.errors.push((from, err.to_string())),
                 }
             }
         }
@@ -602,6 +611,38 @@ mod tests {
         let rule = Rule::Replace { find: "a".into(), with: "?".into(), case_sensitive: true };
         let planned = plan(&paths[..1], &Options { rule, with_path: false }).unwrap();
         assert_eq!(planned[0].status, Status::Invalid);
+    }
+
+    /// Undoing a move across drives: no renaming takes the entry back, so
+    /// it stays where it is – no temporary name left – and is left to a
+    /// move that copies. Those on the same drive go back as ever.
+    #[test]
+    fn back_across_drives_is_left_to_a_move_that_copies() {
+        // What Windows says to a rename across drives.
+        #[cfg(windows)]
+        assert_eq!(std::io::Error::from_raw_os_error(17).kind(), std::io::ErrorKind::CrossesDevices);
+        let dir = sandbox("drives");
+        let (c, d) = (dir.join("C"), dir.join("D"));
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), "a").unwrap();
+        std::fs::write(d.join("b.txt"), "b").unwrap();
+        // "D" is another drive: renaming in or out of it does not go.
+        let rename = |from: &Path, to: &Path| {
+            if from.starts_with(&d) == to.starts_with(&d) {
+                platzwart_shell::rename_no_replace(from, to)
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices))
+            }
+        };
+        let back = [(d.join("a.txt"), c.join("a.txt")), (d.join("b.txt"), d.join("alt/b.txt"))];
+        let undone = move_all_with(&back, &rename);
+        assert_eq!(undone.elsewhere, [back[0].clone()]);
+        assert_eq!(undone.moved, [back[1].clone()]);
+        assert!(undone.errors.is_empty() && undone.taken.is_empty());
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["a.txt", "alt"], "where it was, nothing else");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One entry's name: no drive, no stream, no folder, nothing Windows
