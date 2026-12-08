@@ -58,6 +58,8 @@ pub struct RemotePanel {
     cursor: Option<String>,
     /// Letters typed in the list: a name to jump to.
     typing: TypeAhead,
+    /// What the list is sorted by (folders first either way).
+    sort: Sort,
     address: Entity<InputState>,
     search: Entity<InputState>,
     status: Option<String>,
@@ -113,6 +115,7 @@ impl RemotePanel {
             anchor: None,
             cursor: None,
             typing: TypeAhead::default(),
+            sort: Sort::default(),
             address,
             search,
             status: None,
@@ -254,7 +257,7 @@ impl RemotePanel {
 
     /// Shows `entries` as the folder `path`, from the top.
     fn show_dir(&mut self, path: String, mut entries: Vec<Entry>, cx: &mut Context<Self>) {
-        entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        sort_entries(&mut entries, self.sort, false);
         self.path = path;
         self.entries = entries;
         self.hits = None;
@@ -289,10 +292,11 @@ impl RemotePanel {
     fn run_search(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
         let dir = self.path.clone();
-        self.run(tr!("Searching on the host …"), cx, move || session.search(&dir, &text, SEARCH_LIMIT), |this, hits, cx| {
+        self.run(tr!("Searching on the host …"), cx, move || session.search(&dir, &text, SEARCH_LIMIT), |this, mut hits, cx| {
             this.status = Some(trn!(hits.len(), "{n} found on the host", "{n} found on the host"));
             this.selected.clear();
             (this.anchor, this.cursor) = (None, None);
+            sort_entries(&mut hits, this.sort, true);
             this.hits = Some(hits);
             cx.notify();
         });
@@ -671,6 +675,57 @@ impl RemotePanel {
             .collect()
     }
 
+    /// Sorts by `by` – by the same once more: the other way round. The
+    /// selection stays, the cursor in sight.
+    fn sort_by(&mut self, by: SortBy, cx: &mut Context<Self>) {
+        let descending = self.sort.by == by && !self.sort.descending;
+        self.sort = Sort { by, descending };
+        sort_entries(&mut self.entries, self.sort, false);
+        if let Some(hits) = self.hits.as_mut() {
+            sort_entries(hits, self.sort, true);
+        }
+        if let Some(ix) = self.cursor.as_deref().and_then(|c| self.index_of(c)) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// The column titles above the rows: a click sorts by the column, the
+    /// next one the other way round; an arrow beside the one sorted by.
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let sort = self.sort;
+        let title = |by: SortBy, label: &'static str, id: &'static str| {
+            let arrow = (sort.by == by).then(|| Icon::new(if sort.descending { IconName::ChevronDown } else { IconName::ChevronUp }).xsmall());
+            h_flex()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .gap_1()
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.foreground))
+                .child(label)
+                .children(arrow)
+                .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))
+        };
+        let name = title(SortBy::Name, tr!("Name"), "remote-sort-name");
+        let size = title(SortBy::Size, tr!("Size"), "remote-sort-size");
+        let modified = title(SortBy::Modified, tr!("Date modified"), "remote-sort-modified");
+        // Lined up with the rows (their padding and frame).
+        h_flex()
+            .w_full()
+            .h(crate::zoom::scaled(22., cx))
+            .px(px(9.))
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_1().min_w(px(0.)).child(name))
+            .child(h_flex().w(px(90.)).justify_end().child(size))
+            .child(h_flex().w(px(130.)).justify_end().child(modified))
+            .into_any_element()
+    }
+
     /// The menu of the empty area below the rows, about the folder shown:
     /// a new folder there, read it again, its path. None for search hits.
     fn background_menu(&self, this: &Entity<Self>, menu: PopupMenu) -> PopupMenu {
@@ -743,7 +798,8 @@ impl Render for RemotePanel {
                 let count = self.shown().len();
                 let weak = cx.entity().downgrade();
                 let menu_entry = self.menu_entry.clone();
-                div()
+                let header = self.render_header(cx);
+                let list = div()
                     .id("remote-list")
                     .flex_1()
                     .min_h_0()
@@ -792,8 +848,8 @@ impl Render for RemotePanel {
                         menu.separator().item(item(tr!("Delete on the host"), IconName::Trash).on_click(move |_, window, cx| {
                             delete.update(cx, |this, cx| this.delete(window, cx));
                         }))
-                    })
-                    .into_any_element()
+                    });
+                v_flex().flex_1().min_h_0().child(header).child(list).into_any_element()
             }
         };
         let status = self.busy.clone().or_else(|| self.status.clone()).unwrap_or_default();
@@ -862,6 +918,44 @@ struct Editing {
     /// A folder just made ("New folder"): Escape takes it away again.
     fresh: bool,
     _subscription: Subscription,
+}
+
+/// A column of the remote list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortBy {
+    Name,
+    Size,
+    Modified,
+}
+
+/// What the remote list is sorted by, which way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Sort {
+    by: SortBy,
+    descending: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self { by: SortBy::Name, descending: false }
+    }
+}
+
+/// Sorts `entries` as `sort` says – folders first either way, like the
+/// Files panel; the same otherwise by name (`by_path`: search hits, by
+/// their path, which they show).
+fn sort_entries(entries: &mut [Entry], sort: Sort, by_path: bool) {
+    let name = |e: &Entry| if by_path { e.path.to_lowercase() } else { e.name.to_lowercase() };
+    match sort.by {
+        SortBy::Name => entries.sort_by_cached_key(|e| (!e.is_dir, name(e))),
+        SortBy::Size => entries.sort_by_cached_key(|e| (!e.is_dir, e.size, name(e))),
+        SortBy::Modified => entries.sort_by_cached_key(|e| (!e.is_dir, e.modified, name(e))),
+    }
+    if sort.descending {
+        let split = entries.iter().position(|e| !e.is_dir).unwrap_or(entries.len());
+        entries[..split].reverse();
+        entries[split..].reverse();
+    }
 }
 
 /// `base`, or with the first number free among `entries` ("New folder
@@ -1246,6 +1340,49 @@ mod tests {
         right_click(cx, row.center());
         assert!(has(cx, tr!("Open")) && has(cx, tr!("Delete on the host")), "the entry's menu");
         assert!(!has(cx, tr!("Read again")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The column titles sort: a click by that column, another the other
+    /// way round – folders first either way. The selection stays, and so
+    /// does the order when the folder is read again.
+    #[gpui_kit::test]
+    fn the_columns_sort(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "sort");
+        let cx = &mut cx;
+        // liesmich.txt: 5 bytes, written now.
+        for (name, len, secs) in [("a.txt", 100, 2_000_000), ("z.txt", 50, 1_000_000)] {
+            let file = std::fs::File::create(root.join(name)).unwrap();
+            file.set_len(len).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        }
+        cx.simulate_resize(size(px(800.), px(500.)));
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        let names = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.shown_folder().1);
+        let selected = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selection().into_iter().map(|e| e.name).collect::<Vec<_>>());
+        let click = |cx: &mut VisualTestContext, column: &str| {
+            let title = cx.debug_bounds(format!("remote-sort-{column}").leak()).expect("the title drawn");
+            cx.simulate_click(title.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        assert_eq!(names(cx), ["docs", "a.txt", "liesmich.txt", "z.txt"], "by name");
+        click(cx, "name");
+        assert_eq!(names(cx), ["docs", "z.txt", "liesmich.txt", "a.txt"], "by name, the other way");
+        panel.update(cx, |p, cx| p.click(2, Modifiers::none(), 1, cx));
+        click(cx, "size");
+        assert_eq!(names(cx), ["docs", "liesmich.txt", "z.txt", "a.txt"], "by size");
+        click(cx, "size");
+        assert_eq!(names(cx), ["docs", "a.txt", "z.txt", "liesmich.txt"], "by size, the other way");
+        click(cx, "modified");
+        assert_eq!(names(cx), ["docs", "z.txt", "a.txt", "liesmich.txt"], "by date");
+        click(cx, "modified");
+        assert_eq!(names(cx), ["docs", "liesmich.txt", "a.txt", "z.txt"], "by date, the other way");
+        assert_eq!(selected(cx), ["liesmich.txt"], "the selection stays");
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        assert_eq!(names(cx), ["docs", "liesmich.txt", "a.txt", "z.txt"], "read again: sorted the same");
         std::fs::remove_dir_all(&dir).ok();
     }
 

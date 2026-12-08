@@ -32,6 +32,10 @@ in the file properties of `platzwart.exe`.
   shown.
 - **A context menu on the empty area of the remote list** too: "New
   folder", "Read again" and "Copy as path" for the host's folder shown.
+- **The remote list sorts by its columns:** a click on "Name", "Size" or
+  "Date modified" above the rows sorts by it, another click the other way
+  round; folders stay first, as in the Files panel. Search hits on the
+  host sort by their path.
 
 ### Changed
 
