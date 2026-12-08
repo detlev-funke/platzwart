@@ -41,6 +41,10 @@ in the file properties of `platzwart.exe`.
   it meanwhile. "New" for a folder the list does not show (from the folder
   tree) goes there first. F2 in tiles now shows the name field in the tile
   too.
+- **The remote panel names in place too:** "New folder" makes the folder
+  on the host at once under a free name ("New folder (2)" …) and edits its
+  name in the row; Escape takes it away again while it is empty. "Rename"
+  there edits in place as well – no dialog for either.
 
 ### Fixed
 

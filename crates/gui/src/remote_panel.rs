@@ -23,7 +23,7 @@ use gpui_kit::*;
 use platzwart_core::format;
 use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_hosts_file, parent};
 
-use crate::dialog_choices::{Choice, Choices, Kind, TextAsk, WithChoices as _, ask_text};
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::model::DragEntries;
 
 /// The local folder downloads go to (the one the app shows).
@@ -59,6 +59,8 @@ pub struct RemotePanel {
     local_folder: Option<FolderSource>,
     on_local_change: Option<OnLocalChange>,
     menu_entry: Rc<std::cell::Cell<Option<usize>>>,
+    /// A name being edited in place (see `start_edit`).
+    editing: Option<Editing>,
     /// Where host keys are checked and recorded (`~/.ssh/known_hosts`).
     known_hosts: PathBuf,
     scroll: UniformListScrollHandle,
@@ -109,6 +111,7 @@ impl RemotePanel {
             local_folder: None,
             on_local_change: None,
             menu_entry: Rc::new(std::cell::Cell::new(None)),
+            editing: None,
             known_hosts: known_hosts_file(),
             scroll: UniformListScrollHandle::new(),
             _task: None,
@@ -236,17 +239,24 @@ impl RemotePanel {
     fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
         let dir = path.clone();
-        self.run(tr!("Reading …"), cx, move || session.list(&dir), move |this, mut entries, cx| {
-            entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
-            this.path = path.clone();
-            this.entries = entries;
-            this.hits = None;
-            this.selected.clear();
-            this.anchor = None;
-            this.status = Some(trn!(this.entries.len(), "{n} item", "{n} items"));
-            this.set_address(cx);
-            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        });
+        self.run(tr!("Reading …"), cx, move || session.list(&dir), move |this, entries, cx| this.show_dir(path, entries, cx));
+    }
+
+    /// Shows `entries` as the folder `path`, from the top.
+    fn show_dir(&mut self, path: String, mut entries: Vec<Entry>, cx: &mut Context<Self>) {
+        entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        self.path = path;
+        self.entries = entries;
+        self.hits = None;
+        self.selected.clear();
+        self.anchor = None;
+        // A name edited in place of an entry gone: nothing left to edit.
+        if self.editing.as_ref().is_some_and(|editing| !self.entries.iter().any(|e| e.path == editing.entry.path)) {
+            self.editing = None;
+        }
+        self.status = Some(trn!(self.entries.len(), "{n} item", "{n} items"));
+        self.set_address(cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn set_address(&mut self, cx: &mut Context<Self>) {
@@ -292,6 +302,34 @@ impl RemotePanel {
                 this.busy = None;
                 match result {
                     Ok(value) => done(this, value, cx),
+                    Err(err) => this.status = Some(err.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// [`run`](Self::run), with the window for what comes after (a text
+    /// field to focus).
+    fn run_in<T: Send + 'static>(
+        &mut self,
+        doing: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.busy = Some(doing.to_string());
+        let job = cx.background_executor().spawn(async move { work() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match result {
+                    Ok(value) => done(this, value, window, cx),
                     Err(err) => this.status = Some(err.to_string()),
                 }
                 cx.notify();
@@ -422,29 +460,93 @@ impl RemotePanel {
         }, |_, local, cx| crate::shell::open(&local, cx));
     }
 
+    /// "New folder": made at once under a free name ("New folder (2)" …,
+    /// against the folder as it is on the host now), then named in place –
+    /// Enter or leaving the field keeps what is typed, Escape takes the
+    /// folder away again (see `finish_edit`).
     fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        ask_name(tr!("New folder").into(), String::new(), window, cx, Rc::new(move |name, cx| {
-            weak.update(cx, |this, cx| {
-                let Some(session) = this.session.clone() else { return };
-                let path = join(&this.path, &name);
-                this.run(tr!("Creating …"), cx, move || session.make_dir(&path), |this, (), cx| this.refresh(cx));
-            })
-            .ok();
-        }));
+        let Some(session) = self.session.clone() else { return };
+        let (dir, base) = (self.path.clone(), tr!("New folder").to_string());
+        let work = move || {
+            let path = join(&dir, &free_name(&base, &session.list(&dir)?));
+            session.make_dir(&path)?;
+            let entries = session.list(&dir)?;
+            Ok((dir, path, entries))
+        };
+        self.run_in(tr!("Creating …"), window, cx, work, |this, (dir, path, entries), window, cx| {
+            this.show_dir(dir, entries, cx);
+            if let Some(ix) = this.entries.iter().position(|e| e.path == path) {
+                this.selected.insert(path.clone());
+                this.anchor = Some(ix);
+                this.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            }
+            this.start_edit(&path, true, window, cx);
+        });
     }
 
     fn rename(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        ask_name(tr!("Rename").into(), entry.name.clone(), window, cx, Rc::new(move |name, cx| {
-            let entry = entry.clone();
-            weak.update(cx, |this, cx| {
-                let Some(session) = this.session.clone() else { return };
+        self.start_edit(&entry.path, false, window, cx);
+    }
+
+    /// Edits the name of the entry at `path` in place (`fresh`: a folder
+    /// just made): all of a folder's name selected, of a file's the part
+    /// before the extension. Enter or leaving the field applies it, Escape
+    /// does not.
+    fn start_edit(&mut self, path: &str, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.shown().iter().find(|e| e.path == path).cloned() else { return };
+        let name = entry.name.clone();
+        let stem = if entry.is_dir { name.len() } else { name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len()) };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        input.update(cx, |i, cx| i.set_selected_range(0..stem, cx));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
+                this.finish_edit(true, window, cx);
+            }
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.editing = Some(Editing { entry, input, fresh, _subscription: subscription });
+        cx.notify();
+    }
+
+    /// Editing a name in place ends: `apply` renames to what was typed;
+    /// Escape (not `apply`) on a folder just made takes it away again –
+    /// only while empty, what was put into it meanwhile stays.
+    fn finish_edit(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        let name = editing.input.read(cx).value().trim().to_string();
+        // Back to the list – unless the field was left for something else.
+        if editing.input.focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        let entry = editing.entry;
+        let Some(session) = self.session.clone() else { return cx.notify() };
+        if !apply {
+            if editing.fresh {
+                let path = entry.path.clone();
+                let work = move || {
+                    Ok(match session.list(&path) {
+                        Ok(inside) if !inside.is_empty() => Err(None),
+                        _ => session.remove_empty_dir(&path).map_err(|err| Some(err.to_string())),
+                    })
+                };
+                self.run(tr!("Deleting …"), cx, work, move |this, removed, cx| match removed {
+                    Ok(()) => this.refresh(cx),
+                    // Nothing changed: the message stays (no listing over it).
+                    Err(None) => this.status = Some(tr!("“{name}” stays: something is in it now", name = entry.name)),
+                    Err(Some(error)) => this.status = Some(tr!("“{name}” stays: {error}", name = entry.name, error = error)),
+                });
+            }
+        } else if !name.is_empty() && name != entry.name {
+            // On the host: no `/` (a `\` is a character there like any
+            // other).
+            if name.contains('/') {
+                self.status = Some(tr!("Invalid name").into());
+            } else {
                 let target = join(&parent(&entry.path), &name);
-                this.run(tr!("Renaming …"), cx, move || session.rename(&entry.path, &target), |this, (), cx| this.refresh(cx));
-            })
-            .ok();
-        }));
+                self.run(tr!("Renaming …"), cx, move || session.rename(&entry.path, &target), |this, (), cx| this.refresh(cx));
+            }
+        }
+        cx.notify();
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,6 +601,17 @@ impl RemotePanel {
                     .map(|t| t.with_timezone(&chrono::Local).format(crate::i18n::date_format()).to_string())
                     .unwrap_or_default();
                 let name = if searching { entry.path.clone() } else { entry.name.clone() };
+                // Being named in place: a text field instead of the name;
+                // clicks in it stay there (no selecting).
+                let name: AnyElement = match self.editing.as_ref().filter(|e| e.entry.path == entry.path) {
+                    Some(editing) => div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&editing.input).small())
+                        .into_any_element(),
+                    None => div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name).into_any_element(),
+                };
                 let menu_entry = self.menu_entry.clone();
                 h_flex()
                     .id(("remote-row", ix))
@@ -510,7 +623,7 @@ impl RemotePanel {
                     .when(selected, |this| this.bg(theme.list_active))
                     .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
                     .child(Icon::new(if entry.is_dir { IconName::Folder } else { IconName::File }).small().text_color(if entry.is_dir { theme.primary } else { theme.muted_foreground }))
-                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                    .child(name)
                     .child(div().w(px(90.)).text_right().text_color(theme.muted_foreground).child(if entry.is_dir { String::new() } else { format::bytes(entry.size) }))
                     .child(div().w(px(130.)).text_right().text_color(theme.muted_foreground).child(modified))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -642,6 +755,14 @@ impl Render for RemotePanel {
             .id("remote-panel")
             .track_focus(&self.focus)
             .size_full()
+            // Escape while a name is edited in place: not renamed; a folder
+            // just made goes again.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.editing.is_some() && event.keystroke.key == "escape" {
+                    this.finish_edit(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .when(matches!(self.state, State::Ready), |this| this.child(self.render_toolbar(cx)))
             .child(body)
             .child(
@@ -683,14 +804,21 @@ impl gpui_kit::component::dock::Panel for RemotePanel {
     }
 }
 
-/// What runs with a name typed.
-type OnName = Rc<dyn Fn(String, &mut App)>;
+/// A name being edited in place: the entry, its text field.
+struct Editing {
+    entry: Entry,
+    input: Entity<InputState>,
+    /// A folder just made ("New folder"): Escape takes it away again.
+    fresh: bool,
+    _subscription: Subscription,
+}
 
-/// Asks for a name; `on_ok` gets it.
-fn ask_name(title: String, current: String, window: &mut Window, cx: &mut App, on_ok: OnName) {
-    // On the host: not empty, no `/` (a `\` is a character there like any other).
-    let ask = TextAsk { initial: current, width: 400., valid: |name| !name.trim().is_empty() && !name.contains('/'), ..TextAsk::new(title) };
-    ask_text(ask, window, cx, move |name, _, cx| on_ok(name.trim().to_string(), cx));
+/// `base`, or with the first number free among `entries` ("New folder
+/// (2)" …), as for a new local folder. Told apart without case: a host
+/// may not tell them apart either.
+fn free_name(base: &str, entries: &[Entry]) -> String {
+    let taken = |name: &str| entries.iter().any(|e| e.name.to_lowercase() == name.to_lowercase());
+    std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} ({n})"))).find(|name| !taken(name)).unwrap_or_default()
 }
 
 fn sanitize(name: &str) -> String {
@@ -738,16 +866,18 @@ fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &Atomic
 #[cfg(test)]
 mod tests {
     use super::{RemotePanel, State};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use platzwart_remote::{Profile, test_server};
+    use std::path::PathBuf;
 
-    /// The panel logs in to the SSH server in the test process with a key
+    /// A panel logged in with a key to the SSH server in the test process
     /// (the server's key is known from a known_hosts of the test's own),
-    /// lists its start folder and uploads a dropped file into it.
-    #[gpui_kit::test]
-    fn browses_a_host(cx: &mut TestAppContext) {
+    /// on a folder of the test's own (`name`) holding `docs` and
+    /// `liesmich.txt`; the panel shows its start folder. The panel, the
+    /// test's folder and the server's.
+    fn on_test_server<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<RemotePanel>, &'a mut VisualTestContext, PathBuf, PathBuf) {
         cx.update(gpui_kit::init);
-        let dir = tempfile_dir();
+        let dir = tempfile_dir(name);
         let root = dir.join("server");
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("liesmich.txt"), "Hallo").unwrap();
@@ -766,34 +896,107 @@ mod tests {
             panel.start(window, cx);
             panel
         });
-        let ready = |cx: &mut gpui_kit::VisualTestContext| {
-            for _ in 0..100 {
-                cx.run_until_parked();
-                if panel.read_with(cx, |p, _| p.busy.is_none() && !p.path.is_empty()) {
-                    return true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            false
-        };
-        assert!(ready(cx), "{}", panel.read_with(cx, |p, _| match &p.state {
+        assert!(ready(&panel, cx), "{}", panel.read_with(cx, |p, _| match &p.state {
             State::Failed(e) => e.clone(),
             _ => "still busy".into(),
         }));
+        (panel, cx, dir, root)
+    }
+
+    /// Waits until nothing runs and a folder is shown.
+    fn ready(panel: &Entity<RemotePanel>, cx: &mut VisualTestContext) -> bool {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if panel.read_with(cx, |p, _| p.busy.is_none() && !p.path.is_empty()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The panel lists the host's start folder and uploads a dropped file
+    /// into it.
+    #[gpui_kit::test]
+    fn browses_a_host(cx: &mut TestAppContext) {
+        let (panel, cx, dir, root) = on_test_server(cx, "browse");
         let names: Vec<String> = panel.read_with(cx, |p, _| p.entries.iter().map(|e| e.name.clone()).collect());
         assert_eq!(names, ["docs", "liesmich.txt"]);
 
         let upload = dir.join("hoch.txt");
         std::fs::write(&upload, "rauf").unwrap();
         panel.update(cx, |p, cx| p.upload(vec![upload], cx));
-        assert!(ready(cx));
+        assert!(ready(&panel, cx));
         assert_eq!(std::fs::read_to_string(root.join("hoch.txt")).unwrap(), "rauf");
         assert!(panel.read_with(cx, |p, _| p.entries.iter().any(|e| e.name == "hoch.txt")));
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    fn tempfile_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("platzwart-remote-panel-{}", std::process::id()));
+    /// "New folder" makes the folder on the host at once, under a free
+    /// name, and has its name edited in the row: typed over and Enter
+    /// renames it. Escape takes a new one away again – not once something
+    /// is in it. "Rename" edits in place too.
+    #[gpui_kit::test]
+    fn new_folders_are_named_in_place(cx: &mut TestAppContext) {
+        let (panel, cx, dir, root) = on_test_server(cx, "new");
+        let editing = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.editing.as_ref().map(|e| e.entry.name.clone()));
+        let names = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
+        let status = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.status.clone().unwrap_or_default());
+        let new_folder = tr!("New folder");
+
+        panel.update_in(cx, |p, window, cx| p.new_folder(window, cx));
+        assert!(ready(&panel, cx));
+        assert!(root.join(new_folder).is_dir(), "made at once");
+        assert_eq!(editing(cx).as_deref(), Some(new_folder), "its name edited in place");
+        cx.simulate_input("Projekte");
+        cx.simulate_keystrokes("enter");
+        assert!(ready(&panel, cx));
+        assert!(root.join("Projekte").is_dir() && !root.join(new_folder).exists());
+        assert_eq!((names(cx), editing(cx)), (vec!["docs".to_string(), "Projekte".into(), "liesmich.txt".into()], None));
+
+        // Next to one of that name: the first number free. Escape: gone.
+        std::fs::create_dir(root.join(new_folder)).unwrap();
+        let second = format!("{new_folder} (2)");
+        panel.update_in(cx, |p, window, cx| p.new_folder(window, cx));
+        assert!(ready(&panel, cx));
+        assert_eq!(editing(cx), Some(second.clone()));
+        cx.simulate_input("weg");
+        cx.simulate_keystrokes("escape");
+        assert!(ready(&panel, cx));
+        assert!(!root.join(&second).exists() && !root.join("weg").exists() && root.join(new_folder).is_dir());
+        assert_eq!(editing(cx), None);
+        assert!(!names(cx).contains(&second));
+
+        // Something put into it meanwhile: it stays, and says why.
+        panel.update_in(cx, |p, window, cx| p.new_folder(window, cx));
+        assert!(ready(&panel, cx));
+        std::fs::write(root.join(&second).join("drin.txt"), "x").unwrap();
+        cx.simulate_keystrokes("escape");
+        assert!(ready(&panel, cx));
+        assert!(root.join(&second).join("drin.txt").is_file());
+        assert!(status(cx).contains(&second), "{}", status(cx));
+
+        // "Rename": the name before the extension typed over.
+        let entry = panel.read_with(cx, |p, _| p.entries.iter().find(|e| e.name == "liesmich.txt").cloned().unwrap());
+        panel.update_in(cx, |p, window, cx| p.rename(entry, window, cx));
+        cx.simulate_input("lies");
+        cx.simulate_keystrokes("enter");
+        assert!(ready(&panel, cx));
+        assert_eq!(std::fs::read_to_string(root.join("lies.txt")).unwrap(), "Hallo");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A free name: the base, else the first number not there – whatever
+    /// the case of the names there.
+    #[test]
+    fn free_names() {
+        let entry = |name: &str| platzwart_remote::Entry { name: name.into(), path: format!("/{name}"), is_dir: true, size: 0, modified: 0 };
+        assert_eq!(super::free_name("Neu", &[entry("docs")]), "Neu");
+        assert_eq!(super::free_name("Neu", &[entry("neu"), entry("Neu (2)"), entry("Neu (4)")]), "Neu (3)");
+    }
+
+    fn tempfile_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("platzwart-remote-panel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

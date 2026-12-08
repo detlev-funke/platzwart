@@ -132,6 +132,11 @@ impl russh::server::Handler for Connection {
         } else if let Some(path) = command.strip_prefix("test -e ").and_then(quoted) {
             let path = self.root.join(path.trim_start_matches('/'));
             ("", if std::fs::symlink_metadata(path).is_ok() { 0 } else { 1 })
+        } else if let Some(path) = command.strip_prefix("mkdir -- ").and_then(quoted) {
+            ("", if std::fs::create_dir(self.root.join(path.trim_start_matches('/'))).is_ok() { 0 } else { 1 })
+        } else if let Some(path) = command.strip_prefix("rmdir -- ").and_then(quoted) {
+            // Like rmdir: only an empty folder.
+            ("", if std::fs::remove_dir(self.root.join(path.trim_start_matches('/'))).is_ok() { 0 } else { 1 })
         } else {
             ("", 127)
         };

@@ -328,6 +328,15 @@ impl Session {
         }
     }
 
+    /// Removes the folder `path` only while it is empty (`rmdir`): what was
+    /// put into it meanwhile stays, and so does the folder.
+    pub fn remove_empty_dir(&self, path: &str) -> Result<(), Error> {
+        match &self.sftp {
+            Some(sftp) => runtime().block_on(sftp.remove_dir(path)).map_err(other),
+            None => self.shell_ok(&format!("rmdir -- {}", quote(path))),
+        }
+    }
+
     /// Deletes a file, or a folder with everything in it.
     pub fn remove(&self, path: &str, is_dir: bool) -> Result<(), Error> {
         match (&self.sftp, is_dir) {
@@ -678,6 +687,13 @@ mod server_tests {
         session.rename("/docs/neu.txt", "/docs/umbenannt.txt").unwrap();
         session.make_dir("/docs/unter").unwrap();
         assert!(root.join("docs/umbenannt.txt").is_file() && root.join("docs/unter").is_dir());
+        // Only while empty: a folder with something in it stays.
+        std::fs::write(root.join("docs/unter/drin.txt"), "x").unwrap();
+        assert!(session.remove_empty_dir("/docs/unter").is_err());
+        assert!(root.join("docs/unter/drin.txt").is_file());
+        session.make_dir("/docs/leer").unwrap();
+        session.remove_empty_dir("/docs/leer").unwrap();
+        assert!(!root.join("docs/leer").exists());
         session.remove("/docs", true).unwrap();
         assert!(!root.join("docs").exists());
 
@@ -698,7 +714,8 @@ mod server_tests {
 
     /// A host without SFTP: listed with `find` (nothing made up by a line
     /// break in a name), files sent with `scp` – which would replace a file
-    /// there, so one there is refused.
+    /// there, so one there is refused; folders made with `mkdir`, taken
+    /// away with `rmdir` (only while empty).
     #[test]
     fn scp_and_find_on_a_host_without_sftp() {
         let dir = tempfile::tempdir().unwrap();
@@ -726,6 +743,14 @@ mod server_tests {
             assert!(session.upload(&upload, &remote, &|_| {}).is_err(), "{name}: an existing file is not replaced");
             assert_eq!(std::fs::read_to_string(root.join("docs").join(name)).unwrap(), "erste", "{name}");
         }
+
+        // Folders with mkdir and rmdir – the latter only while empty.
+        session.make_dir("/docs/neu").unwrap();
+        assert!(root.join("docs/neu").is_dir());
+        assert!(session.remove_empty_dir("/docs").is_err(), "not empty");
+        assert!(root.join("docs/neu.txt").is_file());
+        session.remove_empty_dir("/docs/neu").unwrap();
+        assert!(!root.join("docs/neu").exists());
     }
 
     /// A host showing a key of another kind than the one on record has
