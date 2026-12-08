@@ -234,6 +234,31 @@ fn new_puts_the_search_aside(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Leaving the name field for something else – the address bar here –
+/// keeps the name typed, and the focus stays where it went.
+#[gpui_kit::test]
+fn leaving_the_name_field_keeps_the_focus_elsewhere(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "new-leave", &[], &["a.txt"]);
+    let cx = &mut cx;
+    app.update_in(cx, |app, window, cx| window.focus(&app.views[app.active].panel.focus_handle(cx), cx));
+    let editing = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.views[app.active].table.read(cx).delegate().is_editing());
+    cx.simulate_keystrokes("ctrl-shift-n");
+    until(&app, cx, &["a.txt"], "its name edited in place", |cx| editing(cx));
+    cx.simulate_input("Fotos");
+    // The address bar takes the focus; the field hears of it on the next
+    // frame – which a window never shown does not draw: told by hand.
+    app.update_in(cx, |app, window, cx| window.focus(&app.address.focus_handle(cx), cx));
+    let field = app.read_with(cx, |app, cx| {
+        let list = app.views[app.active].table.read(cx).delegate();
+        list.selection().first().and_then(|&node| list.editing_input(node)).expect("the name field")
+    });
+    field.update(cx, |_, cx| cx.emit(gpui_kit::component::input::InputEvent::Blur));
+    until(&app, cx, &["a.txt"], "named", |cx| shown(&app, cx, false) == ["Fotos", "a.txt"]);
+    let focused = app.update_in(cx, |app, window, cx| app.address.focus_handle(cx).is_focused(window));
+    assert!(focused, "the address bar keeps the focus");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Extracted here: the rows stay; the new file and the folder that was
 /// there and got a file come out selected, that folder is read again.
 #[gpui_kit::test]

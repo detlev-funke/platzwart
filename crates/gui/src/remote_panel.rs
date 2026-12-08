@@ -866,7 +866,8 @@ fn upload_all(session: &Session, paths: &[PathBuf], dir: &str, progress: &Atomic
 #[cfg(test)]
 mod tests {
     use super::{RemotePanel, State};
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::component::input::InputEvent;
+    use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
     use platzwart_remote::{Profile, test_server};
     use std::path::PathBuf;
 
@@ -983,6 +984,21 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(ready(&panel, cx));
         assert_eq!(std::fs::read_to_string(root.join("lies.txt")).unwrap(), "Hallo");
+
+        // Left for the address field: renamed, and the focus stays there.
+        // (The field hears of it on the next frame, which a window in a
+        // test does not draw: told by hand.)
+        let entry = panel.read_with(cx, |p, _| p.entries.iter().find(|e| e.name == "Projekte").cloned().unwrap());
+        panel.update_in(cx, |p, window, cx| p.rename(entry, window, cx));
+        cx.simulate_input("Archiv");
+        let field = panel.update_in(cx, |p, window, cx| {
+            window.focus(&p.address.focus_handle(cx), cx);
+            p.editing.as_ref().map(|e| e.input.clone()).expect("the name field")
+        });
+        field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+        assert!(ready(&panel, cx));
+        assert!(root.join("Archiv").is_dir());
+        assert!(panel.update_in(cx, |p, window, cx| p.address.focus_handle(cx).is_focused(window)), "the address keeps the focus");
         std::fs::remove_dir_all(&dir).ok();
     }
 

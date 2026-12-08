@@ -1771,7 +1771,10 @@ fn finish_edit(table: &mut TableState<FileList>, apply: bool, window: &mut Windo
     {
         window.defer(cx, move |window, cx| handler(node, name, window, cx));
     }
-    window.focus(&table.focus_handle(cx), cx);
+    // Back to the list – unless the field was left for something else.
+    if editing.input.focus_handle(cx).is_focused(window) {
+        window.focus(&table.focus_handle(cx), cx);
+    }
     cx.notify();
 }
 

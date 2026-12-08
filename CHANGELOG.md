@@ -48,6 +48,9 @@ in the file properties of `platzwart.exe`.
 
 ### Fixed
 
+- **Leaving a name edited in place keeps the focus where it went:**
+  Clicking the address bar or the search field while renaming (F2) kept
+  the name typed, but sent the keyboard back to the file list.
 - **Folders keep opening when Platzwart moves:** Where Platzwart stands in
   for Explorer, folders, drives and Win+E now open through the small helper
   in `%LOCALAPPDATA%\Platzwart`, which stays where it is. It starts
