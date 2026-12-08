@@ -124,6 +124,15 @@ impl FilesPanel {
         }
     }
 
+    /// The entry a key's command is given, the app taking the selection
+    /// from it (see `Platzwart::targets`): the cursor if it is selected,
+    /// else the first selected; with nothing selected, the cursor.
+    fn command_target(&self, cx: &App) -> Option<NodeId> {
+        let list = self.table.read(cx).delegate();
+        let selection = list.selection();
+        list.cursor().filter(|c| selection.is_empty() || selection.contains(c)).or_else(|| selection.first().copied())
+    }
+
     /// The selected files (or the one at the cursor) on list `list`, or
     /// off it if all are on it.
     fn mark(&mut self, list: &str, cx: &mut Context<Self>) {
@@ -266,10 +275,12 @@ impl FilesPanel {
             cx.stop_propagation();
             return;
         }
-        // Ctrl+C / X / V, Del (Shift+Del: for good) and F2, as in the folder
-        // tree: the entry at the cursor – pasting, into the folder shown.
+        // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: on what is
+        // selected – even with the cursor moved off it with Ctrl, as in
+        // Explorer –, with nothing selected on the entry at the cursor;
+        // pasting, into the folder shown.
         if let Some(command) = crate::model::command_for_key(keystroke) {
-            let target = if command == Command::Paste { Some(current_folder) } else { cursor };
+            let target = if command == Command::Paste { Some(current_folder) } else { self.command_target(cx) };
             if let Some(node) = target {
                 self.run(command, node, window, cx);
                 cx.stop_propagation();
@@ -1186,6 +1197,64 @@ mod tests {
         panel.update(cx, |p, _| p.pinned = true);
         assert_eq!(name(cx), before);
         assert!(!before.unwrap().contains('📌'));
+    }
+
+    /// Del, Shift+Del, Ctrl+X, Ctrl+C and F2 are for what is selected,
+    /// even with the cursor moved off it with Ctrl; with nothing selected,
+    /// for the entry at the cursor.
+    #[gpui_kit::test]
+    fn keys_act_on_the_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 1000, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let names = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let ran: Rc<RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            let ran = ran.clone();
+            panel.set_command_handler(Rc::new(move |command, node, _, _| ran.borrow_mut().push((command, node))));
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("row-1").expect("rows drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        // b and c selected, the cursor framed on d.
+        cx.simulate_keystrokes("shift-down ctrl-down");
+        assert_eq!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().framed()), Some(names[3]));
+        cx.simulate_keystrokes("delete shift-delete ctrl-x ctrl-c f2");
+        cx.run_until_parked();
+        let commands = [Command::Trash, Command::Delete, Command::Cut, Command::Copy, Command::Rename];
+        assert_eq!(*ran.borrow(), commands.map(|c| (c, names[1])), "on the selection, not on d");
+
+        // The cursor on what is selected: from there.
+        ran.borrow_mut().clear();
+        cx.simulate_keystrokes("ctrl-up delete");
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), [(Command::Trash, names[2])]);
+
+        // Nothing selected: the entry at the cursor.
+        ran.borrow_mut().clear();
+        cx.simulate_keystrokes("ctrl-space ctrl-up ctrl-space delete");
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection()).is_empty());
+        assert_eq!(*ran.borrow(), [(Command::Trash, names[1])]);
     }
 
     /// In the panel too (with its frame selection and dragging around the

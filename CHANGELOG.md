@@ -84,6 +84,11 @@ in the file properties of `platzwart.exe`.
   cross drives – and the step was gone from Undo. Now such entries go back
   the way they came, moved by Windows with its progress. And whatever
   cannot be undone stays in Undo, to try again.
+- **Del, Ctrl+X and the like act on the selection:** With the cursor
+  moved off the selection with Ctrl+arrows, they hit the entry at the
+  cursor – deleting what was not selected. Now they are for what is
+  selected, as in Explorer; with nothing selected, for the entry at the
+  cursor as before.
 
 ## [2026.1208.1251] – 2026-12-08
 
