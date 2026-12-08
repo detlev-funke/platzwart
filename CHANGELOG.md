@@ -10,6 +10,25 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Folders keep opening when Platzwart moves:** Where Platzwart stands in
+  for Explorer, folders, drives and Win+E now open through the small helper
+  in `%LOCALAPPDATA%\Platzwart`, which stays where it is. It starts
+  Platzwart – or Explorer, should the folder Platzwart came in be moved or
+  deleted, after an update, say. Until now nothing opened then, and the
+  setting even showed itself switched off. Each start of Platzwart puts the
+  entries right again: to itself, if the one they named is gone.
+- **Drives open with a double-click:** Opened in Platzwart, a drive came as
+  `C:"`, and Platzwart opened its usual folder instead.
+- **Switching off gives back what was there:** The entries of another file
+  manager for folders, drives and Win+E, replaced when switching on, come
+  back when switching off; until now they were gone.
+- **The Win+E helper never runs as administrator:** Switched on in a window
+  opened as administrator, it ran with those rights, and so did everything
+  Win+E opened. Now it starts with the next Platzwart without them, or at
+  sign-in.
+
 ## [2026.1208.1251] – 2026-12-08
 
 The first version. Platzwart is a file manager for Windows (and, in parts,

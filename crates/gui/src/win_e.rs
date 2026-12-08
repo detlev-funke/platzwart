@@ -121,11 +121,19 @@ mod imp {
             let helper = unpack(&helper_dir()?, HELPER, || stop(&name)).map_err(|e| e.to_string())?;
             set(RUN, Some(RUN_VALUE), &super::run_command(&text(&helper), &text(&exe)))?;
             set(ADVANCED, Some(DISABLED), &super::with_key(&keys, super::KEY))?;
+            // Never started with administrator rights: everything Win+E
+            // opened would have them. Then one running stays, and it starts
+            // with the next Platzwart without them, or at sign-in.
+            let elevated = crate::shell::is_elevated();
             // One serving another platzwart.exe, or switched off just now,
             // is gone first.
-            stop(&name);
+            if !elevated {
+                stop(&name);
+            }
             let explorer_has_it = !running(&name) && !key_free();
-            start(&helper, &exe)?;
+            if !elevated {
+                start(&helper, &exe)?;
+            }
             Ok(explorer_has_it)
         } else {
             stop(&name);
@@ -137,20 +145,40 @@ mod imp {
                 set(ADVANCED, Some(DISABLED), &rest)?;
             }
             // The helper too, now that it has let go of its file.
-            if let Ok(dir) = helper_dir() {
-                for file in [HELPER_FILE, ASIDE, UNPACKING] {
-                    std::fs::remove_file(dir.join(file)).ok();
-                }
-                // Only if nothing else is in it.
-                std::fs::remove_dir(&dir).ok();
-            }
+            remove_helper_unless_needed();
             Ok(rest != keys)
+        }
+    }
+
+    /// The helper, unpacked if it is not there as this Platzwart carries
+    /// it – also what opens folders where Platzwart stands in for Explorer
+    /// (see `default_explorer`).
+    pub fn helper() -> Result<PathBuf, String> {
+        unpack(&helper_dir()?, HELPER, || stop(&event_name())).map_err(|e| e.to_string())
+    }
+
+    /// Removes the helper's files once neither Win+E nor opening folders
+    /// needs them.
+    pub fn remove_helper_unless_needed() {
+        if is_enabled() || crate::default_explorer::is_enabled() {
+            return;
+        }
+        if let Ok(dir) = helper_dir() {
+            for file in [HELPER_FILE, ASIDE, UNPACKING] {
+                std::fs::remove_file(dir.join(file)).ok();
+            }
+            // Only if nothing else is in it.
+            std::fs::remove_dir(&dir).ok();
         }
     }
 
     /// Platzwart started (or the helper of before at sign-in): if switched
     /// on, the helper is the one this Platzwart carries, and it runs.
     pub fn ensure_running() {
+        // Never with administrator rights (see `set_enabled`).
+        if crate::shell::is_elevated() {
+            return;
+        }
         let Some(command) = get(RUN, Some(RUN_VALUE)) else { return };
         let (Ok(exe), Ok(dir)) = (exe(), helper_dir()) else { return };
         let name = event_name();
@@ -250,7 +278,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{ensure_running, is_enabled, set_enabled};
+pub use imp::{ensure_running, helper, is_enabled, remove_helper_unless_needed, set_enabled};
 
 #[cfg(not(windows))]
 pub fn is_enabled() -> bool {

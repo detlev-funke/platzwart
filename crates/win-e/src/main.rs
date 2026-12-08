@@ -16,6 +16,11 @@
 //!
 //! One per user and session; a named event (`Local\Platzwart-WinE-<user>`)
 //! is both its sign of life and how Platzwart ends it.
+//!
+//! Where Platzwart stands in for Explorer, folders and drives open through
+//! it as well (`--open`, then it ends): the registry names this file, which
+//! stays where it is, not `platzwart.exe`, which an update may move or
+//! delete – then folders open in Explorer instead of not at all.
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -26,7 +31,7 @@ fn main() {
 
 #[cfg(windows)]
 mod helper {
-    use std::ffi::c_void;
+    use std::ffi::{OsStr, OsString, c_void};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -101,9 +106,32 @@ mod helper {
         format!(r"Local\Platzwart-WinE-{user}")
     }
 
+    /// Started to open a folder where Platzwart stands in for Explorer
+    /// (crates/gui/src/default_explorer.rs writes it so):
+    /// `platzwart-win-e.exe --open "…\platzwart.exe" ["<folder>"]`. It ends
+    /// right after starting what opens the folder.
+    pub(crate) const OPEN: &str = "--open";
+
     pub(crate) fn run() {
-        let platzwart = std::env::args_os().nth(1).map(PathBuf::from);
-        serve(&event_name(), RETRY, register, unregister, || open(&target(platzwart.as_deref())));
+        let mut args = std::env::args_os().skip(1);
+        let first = args.next();
+        if first.as_deref() == Some(OsStr::new(OPEN)) {
+            let platzwart = args.next().map(PathBuf::from);
+            let folder = args.next().map(drive_root);
+            open(&target(platzwart.as_deref()), folder.as_deref());
+            return;
+        }
+        let platzwart = first.map(PathBuf::from);
+        serve(&event_name(), RETRY, register, unregister, || open(&target(platzwart.as_deref()), None));
+    }
+
+    /// A drive passed in quotes arrives as `C:"`: its backslash escaped the
+    /// closing quote. That is `C:\`.
+    pub(crate) fn drive_root(arg: OsString) -> OsString {
+        match arg.to_str().and_then(|text| text.strip_suffix('"')) {
+            Some(drive) if drive.len() == 2 && drive.ends_with(':') => format!("{drive}\\").into(),
+            _ => arg,
+        }
     }
 
     fn register() -> bool {
@@ -124,8 +152,8 @@ mod helper {
         }
     }
 
-    fn open(exe: &Path) {
-        if let Ok(child) = Command::new(exe).spawn() {
+    fn open(exe: &Path, folder: Option<&OsStr>) {
+        if let Ok(child) = Command::new(exe).args(folder).spawn() {
             // Its window may come to the front: this one got the key (and
             // Platzwart passes that on to the one running).
             // SAFETY: no pointers.
@@ -225,6 +253,18 @@ mod tests {
             assert!(explorer.ends_with("explorer.exe"), "{explorer:?}");
             assert!(explorer.is_file(), "{explorer:?}");
         }
+    }
+
+    /// A drive in quotes comes with its closing quote escaped; folders as
+    /// they are.
+    #[test]
+    fn a_drive_comes_as_its_root() {
+        let root = |arg: &str| drive_root(arg.into()).into_string().unwrap();
+        assert_eq!(root("C:\""), r"C:\");
+        assert_eq!(root(r"C:\"), r"C:\");
+        assert_eq!(root(r"C:\Users\A B"), r"C:\Users\A B");
+        assert_eq!(root(r#"C:\a""#), r#"C:\a""#, "only a drive");
+        assert_eq!(root(r"\\server\share"), r"\\server\share");
     }
 
     /// The helper waits for the key, tries again until it gets it, acts on

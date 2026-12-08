@@ -115,7 +115,7 @@ fn main() {
     }
     // The folder from the command line (Win+E / "Open folder" when
     // Platzwart replaces Explorer).
-    let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| p.exists());
+    let folder = std::env::args_os().nth(1).map(default_explorer::folder_arg).filter(|p| p.exists());
     // One Platzwart is enough: a later start sends its folder to the one
     // running – which opens a window for it – and ends.
     let single = single_instance::applies(handover.is_some());
@@ -128,6 +128,9 @@ fn main() {
     // never one with administrator rights.
     if single {
         win_e::ensure_running();
+        // Opening folders, if switched on: through a helper and a
+        // platzwart.exe that are there (an update may have moved it).
+        default_explorer::repair();
     }
     let application = gpui_kit::application().with_assets(assets::AppAssets);
     // macOS hands a running app what it should open (Finder, `open`).
