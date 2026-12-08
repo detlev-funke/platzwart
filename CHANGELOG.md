@@ -102,6 +102,10 @@ in the file properties of `platzwart.exe`.
 - **The console starts the shell it names:** PowerShell 7 and Git Bash
   under `C:\Program Files` started unquoted – a `C:\Program.exe` put there
   would have started in their place.
+- **Release builds are locked down:** Only the step that creates the
+  release may write to the repository; the build tools of GitHub are
+  pinned to their exact version; the dependencies are exactly those in
+  `Cargo.lock`.
 
 ## [2026.1208.1251] – 2026-12-08
 

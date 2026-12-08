@@ -21,7 +21,7 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 rustup target add "${targets[@]}"
 for target in "${targets[@]}"; do
-    cargo build --release -p platzwart --target "$target"
+    cargo build --release --locked -p platzwart --target "$target"
 done
 
 name="Platzwart-$version-macos-universal"

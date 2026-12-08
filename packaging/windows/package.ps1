@@ -22,7 +22,7 @@ $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^versio
 if (-not $version) { throw 'No version found in Cargo.toml' }
 
 if (-not $NoBuild) {
-    cargo build --release -p platzwart --target-dir $TargetDir
+    cargo build --release --locked -p platzwart --target-dir $TargetDir
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 }
 $exe = Join-Path $TargetDir 'release\platzwart.exe'
