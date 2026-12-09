@@ -1,6 +1,6 @@
-# Builds Platzwart for Windows (x64) and macOS (universal) and creates a
-# draft release when a tag v<version> is pushed – the version must match
-# Cargo.toml and the top entry in CHANGELOG.md. Started by hand
+# Builds Platzwart for Windows (x64), macOS (universal) and Linux (x64) and
+# creates a draft release when a tag v<version> is pushed – the version must
+# match Cargo.toml and the top entry in CHANGELOG.md. Started by hand
 # (workflow_dispatch) it only builds and attaches the packages to the run as
 # artifacts.
 name: Release
@@ -58,9 +58,35 @@ jobs:
           path: dist/*.dmg*
           if-no-files-found: error
 
+  linux:
+    # The program needs the glibc of the system it is built on (2.39 here)
+    # or a newer one.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config dpkg-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Rust as pinned in rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build and pack
+        run: bash packaging/linux/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz*
+            dist/*.deb*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

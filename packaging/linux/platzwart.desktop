@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=Platzwart
+GenericName=File Manager
+GenericName[de]=Dateimanager
+GenericName[es]=Gestor de archivos
+GenericName[fr]=Gestionnaire de fichiers
+GenericName[it]=File manager
+GenericName[nl]=Bestandsbeheer
+GenericName[pl]=Menedżer plików
+Comment=A file manager that knows where your disk space went
+Comment[de]=Ein Dateimanager, der weiß, wo der Speicherplatz geblieben ist
+Comment[es]=Un gestor de archivos que sabe adónde fue el espacio en disco
+Comment[fr]=Un gestionnaire de fichiers qui sait où est passé l'espace disque
+Comment[it]=Un file manager che sa dove è finito lo spazio su disco
+Comment[nl]=Een bestandsbeheerder die weet waar de schijfruimte is gebleven
+Comment[pl]=Menedżer plików, który wie, gdzie podziało się miejsce na dysku
+Exec=platzwart %f
+Icon=platzwart
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+MimeType=inode/directory;
+Keywords=files;folders;disk;space;usage;treemap;
+StartupWMClass=platzwart

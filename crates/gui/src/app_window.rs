@@ -23,6 +23,9 @@ pub fn open(
             title: Some("Platzwart".into()),
             ..Default::default()
         }),
+        // On Linux the Wayland app id and the X11 WM_CLASS: the desktop
+        // finds platzwart.desktop (packaging/linux) and its icon by it.
+        app_id: Some("platzwart".into()),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {

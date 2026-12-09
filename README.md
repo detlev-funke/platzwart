@@ -90,6 +90,13 @@ Ready-made packages are on the [releases page](../../releases/latest):
 - **macOS (Apple Silicon and Intel):** open `Platzwart-<version>-macos-universal.dmg`
   and drag Platzwart to "Applications". The app is not notarized; start it the
   first time with right-click › "Open" in the Finder.
+- **Linux (x64):** on Debian and Ubuntu install
+  `Platzwart-<version>-linux-x64.deb` with `sudo apt install ./Platzwart-<version>-linux-x64.deb`.
+  Elsewhere unpack `Platzwart-<version>-linux-x64.tar.gz` and start
+  `./platzwart`; `./install.sh` adds it to the application menu (for you in
+  `~/.local`, or `sudo ./install.sh /usr/local` for everyone). Both need
+  glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later), X11 or
+  Wayland, and a Vulkan or OpenGL ES driver.
 
 Every package comes with a `.sha256` file holding its checksum.
 
@@ -101,6 +108,10 @@ Requirements:
 - Windows: Visual Studio 2022 with "Desktop development with C++", CMake on the
   `PATH` (Visual Studio ships one in `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin`)
 - macOS: Xcode Command Line Tools
+- Linux: a C compiler, pkg-config and the development files of fontconfig,
+  FreeType, Wayland, xcb and xkbcommon – on Debian and Ubuntu
+  `sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`
+  (and `dpkg-dev` for the package)
 
 ```sh
 cargo run -p platzwart        # the app
@@ -127,13 +138,14 @@ git push origin v2026.1205.1523
 ```
 
 The workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) then
-builds the Windows package and the macOS universal disk image and creates a
-**draft release** whose notes come from the version's changelog entry. Review the
+builds the Windows package, the macOS universal disk image and the Linux
+archive and Debian package, and creates a **draft release** whose notes come from the version's changelog entry. Review the
 draft and publish it on GitHub. The packages can also be built locally:
 
 ```sh
 pwsh packaging/windows/package.ps1    # Windows → dist/Platzwart-<version>-windows-x64.zip
 bash packaging/macos/package.sh       # macOS   → dist/Platzwart-<version>-macos-universal.dmg
+bash packaging/linux/package.sh       # Linux   → dist/Platzwart-<version>-linux-x64.tar.gz and .deb
 ```
 
 ## Layout

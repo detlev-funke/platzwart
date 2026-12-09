@@ -83,6 +83,15 @@ in the file properties of `platzwart.exe`.
   out of the scan of `/`, as are snaps and containers' layers, so nothing
   is counted twice. The user's folders are found by the names the desktop
   gave them (`~/Schreibtisch`, `~/Dokumente` …, from `user-dirs.dirs`).
+- **Packages for Linux (x64):** Each release brings
+  `Platzwart-<version>-linux-x64.deb` for Debian and Ubuntu (`sudo apt
+  install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other
+  distribution: unpacked, `./platzwart` starts it and `./install.sh` adds
+  it with its icon to the application menu (`~/.local`, or a prefix such
+  as `/usr/local`). Both need glibc 2.39 or newer (Ubuntu 24.04, Debian 13,
+  Fedora 40 and later). The window carries the id `platzwart`, so the
+  desktop shows it with its icon and the menu entry. The third-party
+  notices now list the crates of the Linux build too.
 
 ### Changed
 
