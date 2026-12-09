@@ -146,7 +146,7 @@ impl FilesPanel {
 
     /// The selected files (or the one at the cursor) on list `list`, or
     /// off it if all are on it.
-    fn mark(&mut self, list: &str, cx: &mut Context<Self>) {
+    fn mark(&mut self, list: &'static str, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let paths: Vec<std::path::PathBuf> = {
             let table = self.table.read(cx);
@@ -161,10 +161,18 @@ impl FilesPanel {
         if paths.is_empty() {
             return;
         }
-        let error = crate::marks::toggle(&paths, list).err().map(|err| tr!("Could not write the list: {error}", error = err));
-        self.table.update(cx, |_, cx| cx.notify());
-        cx.emit(FilesEvent::Marked(error));
-        cx.notify();
+        // Written on a thread; said when done.
+        let panel = cx.weak_entity();
+        crate::marks::toggle_soon(paths, list, cx, move |result, cx| {
+            let error = result.err().map(|err| tr!("Could not write the list: {error}", error = err));
+            panel
+                .update(cx, |panel, cx| {
+                    panel.table.update(cx, |_, cx| cx.notify());
+                    cx.emit(FilesEvent::Marked(error));
+                    cx.notify();
+                })
+                .ok();
+        });
     }
 
     /// The next (`delta` 1) or previous (-1) file, past folders – the
@@ -884,7 +892,7 @@ impl FilesPanel {
         // Being named in place (F2, or just made): a text field for the name.
         let editing = self.table.read(cx).delegate().editing_input(node);
         // The lists it is marked for, at the picture's top left.
-        let marks = if is_dir { None } else { crate::marks::badges(&crate::marks::lists_of(&path), cx) };
+        let marks = if is_dir { None } else { crate::marks::badges(&crate::marks::lists_shown(&path, cx), cx) };
         v_flex()
             .id(("tile", node as usize))
             .debug_selector(|| format!("tile-{ix}"))
@@ -1740,11 +1748,16 @@ mod mark_tests {
         let row = cx.debug_bounds("row-0").expect("rows drawn");
         cx.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(row.center(), MouseButton::Left, Modifiers::none());
-        cx.simulate_keystrokes("1");
+        // Written on a thread (the key pressed without waiting for it).
+        cx.update(|window, cx| window.dispatch_keystroke(gpui_kit::Keystroke::parse("1").unwrap(), cx));
         let picture = dir.join("bild.jpg");
+        assert!(!dir.join("1.filelist").exists() && marked.get() == 0);
+        cx.run_until_parked();
         assert_eq!(crate::marks::lists_of(&picture), ["1"]);
         assert_eq!(std::fs::read_to_string(dir.join("1.filelist")).unwrap(), "bild.jpg\n");
+        assert_eq!(marked.get(), 1);
         cx.simulate_keystrokes("1");
+        cx.run_until_parked();
         assert!(crate::marks::lists_of(&picture).is_empty() && !dir.join("1.filelist").exists());
         assert_eq!(marked.get(), 2);
         std::fs::remove_dir_all(&dir).ok();

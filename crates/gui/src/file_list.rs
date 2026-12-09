@@ -1369,7 +1369,7 @@ impl TableDelegate for FileList {
                     if node.repository {
                         width += rem(0.375) + rem(0.75);
                     }
-                    let lists = if node.is_dir() { Vec::new() } else { crate::marks::lists_of(&tree.path(node_id)) };
+                    let lists = if node.is_dir() { Vec::new() } else { crate::marks::lists_known(&tree.path(node_id)) };
                     if !lists.is_empty() {
                         width += rem(0.375) + rem(0.125) * (lists.len() - 1) as f32;
                         for list in &lists {
@@ -1598,7 +1598,7 @@ impl TableDelegate for FileList {
                     )
                     .when(node.repository, |this| this.child(model::repository_mark(cx)));
                 // The lists it is marked for ([^], [1] …).
-                let marks = if node.is_dir() { None } else { crate::marks::badges(&crate::marks::lists_of(&tree.path(node_id)), cx) };
+                let marks = if node.is_dir() { None } else { crate::marks::badges(&crate::marks::lists_shown(&tree.path(node_id), cx), cx) };
                 h_flex()
                     .w_full()
                     .gap_1p5()

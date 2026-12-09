@@ -8,11 +8,14 @@
 //!
 //! A folder's lists are read once, when first asked about, and kept in
 //! step with the marks made here (edited elsewhere, they are read again
-//! after `forget`).
+//! after `forget`). What is known of them is shared by the window and the
+//! threads that read and write them (files, perhaps far away) and find
+//! their members (all of the tree): drawn, a file shows the lists known –
+//! its folder's are read on a thread, and the windows drawn again then.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use platzwart_core::{NodeId, TreeView};
 
@@ -39,24 +42,63 @@ pub fn list_of_key(key: &str) -> Option<&'static str> {
 /// A folder's lists: by name, the file names on it.
 type Lists = BTreeMap<String, BTreeSet<String>>;
 
-thread_local! {
-    static FOLDERS: RefCell<HashMap<PathBuf, Lists>> = RefCell::new(HashMap::new());
+/// What is known of the lists.
+#[derive(Default)]
+struct State {
+    /// By folder, those read (and written here since).
+    folders: HashMap<PathBuf, Lists>,
     /// The names of the lists seen so far (read, written, in the scanned tree).
-    static KNOWN: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    known: BTreeSet<String>,
+    /// Folders a thread reads the lists of, for files drawn.
+    reading: HashSet<PathBuf>,
+}
+
+impl State {
+    /// Takes in `lists`, read from `folder` – unless lists of it came
+    /// meanwhile (written here: newer).
+    fn take_in(&mut self, folder: &Path, lists: Lists) {
+        for name in lists.keys() {
+            learn_in(&mut self.known, name);
+        }
+        self.folders.entry(folder.to_path_buf()).or_insert(lists);
+    }
+}
+
+#[cfg(not(test))]
+static STATE: std::sync::LazyLock<Mutex<State>> = std::sync::LazyLock::new(Mutex::default);
+
+// In tests each its own: their threads – gpui's – are the test's thread.
+#[cfg(test)]
+thread_local! {
+    static STATE: Mutex<State> = Mutex::default();
+}
+
+/// What is known of the lists, for a moment (never while reading or
+/// writing files).
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&mut STATE.lock().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(test)]
+    return STATE.with(|state| f(&mut state.lock().unwrap_or_else(PoisonError::into_inner)));
+}
+
+/// One toggle at a time: each reads the lists, then writes them.
+static WRITING: Mutex<()> = Mutex::new(());
+
+fn learn_in(known: &mut BTreeSet<String>, name: &str) {
+    if !known.contains(name) {
+        known.insert(name.to_string());
+    }
 }
 
 fn learn(name: &str) {
-    KNOWN.with(|known| {
-        if !known.borrow().contains(name) {
-            known.borrow_mut().insert(name.to_string());
-        }
-    });
+    with_state(|state| learn_in(&mut state.known, name));
 }
 
 /// The lists there are (as far as seen): the keys' first ([^], [1] …), the
 /// others by name.
 pub fn known_lists() -> Vec<String> {
-    let mut lists: Vec<String> = KNOWN.with(|known| known.borrow().iter().cloned().collect());
+    let mut lists: Vec<String> = with_state(|state| state.known.iter().cloned().collect());
     lists.sort_by_key(|name| (list_of_key(name).is_none(), name.to_lowercase()));
     lists
 }
@@ -91,32 +133,88 @@ fn read_lists(folder: &Path) -> Lists {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let names: BTreeSet<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         if !names.is_empty() {
-            learn(&name);
             lists.insert(name, names);
         }
     }
     lists
 }
 
+/// `f` on the lists of `folder` – read first if not known yet (outside of
+/// the state, which others may want meanwhile).
 fn with_folder<R>(folder: &Path, f: impl FnOnce(&mut Lists) -> R) -> R {
-    FOLDERS.with(|folders| {
-        let mut folders = folders.borrow_mut();
-        let lists = folders.entry(folder.to_path_buf()).or_insert_with(|| read_lists(folder));
-        f(lists)
-    })
+    let mut f = Some(f);
+    loop {
+        let done = with_state(|state| state.folders.get_mut(folder).map(|lists| f.take().expect("called once")(lists)));
+        if let Some(result) = done {
+            return result;
+        }
+        let lists = read_lists(folder);
+        with_state(|state| state.take_in(folder, lists));
+    }
 }
 
-/// The lists the file at `path` is on, by name.
+/// The names of the lists among `lists` that hold `name`.
+fn holding(lists: &Lists, name: &str) -> Vec<String> {
+    lists.iter().filter(|(_, names)| names.contains(name)).map(|(list, _)| list.clone()).collect()
+}
+
+/// The lists the file at `path` is on, by name – read from its folder if
+/// not known yet (on the window's thread only what a user's act needs).
 pub fn lists_of(path: &Path) -> Vec<String> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Vec::new() };
     let name = name.to_string_lossy();
-    with_folder(folder, |lists| lists.iter().filter(|(_, names)| names.contains(name.as_ref())).map(|(list, _)| list.clone()).collect())
+    with_folder(folder, |lists| holding(lists, &name))
+}
+
+/// The lists the file at `path` is on as far as known now – none if its
+/// folder's are not read yet.
+pub fn lists_known(path: &Path) -> Vec<String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Vec::new() };
+    let name = name.to_string_lossy();
+    with_state(|state| state.folders.get(folder).map(|lists| holding(lists, &name))).unwrap_or_default()
+}
+
+/// The lists the file at `path` is on, for drawing it: as far as known.
+/// Its folder's lists not known yet are read on a thread, and the windows
+/// drawn again once they are.
+pub fn lists_shown(path: &Path, cx: &gpui_kit::App) -> Vec<String> {
+    let Some(folder) = path.parent() else { return Vec::new() };
+    let read = with_state(|state| !state.folders.contains_key(folder) && state.reading.insert(folder.to_path_buf()));
+    if read {
+        let folder = folder.to_path_buf();
+        let reading = cx.background_executor().spawn({
+            let folder = folder.clone();
+            async move { read_lists(&folder) }
+        });
+        cx.spawn(async move |cx| {
+            let lists = reading.await;
+            with_state(|state| {
+                state.reading.remove(&folder);
+                state.take_in(&folder, lists);
+            });
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+    lists_known(path)
+}
+
+/// [`toggle`] on a thread – the lists are files, perhaps far away –; `done`
+/// gets what came of it, on the window's thread.
+pub fn toggle_soon(paths: Vec<PathBuf>, list: &'static str, cx: &gpui_kit::App, done: impl FnOnce(std::io::Result<bool>, &mut gpui_kit::App) + 'static) {
+    let toggling = cx.background_executor().spawn(async move { toggle(&paths, list) });
+    cx.spawn(async move |cx| {
+        let result = toggling.await;
+        cx.update(|cx| done(result, cx));
+    })
+    .detach();
 }
 
 /// Puts the files on list `list`, or – if all of them are on it – takes
 /// them off; each folder's list file is written (or, left empty, deleted).
 /// Whether they are on it now.
 pub fn toggle(paths: &[PathBuf], list: &str) -> std::io::Result<bool> {
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let on = !paths.iter().all(|p| lists_of(p).iter().any(|l| l == list));
     let mut by_folder: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for path in paths {
@@ -172,7 +270,7 @@ pub fn files_of(tree: &TreeView, list_file: NodeId) -> Vec<NodeId> {
 
 /// Lists are read again from disk the next time they are asked about.
 pub fn forget() {
-    FOLDERS.with(|folders| folders.borrow_mut().clear());
+    with_state(|state| state.folders.clear());
 }
 
 /// The files that lists named `lists` hold, at or below `scope`: from
@@ -199,8 +297,8 @@ pub fn members(tree: &TreeView, scope: NodeId, lists: &[String]) -> HashSet<Node
         }
     }
     let root = tree.path(scope);
-    FOLDERS.with(|known| {
-        for (folder, folder_lists) in known.borrow().iter() {
+    with_state(|state| {
+        for (folder, folder_lists) in &state.folders {
             if (scope == tree.root() || folder.starts_with(&root)) && folder_lists.keys().any(|name| lists.iter().any(|l| l.eq_ignore_ascii_case(name))) {
                 folders.insert(folder.clone());
             }
@@ -326,6 +424,57 @@ mod tests {
         held.sort();
         assert_eq!(held, [a.clone(), b.clone()]);
         assert_eq!((super::list_name("1.filelist"), super::list_name("x.txt"), super::list_name(".filelist")), (Some("1"), None, None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::{known_lists, lists_known, lists_shown};
+    use gpui_kit::{Context, IntoElement, Render, TestAppContext, Window, div};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// Draws a file's badges: how many lists it showed, each time.
+    struct Drawn {
+        path: PathBuf,
+        shown: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.shown.borrow_mut().push(lists_shown(&self.path, cx).len());
+            div()
+        }
+    }
+
+    /// A file drawn shows the lists known; its folder's are read on a
+    /// thread – the window does not wait –, and it is drawn again with
+    /// them (in a window never shown).
+    #[gpui_kit::test]
+    fn the_lists_of_files_drawn_are_read_on_a_thread(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-marks-drawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bild.jpg"), "x").unwrap();
+        std::fs::write(dir.join("urlaub.filelist"), "bild.jpg\n").unwrap();
+        let path = dir.join("bild.jpg");
+        assert!(cx.update(|cx| lists_shown(&path, cx)).is_empty(), "not read on the window's thread");
+        assert!(lists_known(&path).is_empty());
+        cx.run_until_parked();
+        assert_eq!(lists_known(&path), ["urlaub"]);
+        assert_eq!(known_lists(), ["urlaub"]);
+
+        // Drawn in a window: again once read.
+        super::forget();
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let seen = shown.clone();
+        let (_view, cx) = cx.add_window_view(move |_, _| Drawn { path: path.clone(), shown: seen });
+        cx.run_until_parked();
+        let shown = shown.borrow();
+        assert_eq!(shown.first(), Some(&0), "drawn at once, without them");
+        assert_eq!(shown.last(), Some(&1), "drawn again with them");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

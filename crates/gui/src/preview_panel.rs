@@ -326,9 +326,17 @@ impl PreviewPanel {
         // [^], [1] … [9]: the file shown on that list, or off it.
         if let Some(list) = crate::marks::list_of_key(&k.key) {
             if let Some(path) = self.shown.clone() {
-                let error = crate::marks::toggle(&[path], list).err().map(|err| tr!("Could not write the list: {error}", error = err));
-                cx.emit(PreviewEvent::Marked(error));
-                cx.notify();
+                // Written on a thread; said when done.
+                let panel = cx.weak_entity();
+                crate::marks::toggle_soon(vec![path], list, cx, move |result, cx| {
+                    let error = result.err().map(|err| tr!("Could not write the list: {error}", error = err));
+                    panel
+                        .update(cx, |_, cx| {
+                            cx.emit(PreviewEvent::Marked(error));
+                            cx.notify();
+                        })
+                        .ok();
+                });
             }
             cx.stop_propagation();
             return;
@@ -1078,7 +1086,7 @@ impl Render for PreviewPanel {
         let mut archive = archive.map(|contents| self.render_archive(contents, window, cx));
         let controls = self.render_controls(cx);
         // The lists the file shown is marked for, at the top left.
-        let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_of(path), cx));
+        let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_shown(path, cx), cx));
         let exif = self.render_exif(cx);
         let body: AnyElement = match &mut self.content {
             Content::Hint(text) => centered(div().child(*text).into_any_element()).into_any_element(),
@@ -1834,7 +1842,9 @@ mod mark_tests {
         cx.update(|window, cx| panel.read(cx).focus_handle(cx).focus(window, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("preview-marks").is_none());
-        cx.simulate_keystrokes("2");
+        // The key pressed without waiting for what it set off.
+        cx.update(|window, cx| window.dispatch_keystroke(gpui_kit::Keystroke::parse("2").unwrap(), cx));
+        assert!(!marked.get() && !dir.join("2.filelist").exists(), "written on a thread");
         cx.run_until_parked();
         assert!(marked.get());
         assert_eq!(crate::marks::lists_of(&picture), ["2"]);

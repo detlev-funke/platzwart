@@ -169,6 +169,12 @@ in the file properties of `platzwart.exe`.
   Explorer's entries come into the open menu once read – in the file
   list (rows and tiles) and in the folder tree. Tests read no menus of
   the system any more.
+- **Marks read and written beside the window:** The badges of the lists
+  a file is on no longer read its folder's `.filelist` files while the
+  list, the tiles or the preview are drawn: they show what is known, a
+  thread reads the rest, and they come in once read. [^] and [1] … [9]
+  write the list files on a thread too, one after the other, and say
+  when it is done. Fitting the name column counts the badges known.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
