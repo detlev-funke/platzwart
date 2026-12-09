@@ -717,16 +717,28 @@ impl Platzwart {
             let tree = tree.borrow();
             crate::marks::list_name(tree.name(node)).map(|name| {
                 let folder = tree.node(node).parent;
-                let title = tr!("List “{name}” in “{folder}”", name = name, folder = tree.display_name(folder));
-                (title, crate::marks::files_of(&tree, node))
+                tr!("List “{name}” in “{folder}”", name = name, folder = tree.display_name(folder))
             })
         };
         if is_dir {
             // Inside a pinned panel, opening a folder also goes to another panel.
             self.open_folder(node, Origin::Other, window, cx);
-        } else if let Some((title, files)) = list {
-            // A file list opened here: the files on it, as a list of their own.
-            self.show_files(&title, files, window, cx);
+        } else if let Some(title) = list {
+            // A file list opened here: the files on it, as a list of their
+            // own – the lists in its folder read on a thread.
+            let (key, handle) = (tree.key(), tree.handle());
+            let read = cx.background_executor().spawn(async move { crate::marks::files_of(&handle.view(), node) });
+            cx.spawn_in(window, async move |this, cx| {
+                let files = read.await;
+                this.update_in(cx, |this, window, cx| {
+                    // Found in a tree since replaced: they mean nothing in the new one.
+                    if this.tree.as_ref().is_some_and(|tree| tree.key() == key) {
+                        this.show_files(&title, files, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
         } else {
             shell::open(&path, cx);
         }

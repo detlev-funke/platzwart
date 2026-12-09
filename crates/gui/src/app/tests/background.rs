@@ -77,6 +77,35 @@ fn the_tree_takes_in_nothing_while_a_thread_reads(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A file list opened: the lists in its folder are read on a thread (here
+/// the window's, once it is free), then the files on it are shown.
+#[gpui_kit::test]
+fn a_file_list_opened_is_read_on_a_thread(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "open-list", &["a.txt", "b.txt", "c.txt"]);
+    std::fs::write(root.join("1.filelist"), "a.txt\nc.txt\n").unwrap();
+    app.update(&mut cx, |app, cx| {
+        let top = app.tree.clone().unwrap().whole().find_path(&root).unwrap();
+        app.rescan(&[top], cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !known(&app, &mut cx, &root.join("1.filelist")) {
+        assert!(Instant::now() < deadline, "the list file is scanned");
+        std::thread::sleep(Duration::from_millis(20));
+        tick(&mut cx);
+    }
+    crate::marks::forget();
+    let shown = list(&app, &mut cx).0;
+    app.update_in(&mut cx, |app, window, cx| {
+        let list = app.tree.clone().unwrap().whole().find_path(&root.join("1.filelist")).unwrap();
+        app.activate(list, window, cx);
+    });
+    assert_eq!(list(&app, &mut cx).0, shown, "not yet");
+    assert!(crate::marks::lists_known(&root.join("a.txt")).is_empty(), "the lists are read on a thread, not in the window");
+    cx.run_until_parked();
+    assert_eq!(list(&app, &mut cx).0, ["a.txt", "c.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Types `text` into the search field and asks for the search, as the
 /// field does after a short pause.
 fn search_for(app: &Entity<Platzwart>, cx: &mut VisualTestContext, text: &str) {

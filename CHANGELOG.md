@@ -214,6 +214,10 @@ in the file properties of `platzwart.exe`.
   time (a big folder on the way was gone through entry by entry); and
   while searching, whether a folder has subfolders with hits is no
   longer worked out each time it is drawn.
+- **A file list opened is read beside the window:** Opening a
+  `.filelist` reads the lists in its folder on a thread, then shows the
+  files on it – no longer in the window, which waited for the disk (or
+  the network).
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
