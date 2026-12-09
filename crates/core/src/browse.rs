@@ -612,9 +612,11 @@ mod platform {
         super::mountinfo(&String::from_utf8_lossy(&text))
     }
 
-    /// Capacity, and what is free for the user, in bytes.
-    #[cfg(target_os = "linux")]
-    // The field types differ between targets (u32 on some 32-bit ones).
+    /// Capacity, and what is free for the user, in bytes (on a Mac the APFS
+    /// container's, which its volumes share – as Finder tells it).
+    #[cfg(unix)]
+    // The field types differ between targets (u32 on macOS and some 32-bit
+    // Linux ones).
     #[allow(clippy::useless_conversion)]
     fn space(path: &std::path::Path) -> (Option<u64>, Option<u64>) {
         use std::os::unix::ffi::OsStrExt as _;
@@ -652,7 +654,6 @@ mod platform {
         Vec::new()
     }
 
-    // TODO: total/free space via statvfs on macOS too.
     pub fn drives() -> Vec<DriveInfo> {
         let drive = |root: PathBuf, label: String| DriveInfo {
             root,
@@ -663,7 +664,8 @@ mod platform {
             subst_of: None,
             same_volume_as: None,
         };
-        let mut drives = vec![drive(PathBuf::from("/"), "/".into())];
+        let (total, free) = space(std::path::Path::new("/"));
+        let mut drives = vec![DriveInfo { total, free, ..drive(PathBuf::from("/"), "/".into()) }];
         if cfg!(target_os = "macos") {
             // Network volumes (SMB …) are read only when opened.
             let network = std::process::Command::new("/sbin/mount")
@@ -676,18 +678,17 @@ mod platform {
                 drives.extend(volumes.into_iter().map(|v| {
                     let root = PathBuf::from("/Volumes").join(&v.name);
                     let kind = if network.contains(&root) { DriveKind::Network } else { DriveKind::Fixed };
-                    DriveInfo { kind, ..drive(root, v.name) }
+                    // A network volume is not asked: one not answering
+                    // would hold the start.
+                    let (total, free) = if kind == DriveKind::Network { (None, None) } else { space(&root) };
+                    DriveInfo { kind, total, free, ..drive(root, v.name) }
                 }));
             }
         }
-        // Linux: `/` with its space, then sticks, disks, network and
-        // optical mounts under their folder's name. A network mount is not
-        // asked for its space: one not answering would hold the start.
+        // Linux: sticks, disks, network and optical mounts under their
+        // folder's name. A network mount is not asked for its space either.
         #[cfg(target_os = "linux")]
         {
-            let (total, free) = space(std::path::Path::new("/"));
-            drives[0].total = total;
-            drives[0].free = free;
             drives.extend(super::linux_volumes(&mounts()).0.into_iter().map(|(root, kind)| {
                 let label = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
                 let (total, free) = if kind == DriveKind::Network { (None, None) } else { space(&root) };
@@ -701,6 +702,18 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux and macOS: `/` comes first, with its size and what is free
+    /// (read only; on Windows the drives have their own test).
+    #[cfg(unix)]
+    #[test]
+    fn the_root_with_its_space() {
+        let drives = drives();
+        let root = &drives[0];
+        assert_eq!(root.root, Path::new("/"));
+        let (total, free) = (root.total.expect("its size"), root.free.expect("what is free"));
+        assert!(total > 0 && free <= total, "{free} of {total}");
+    }
 
     #[test]
     fn lists_only_folders_sorted() {

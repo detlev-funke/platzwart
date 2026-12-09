@@ -168,7 +168,7 @@ packaging        packaging for Windows, macOS and Linux
 
 ## Not done yet
 
-- macOS: system icons, file clipboard, properties dialog, drive usage, preview
+- macOS: system icons, file clipboard, properties dialog, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
 - Linux: PDFs and videos preview as one picture (the first page, a frame),
   not page by page or played; under Wayland a window opened for a later start

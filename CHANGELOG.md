@@ -12,6 +12,10 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **macOS: drives with their size and what is free,** as on Linux: the
+  start volume (its APFS container's space, as Finder tells it) and the
+  volumes in /Volumes; network volumes are not asked. Not yet tried on a
+  Mac.
 - **Linux: previews of PDFs, videos and the like.** A file the preview
   shows no other way (no text, image, office document or archive) shows
   the picture the desktop's thumbnailers make of it, large – a PDF's
