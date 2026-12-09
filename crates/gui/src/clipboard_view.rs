@@ -116,7 +116,9 @@ pub struct FileEntry {
 }
 
 /// Counts what `clipboard` holds, by the index where it knows the entries,
-/// else on disk.
+/// else on disk (the view does the two apart, see
+/// [`ClipboardView::count_on_disk_soon`]).
+#[cfg(test)]
 pub fn count(clipboard: &ClipboardFiles, tree: Option<&TreeHandle>) -> Files {
     count_on_disk(count_known(clipboard, tree))
 }

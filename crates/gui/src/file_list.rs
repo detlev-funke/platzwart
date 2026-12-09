@@ -134,6 +134,10 @@ struct Marquee {
     last: Option<NodeId>,
 }
 
+/// The changes of the selection and of the list: what is worked out from
+/// both is kept for these.
+type SelectionKey = (u64, u64);
+
 /// What the status bar tells of a list (see [`FileList::totals`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Totals {
@@ -213,10 +217,10 @@ pub struct FileList {
     /// Counts the changes of `entries` (see [`Self::selected`]).
     listed: u64,
     /// The selection in list order, and the changes of both then.
-    in_order: std::cell::RefCell<Option<((u64, u64), Arc<[NodeId]>)>>,
+    in_order: std::cell::RefCell<Option<(SelectionKey, Arc<[NodeId]>)>>,
     /// What [`Self::totals`] told, and the changes of the list, the
     /// selection and the tree then.
-    totals: std::cell::RefCell<Option<((u64, u64, u64), Totals)>>,
+    totals: std::cell::RefCell<Option<((SelectionKey, u64), Totals)>>,
     /// How often those were worked out (tests).
     #[cfg(test)]
     totals_made: std::cell::Cell<usize>,
@@ -548,7 +552,7 @@ impl FileList {
     /// for each list, selection and state of the tree – the status bar
     /// asks each frame.
     pub fn totals(&self, tree: &TreeView) -> Totals {
-        let key = (self.selection.changes, self.listed, tree.version());
+        let key = ((self.selection.changes, self.listed), tree.version());
         if let Some((made_for, totals)) = *self.totals.borrow()
             && made_for == key
         {
