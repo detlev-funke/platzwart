@@ -172,8 +172,8 @@ packaging        packaging for Windows, macOS and Linux
   handlers, thumbnails, Explorer context menu, restoring from the trash
 - Linux: "Open with", thumbnails of videos and documents no file manager
   has made one for, preview handlers, the network neighbourhood, dragging
-  files out to other programs, one process for all windows; without X11 or
-  XWayland the file clipboard reaches only Platzwart itself
+  files out to other programs; without X11 or XWayland the file clipboard
+  reaches only Platzwart itself
 
 ## License
 

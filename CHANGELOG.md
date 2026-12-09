@@ -98,6 +98,12 @@ in the file properties of `platzwart.exe`.
   drives are disks, sticks, network shares or CDs. Tiles show the icon at
   their size where there is no thumbnail. SVG icons are drawn sharp at
   any size.
+- **Linux: one Platzwart for all windows.** A later start (from the menu,
+  a folder opened with Platzwart, the terminal) hands its folder to the
+  Platzwart running, which opens a window for it – the windows share one
+  index, as on Windows. Through a socket in the user's runtime folder,
+  one per display; a Platzwart that crashed does not stand in the way,
+  and "Restart now" waits for the one before to end.
 - **Packages for Linux (x64):** Each release brings
   `Platzwart-<version>-linux-x64.deb` for Debian and Ubuntu (`sudo apt
   install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other

@@ -4,9 +4,10 @@
 //! share one index. One with administrator rights stays on its own, and
 //! forwards nothing.
 //!
-//! On Windows through a named pipe only this user can write to; elsewhere
-//! (macOS hands a running app what it should open itself) nothing is
-//! handed over.
+//! On Windows through a named pipe only this user can write to; on Linux
+//! through a socket in the user's runtime folder (`$XDG_RUNTIME_DIR`, the
+//! user's alone), one per display; elsewhere (macOS hands a running app
+//! what it should open itself) nothing is handed over.
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +34,11 @@ pub fn send_to_running(folder: Option<&Path>) -> bool {
     {
         windows::send_to_running(&windows::pipe_name(), folder)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::socket_path().is_some_and(|socket| linux::send_to_running(&socket, folder))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = folder;
         false
@@ -48,7 +53,11 @@ pub fn listen(restarted: bool) -> Option<async_channel::Receiver<Request>> {
     {
         windows::listen(windows::pipe_name(), restarted)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::listen(linux::socket_path()?, restarted)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = restarted;
         None
@@ -279,6 +288,197 @@ mod windows {
             // Nobody listening any more: not taken.
             drop(requests);
             assert!(!send_to_running(&name, None));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use super::Request;
+
+    /// The longest folder taken, in bytes.
+    const MAX_BYTES: u32 = 64 * 1024;
+
+    /// In the user's runtime folder, which only the user can enter; per
+    /// display, so another desktop session of the same user has its own
+    /// Platzwart. `None` without a runtime folder.
+    pub fn socket_path() -> Option<PathBuf> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.has_root() && dir.is_dir())?;
+        let display = std::env::var("WAYLAND_DISPLAY").ok().filter(|name| !name.is_empty()).or_else(|| std::env::var("DISPLAY").ok());
+        // `wayland-0`, `:0` …: a name, short enough for a socket's path.
+        let display: String = display.unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let display = &display[display.len().saturating_sub(40)..];
+        Some(runtime.join(format!("platzwart-{display}.sock")))
+    }
+
+    /// The request as sent: the number of bytes of the folder (0: none),
+    /// little-endian, then the bytes.
+    fn encode(folder: Option<&Path>) -> Vec<u8> {
+        let bytes = folder.map(|folder| folder.as_os_str().as_bytes()).unwrap_or_default();
+        let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    fn decode(stream: &mut impl Read) -> Option<Request> {
+        let mut count = [0u8; 4];
+        stream.read_exact(&mut count).ok()?;
+        let count = u32::from_le_bytes(count);
+        if count > MAX_BYTES {
+            return None;
+        }
+        let mut bytes = vec![0u8; count as usize];
+        stream.read_exact(&mut bytes).ok()?;
+        let folder = (!bytes.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(bytes)));
+        Some(Request { folder })
+    }
+
+    pub fn send_to_running(socket: &Path, folder: Option<&Path>) -> bool {
+        // A folder given relative to where this one was started.
+        let folder = folder.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_path_buf()));
+        // No Platzwart running (or one that ended without tidying up).
+        let Ok(mut stream) = UnixStream::connect(socket) else { return false };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+        let mut taken = [0u8];
+        stream.write_all(&encode(folder.as_deref())).is_ok() && stream.read_exact(&mut taken).is_ok() && taken[0] == 1
+    }
+
+    /// The socket – if no other Platzwart has it: who holds the lock beside
+    /// it serves (the system lets go of the lock when a process ends, also
+    /// one that crashed), and what is left of a socket before is removed.
+    fn serve(socket: &Path) -> Option<(File, UnixListener)> {
+        let lock = File::options().create(true).truncate(false).write(true).open(socket.with_extension("lock")).ok()?;
+        lock.try_lock().ok()?;
+        let _ = std::fs::remove_file(socket);
+        let listener = UnixListener::bind(socket).ok()?;
+        Some((lock, listener))
+    }
+
+    pub fn listen(socket: PathBuf, restarted: bool) -> Option<async_channel::Receiver<Request>> {
+        let first = serve(&socket);
+        if first.is_none() && !restarted {
+            return None;
+        }
+        let (sender, receiver) = async_channel::unbounded();
+        std::thread::Builder::new()
+            .name("single instance".into())
+            .spawn(move || {
+                // Restarted: the Platzwart before holds the lock until it ends.
+                let mut held = first;
+                for _ in 0..60 {
+                    if held.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    held = serve(&socket);
+                }
+                // The lock is held as long as this thread runs.
+                let Some((_lock, listener)) = held else { return };
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    if let Some(request) = decode(&mut stream) {
+                        let taken = sender.send_blocking(request).is_ok();
+                        let _ = stream.write_all(&[u8::from(taken)]);
+                    }
+                    // Ending: later starts find no Platzwart at once.
+                    if sender.is_closed() {
+                        let _ = std::fs::remove_file(&socket);
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(receiver)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{listen, send_to_running};
+        use std::path::{Path, PathBuf};
+
+        fn socket(test: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("platzwart-single-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join("platzwart-test.sock")
+        }
+
+        /// A later start sends its folder over – one after another – and the
+        /// one running gets it; without one running nothing is handed over.
+        #[test]
+        fn a_later_start_sends_its_folder_over() {
+            let socket = socket("hand-over");
+            assert!(!send_to_running(&socket, None), "none running yet");
+            let requests = listen(socket.clone(), false).expect("serving");
+            assert!(listen(socket.clone(), false).is_none(), "only one serves");
+
+            let folder = Path::new("/home/jan/Fotos/Ürlaub 2024");
+            assert!(send_to_running(&socket, Some(folder)));
+            assert_eq!(requests.recv_blocking().unwrap().folder.as_deref(), Some(folder));
+            assert!(send_to_running(&socket, None), "again, without a folder");
+            assert_eq!(requests.recv_blocking().unwrap().folder, None);
+
+            // A relative folder arrives absolute.
+            assert!(send_to_running(&socket, Some(Path::new("relativ"))));
+            let got = requests.recv_blocking().unwrap().folder.unwrap();
+            assert!(got.is_absolute() && got.ends_with("relativ"), "{got:?}");
+
+            // Nobody listening any more: not taken, and the socket is gone.
+            drop(requests);
+            assert!(!send_to_running(&socket, None));
+            for _ in 0..50 {
+                if !socket.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!socket.exists());
+            let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+        }
+
+        /// What a Platzwart that crashed left behind does not stand in the
+        /// way: the socket is not answered, and the next one serves.
+        #[test]
+        fn a_socket_left_behind() {
+            let socket = socket("left");
+            drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+            assert!(socket.exists());
+            assert!(!send_to_running(&socket, None));
+            let requests = listen(socket.clone(), false).expect("serving");
+            assert!(send_to_running(&socket, Some(Path::new("/tmp"))));
+            assert_eq!(requests.recv_blocking().unwrap().folder.as_deref(), Some(Path::new("/tmp")));
+            let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+        }
+
+        /// Restarted, it waits for the one before to let go.
+        #[test]
+        fn a_restart_waits_its_turn() {
+            let socket = socket("restart");
+            let before = listen(socket.clone(), false).expect("serving");
+            let after = listen(socket.clone(), true).expect("waiting to serve");
+            // The one before ends: its thread lets go at the next request.
+            drop(before);
+            assert!(!send_to_running(&socket, None));
+            let mut taken = false;
+            for _ in 0..40 {
+                if send_to_running(&socket, Some(Path::new("/srv"))) {
+                    taken = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert!(taken, "the restarted one serves");
+            assert_eq!(after.recv_blocking().unwrap().folder.as_deref(), Some(Path::new("/srv")));
+            let _ = std::fs::remove_dir_all(socket.parent().unwrap());
         }
     }
 }
