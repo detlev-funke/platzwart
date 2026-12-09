@@ -448,7 +448,7 @@ impl ChipHelp {
                             .gap_2()
                             .child(div().text_sm().child(item.label.clone()))
                             .when(item.typed != item.label, |this| {
-                                this.child(div().text_xs().font_family(if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" }).text_color(muted).child(item.typed.clone()))
+                                this.child(div().text_xs().font_family(crate::overview::mono(cx)).text_color(muted).child(item.typed.clone()))
                             }),
                     )
                     .when(!item.detail.is_empty(), |this| {

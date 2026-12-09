@@ -404,7 +404,7 @@ fn preview(cx: &App) -> AnyElement {
         h_flex().child("    }"),
         h_flex().child("}"),
     ];
-    let code = v_flex().flex_1().h_full().py_1().font_family(mono()).children(lines.into_iter().enumerate().map(|(ix, line)| {
+    let code = v_flex().flex_1().h_full().py_1().font_family(mono(cx)).children(lines.into_iter().enumerate().map(|(ix, line)| {
         h_flex()
             .whitespace_nowrap()
             .child(div().w(px(26.)).pr_2().text_right().text_color(theme.muted_foreground).child((ix + 1).to_string()))
@@ -624,7 +624,7 @@ fn console(cx: &App) -> AnyElement {
                 .flex_1()
                 .p_2()
                 .gap_0p5()
-                .font_family(mono())
+                .font_family(mono(cx))
                 .whitespace_nowrap()
                 .child("PS C:\\Projekte\\app> git status")
                 .child("On branch main")

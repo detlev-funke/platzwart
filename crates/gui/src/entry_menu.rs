@@ -57,7 +57,7 @@ pub fn build(
     if target.is_drive {
         items.push(simple(Own::Open, open_icon, Command::Open));
         items.push(simple(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath));
-        if shell::HAS_PROPERTIES {
+        if shell::has_properties() {
             items.push(Some(PopupMenuItem::separator()));
             items.push(simple(Own::Properties, IconName::Wrench, Command::Properties));
         }
@@ -112,7 +112,7 @@ pub fn build(
         items.push(Some(PopupMenuItem::separator()));
         items.push(Some(new_item.icon(Icon::new(IconName::Plus))));
     }
-    if shell::HAS_PROPERTIES {
+    if shell::has_properties() {
         items.push(Some(PopupMenuItem::separator()));
         items.push(simple(Own::Properties, IconName::Wrench, Command::Properties));
     }
@@ -141,7 +141,7 @@ pub fn background(menu: PopupMenu, folder: NodeId, handler: CommandHandler, new_
         item(Own::CopyPath, IconName::ClipboardCopy, Command::CopyPath),
         item(Own::Rescan, IconName::RefreshCw, Command::Rescan),
     ];
-    if shell::HAS_PROPERTIES {
+    if shell::has_properties() {
         items.push(Some(PopupMenuItem::separator()));
         items.push(item(Own::Properties, IconName::Wrench, Command::Properties));
     }
@@ -231,7 +231,7 @@ mod tests {
 
         let mut order = vec![Own::Terminal.label(), Own::CopyPath.label(), Own::Archive.label(), Own::ExtractHere.label()];
         order.push("Senden an".into());
-        if shell::HAS_PROPERTIES {
+        if shell::has_properties() {
             order.push(Own::Properties.label());
         }
         let tops: Vec<_> = order

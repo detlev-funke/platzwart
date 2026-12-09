@@ -65,6 +65,17 @@ in the file properties of `platzwart.exe`.
   XWayland. Without an X server the files stay on Platzwart's own
   clipboard. Renaming never replaces anything, in one step where the file
   system can (`renameat2`).
+- **Linux: open, show in the file manager, properties, terminal.** Files
+  open with `xdg-open`, in their own folder. "Show in File Manager" asks
+  the desktop's file manager over D-Bus to show the entry selected
+  (`org.freedesktop.FileManager1` – Files, Dolphin, Nemo, Caja, Thunar);
+  where none answers, its folder opens. "Properties" shows the file
+  manager's dialog and is left out of the menus where there is none.
+  "Open terminal" starts the desktop's own terminal (Console, Ptyxis,
+  GNOME Terminal, Konsole, Xfce's …, else the one Debian and Ubuntu have
+  chosen) in the folder. "Open with", Explorer's menu entries, the
+  preview handlers, Win+E and "Open folders with Platzwart" stay
+  Windows-only and are not offered.
 
 ### Changed
 
@@ -94,6 +105,12 @@ in the file properties of `platzwart.exe`.
 
 ### Fixed
 
+- **Monospace text no longer names a font that may be missing:** The
+  search chips, the help on typing, the overview's pictures, the console
+  and a new host's fingerprint used Consolas (Menlo on macOS) by name –
+  on Linux, where Consolas is rarely installed, gpui stops at a family it
+  cannot find. They take the theme's monospace family now, which falls
+  back to one that is installed (DejaVu Sans Mono, Noto Sans Mono …).
 - **Leaving a name edited in place keeps the focus where it went:**
   Clicking the address bar or the search field while renaming (F2) kept
   the name typed, but sent the keyboard back to the file list.

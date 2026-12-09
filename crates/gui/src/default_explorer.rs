@@ -16,6 +16,9 @@
 //! What another file manager had set there is kept aside when switched on
 //! and put back when switched off.
 
+// The logic is tested on every platform; only Windows switches it.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 

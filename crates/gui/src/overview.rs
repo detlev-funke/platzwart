@@ -619,8 +619,11 @@ fn torn(color: Hsla) -> impl IntoElement {
 
 // --- the glimpses ------------------------------------------------------------
 
-fn mono() -> &'static str {
-    if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" }
+/// The theme's monospace family: one installed here (gpui-component swaps
+/// the platform's default for another where it is missing – gpui would
+/// stop at a family it cannot find).
+pub(crate) fn mono(cx: &App) -> SharedString {
+    cx.theme().mono_font_family.clone()
 }
 
 /// An entry as the lists show it: icon, name, something at the end.
@@ -723,10 +726,10 @@ fn copy_paste(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn clipboard(_: &App) -> AnyElement {
+fn clipboard(cx: &App) -> AnyElement {
     v_flex()
         .gap_0p5()
-        .font_family(mono())
+        .font_family(mono(cx))
         .child(entry(IconName::Code, "text/html", Some(format::bytes(4_200))))
         .child(entry(IconName::Image, "image/png", Some(format::bytes(120_000))))
         .child(entry(IconName::FileText, "text/plain", Some(format::bytes(900))))
@@ -738,7 +741,7 @@ fn preview(cx: &App) -> AnyElement {
     let (keyword, call, string) = (hsla(0.92, 0.55, 0.55, 1.), hsla(0.58, 0.6, 0.55, 1.), hsla(0.4, 0.5, 0.42, 1.));
     let span = |s: &'static str, color: Hsla| div().text_color(color).child(s);
     v_flex()
-        .font_family(mono())
+        .font_family(mono(cx))
         .text_color(text)
         .child(h_flex().child(span("fn ", keyword)).child("main() {"))
         .child(h_flex().child("    ").child(span("scan", call)).child("(").child(span("\"C:\\\\\"", string)).child(");"))
@@ -856,8 +859,8 @@ fn console(cx: &App) -> AnyElement {
     let text = cx.theme().foreground;
     v_flex()
         .gap_0p5()
-        .child(div().font_family(mono()).text_color(text).child("PS C:\\> git status"))
-        .child(div().font_family(mono()).text_color(hsla(0.4, 0.5, 0.42, 1.)).child("On branch main"))
+        .child(div().font_family(mono(cx)).text_color(text).child("PS C:\\> git status"))
+        .child(div().font_family(mono(cx)).text_color(hsla(0.4, 0.5, 0.42, 1.)).child("On branch main"))
         .child(entry(IconName::Server, "nas.local", None))
         .into_any_element()
 }

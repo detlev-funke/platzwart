@@ -205,7 +205,7 @@ impl RemotePanel {
                         .gap_2()
                         .text_sm()
                         .child(tr!("{address} is not known yet. Its key's fingerprint:", address = address))
-                        .child(div().font_family("Consolas").text_xs().child(fingerprint.clone()))
+                        .child(div().font_family(cx.theme().mono_font_family.clone()).text_xs().child(fingerprint.clone()))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tr!(
                             "If it matches the host's (ask its administrator), it is remembered in ~/.ssh/known_hosts – also for ssh."
                         ))),

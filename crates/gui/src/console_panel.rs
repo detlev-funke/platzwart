@@ -152,7 +152,8 @@ const FILE: &str = "konsole.txt";
 
 /// Opens a terminal window of the system at `dir`: Windows Terminal where
 /// installed, else the usual shell in a console window of its own; on macOS
-/// the Terminal app.
+/// the Terminal app; on Linux the desktop's own terminal (see
+/// [`linux_terminal`]).
 pub fn open_external(dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -176,8 +177,74 @@ pub fn open_external(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        std::process::Command::new("x-terminal-emulator").current_dir(dir).spawn().map(drop)
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let mut command = linux_terminal(dir, &desktop, &on_path)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal program found"))?;
+        let mut child = command.spawn()?;
+        // Many hand the window to a server and end at once: reaped, so no
+        // zombie stays behind.
+        let _ = std::thread::Builder::new().name("terminal".into()).spawn(move || child.wait());
+        Ok(())
     }
+}
+
+/// How a Linux terminal is told the folder to start in.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+enum StartsIn {
+    /// `--flag=DIR`
+    Joined(&'static str),
+    /// `flags… DIR`
+    Apart(&'static [&'static str]),
+    /// Its working directory only.
+    Here,
+}
+
+/// Linux terminals, the desktop's own first: `(program, desktops it
+/// belongs to, how it starts in a folder)`. `x-terminal-emulator` is the
+/// one chosen on Debian and Ubuntu.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+const TERMINALS: &[(&str, &[&str], StartsIn)] = &[
+    ("x-terminal-emulator", &[], StartsIn::Here),
+    ("ptyxis", &["gnome"], StartsIn::Joined("--working-directory=")),
+    ("kgx", &["gnome"], StartsIn::Joined("--working-directory=")),
+    ("gnome-terminal", &["gnome", "cinnamon", "x-cinnamon", "unity", "budgie"], StartsIn::Joined("--working-directory=")),
+    ("konsole", &["kde"], StartsIn::Apart(&["--workdir"])),
+    ("xfce4-terminal", &["xfce"], StartsIn::Joined("--working-directory=")),
+    ("mate-terminal", &["mate"], StartsIn::Joined("--working-directory=")),
+    ("qterminal", &["lxqt"], StartsIn::Apart(&["--workdir"])),
+    ("lxterminal", &["lxde"], StartsIn::Joined("--working-directory=")),
+    ("tilix", &[], StartsIn::Joined("--working-directory=")),
+    ("alacritty", &[], StartsIn::Apart(&["--working-directory"])),
+    ("kitty", &[], StartsIn::Apart(&["--directory"])),
+    ("foot", &[], StartsIn::Joined("--working-directory=")),
+    ("wezterm", &[], StartsIn::Apart(&["start", "--cwd"])),
+    ("xterm", &[], StartsIn::Here),
+];
+
+/// The terminal to open at `dir` on Linux: one of the desktop's own
+/// (`desktop`: `XDG_CURRENT_DESKTOP`, like `ubuntu:GNOME`), else the first
+/// of the others `find` finds (on `PATH`); `None` if there is none.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn linux_terminal(dir: &Path, desktop: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<std::process::Command> {
+    let desktop = desktop.to_lowercase();
+    let ours = |of: &[&str]| desktop.split(':').any(|d| of.contains(&d));
+    let (own, others): (Vec<_>, Vec<_>) = TERMINALS.iter().partition(|(_, of, _)| ours(of));
+    own.into_iter().chain(others).find_map(|(name, _, starts)| {
+        let mut command = std::process::Command::new(find(name)?);
+        match starts {
+            StartsIn::Joined(flag) => {
+                let mut arg = std::ffi::OsString::from(flag);
+                arg.push(dir);
+                command.arg(arg);
+            }
+            StartsIn::Apart(flags) => {
+                command.args(*flags).arg(dir);
+            }
+            StartsIn::Here => {}
+        }
+        command.current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        Some(command)
+    })
 }
 
 // ----------------------------------------------------------------------------
@@ -225,6 +292,9 @@ fn spawn_shell(shell: &Shell, dir: &Path, size: Size, window_size: WindowSize, i
     // someone put there.
     #[cfg(windows)]
     let program = format!("\"{program}\"");
+    // Windows has more fields (how arguments are escaped); elsewhere
+    // there are none left over.
+    #[cfg_attr(not(windows), allow(clippy::needless_update))]
     let options = tty::Options {
         shell: Some(tty::Shell::new(program, shell.args.clone())),
         working_directory: Some(dir.to_path_buf()),
@@ -301,14 +371,9 @@ struct Metrics {
 }
 
 fn metrics(window: &mut Window, cx: &App) -> Metrics {
-    let family = if cfg!(windows) {
-        "Consolas"
-    } else if cfg!(target_os = "macos") {
-        "Menlo"
-    } else {
-        "DejaVu Sans Mono"
-    };
-    let font = font(family);
+    // The theme's monospace family: Consolas, Menlo, DejaVu Sans Mono – or
+    // one installed in its place (gpui would stop at a missing one).
+    let font = font(cx.theme().mono_font_family.clone());
     let font_size = crate::zoom::scaled(FONT_SIZE, cx);
     let text = window.text_system();
     let id = text.resolve_font(&font);
@@ -1227,6 +1292,39 @@ mod tests {
         focus(cx);
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(console.read_with(cx, |c, _| c.tabs.clone()), [false, true]);
+    }
+
+    /// On Linux "Open terminal" takes the desktop's own terminal, started
+    /// in the folder (each told it its own way), else the one Debian has
+    /// chosen, else the first one there – nothing is started here.
+    #[test]
+    fn the_desktops_own_terminal() {
+        use std::ffi::OsStr;
+        use std::path::{Path, PathBuf};
+        let dir = Path::new("/home/jan/Daten, alt");
+        let there = |names: &'static [&'static str]| {
+            move |name: &str| names.contains(&name).then(|| PathBuf::from(format!("/usr/bin/{name}")))
+        };
+        let all = there(&["xterm", "konsole", "kgx", "x-terminal-emulator", "wezterm"]);
+        let args = |c: &std::process::Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+        let gnome = super::linux_terminal(dir, "ubuntu:GNOME", &all).unwrap();
+        assert_eq!(gnome.get_program(), OsStr::new("/usr/bin/kgx"));
+        assert_eq!(args(&gnome), ["--working-directory=/home/jan/Daten, alt"]);
+        assert_eq!(gnome.get_current_dir(), Some(dir));
+
+        let kde = super::linux_terminal(dir, "KDE", &all).unwrap();
+        assert_eq!(kde.get_program(), OsStr::new("/usr/bin/konsole"));
+        assert_eq!(args(&kde), ["--workdir", "/home/jan/Daten, alt"]);
+
+        let elsewhere = super::linux_terminal(dir, "i3", &all).unwrap();
+        assert_eq!(elsewhere.get_program(), OsStr::new("/usr/bin/x-terminal-emulator"));
+        assert!(args(&elsewhere).is_empty());
+        assert_eq!(elsewhere.get_current_dir(), Some(dir));
+
+        let wezterm = super::linux_terminal(dir, "", &there(&["wezterm"])).unwrap();
+        assert_eq!(args(&wezterm), ["start", "--cwd", "/home/jan/Daten, alt"]);
+        assert!(super::linux_terminal(dir, "GNOME", &|_: &str| None).is_none());
     }
 
     #[test]

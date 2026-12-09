@@ -190,7 +190,7 @@ impl Platzwart {
                 let can_save = app.read(cx).search_bar.read(cx).chips.iter().any(|c| c.on);
                 let theme = cx.theme().clone();
                 let muted = theme.muted_foreground;
-                let mono = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+                let mono = theme.mono_font_family.clone();
                 let heading = |text: &'static str| div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(text);
                 let row = |ix: usize, group: ChipKind| {
                     let (app, popover) = (app.downgrade(), popover.clone());
@@ -203,7 +203,7 @@ impl Platzwart {
                         .text_xs()
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.list_hover))
-                        .child(div().w(px(84.)).flex_shrink_0().overflow_hidden().text_ellipsis().font_family(mono).text_color(color).child(group.label()))
+                        .child(div().w(px(84.)).flex_shrink_0().overflow_hidden().text_ellipsis().font_family(mono.clone()).text_color(color).child(group.label()))
                         .child(div().w(px(110.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(group.name()))
                         .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(muted).child(group.holds()))
                         .on_click(move |_, window, cx| {
@@ -569,7 +569,7 @@ impl Platzwart {
                         .item(item(shell::reveal_label(), Command::Reveal))
                         .separator()
                         .item(item(tr!("Rescan"), Command::Rescan));
-                    if shell::HAS_PROPERTIES { menu.separator().item(item(tr!("Properties"), Command::Properties)) } else { menu }
+                    if shell::has_properties() { menu.separator().item(item(tr!("Properties"), Command::Properties)) } else { menu }
                 }
             });
 

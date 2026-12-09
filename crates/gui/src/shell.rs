@@ -1,32 +1,54 @@
 //! Desktop integration: open, open with, reveal, properties, recycle bin.
 //!
 //! The app's layer: which thread a call runs on, the texts, what tests see.
-//! Talking to the system (Win32) is the shell crate's (`platzwart_shell`).
+//! Talking to the system (Win32; on Linux xdg-open and D-Bus) is the shell
+//! crate's (`platzwart_shell`).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
 
-/// Whether the platform offers an "Open with" chooser and a properties dialog.
+/// Whether the platform offers an "Open with" chooser (Windows only).
 pub const HAS_OPEN_WITH: bool = cfg!(windows);
-pub const HAS_PROPERTIES: bool = cfg!(windows);
+
+/// Whether the platform has a properties dialog to show: Windows always;
+/// Linux where the file manager answers on D-Bus, else the menu item is
+/// left out. Tests never ask the bus.
+pub fn has_properties() -> bool {
+    if cfg!(all(test, not(windows))) { false } else { platzwart_shell::has_properties() }
+}
+
+/// Asks the desktop early, on a thread of its own, whether it has a
+/// properties dialog (Linux: a D-Bus round trip), so the first menu opened
+/// does not wait for it.
+pub fn ask_ahead() {
+    #[cfg(all(target_os = "linux", not(test)))]
+    let _ = std::thread::Builder::new().name("ask-desktop".into()).spawn(platzwart_shell::has_properties);
+}
 
 pub fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") { tr!("Show in Finder") } else { tr!("Show in Explorer") }
+    if cfg!(target_os = "macos") {
+        tr!("Show in Finder")
+    } else if cfg!(windows) {
+        tr!("Show in Explorer")
+    } else {
+        tr!("Show in File Manager")
+    }
 }
 
 /// Open with the program the desktop associates with the file. On Windows,
 /// as Explorer does on a double-click: with the file's default verb and
 /// in its own folder, so a batch file (`.cmd`, `.bat`) with relative paths
-/// finds what lies next to it. (Tests start nothing: see `OPENED`.)
+/// finds what lies next to it; on Linux with `xdg-open`, also in the
+/// file's folder. (Tests start nothing: see `OPENED`.)
 pub fn open(path: &Path, cx: &App) {
     #[cfg(test)]
     {
         let _ = cx;
         OPENED.with_borrow_mut(|opened| opened.push(path.to_path_buf()));
     }
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     {
         let _ = cx;
         // On a thread of its own: the shell may take a while to answer;
@@ -36,7 +58,7 @@ pub fn open(path: &Path, cx: &App) {
             let _ = platzwart_shell::open(&path, platzwart_shell::Show::Normal);
         });
     }
-    #[cfg(all(not(windows), not(test)))]
+    #[cfg(all(not(any(windows, target_os = "linux")), not(test)))]
     cx.open_with_system(path);
 }
 
@@ -46,10 +68,13 @@ thread_local! {
     pub static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Show the entry selected in Explorer or Finder. On Windows explorer.exe
-/// itself is started: the shell's way (`SHOpenFolderAndSelectItems`, which
-/// gpui takes) opens the folder with its default verb – Platzwart's own,
-/// once Platzwart opens folders instead of Explorer.
+/// Show the entry selected in Explorer, Finder or the file manager. On
+/// Windows explorer.exe itself is started: the shell's way
+/// (`SHOpenFolderAndSelectItems`, which gpui takes) opens the folder with
+/// its default verb – Platzwart's own, once Platzwart opens folders
+/// instead of Explorer. On Linux the file manager is asked over D-Bus
+/// (`org.freedesktop.FileManager1`), on a thread of its own; where none
+/// answers, the folder opens.
 pub fn reveal(path: &Path, cx: &App) {
     #[cfg(windows)]
     {
@@ -61,7 +86,20 @@ pub fn reveal(path: &Path, cx: &App) {
         #[cfg(test)]
         REVEALED.with_borrow_mut(|revealed| revealed.push(command));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = cx;
+        #[cfg(not(test))]
+        {
+            let path = path.to_path_buf();
+            let _ = std::thread::Builder::new().name("reveal".into()).spawn(move || {
+                let _ = platzwart_shell::reveal(&path);
+            });
+        }
+        #[cfg(test)]
+        REVEALED.with_borrow_mut(|revealed| revealed.push(path.to_path_buf()));
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     cx.reveal_path(path);
 }
 
@@ -81,6 +119,13 @@ fn reveal_command(path: &Path) -> std::process::Command {
 thread_local! {
     /// What tests showed in Explorer, in turn (nothing is started).
     static REVEALED: std::cell::RefCell<Vec<std::process::Command>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(target_os = "linux", test))]
+thread_local! {
+    /// What tests showed in the file manager, in turn (the bus is never
+    /// asked).
+    static REVEALED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Moves `paths` to the recycle bin (Windows) or the trash (macOS) in one
@@ -243,11 +288,21 @@ pub fn open_with(path: &Path) {
     }
 }
 
-/// The file's properties dialog. Does nothing where unsupported.
+/// The file's properties dialog. Does nothing where unsupported. On Linux
+/// the file manager's, asked over D-Bus on a thread of its own.
 pub fn properties(path: &Path) {
-    if HAS_PROPERTIES {
-        let _ = platzwart_shell::properties(path);
+    if !has_properties() {
+        return;
     }
+    #[cfg(target_os = "linux")]
+    {
+        let path = path.to_path_buf();
+        let _ = std::thread::Builder::new().name("properties".into()).spawn(move || {
+            let _ = platzwart_shell::properties(&path);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = platzwart_shell::properties(path);
 }
 
 #[cfg(test)]
@@ -396,6 +451,39 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!((read("a.txt"), read("A.txt")), ("klein".to_string(), "gross".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder without read permission is locked; a missing one is not
+    /// (root reads everything: nothing to check then).
+    #[cfg(unix)]
+    #[test]
+    fn locked_folders_by_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("platzwart-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_locked(&dir));
+        assert!(!is_locked(&dir.join("gibt es nicht")));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&dir).is_ok();
+        let locked = is_locked(&dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(locked || readable, "reading should have been denied");
+    }
+
+    /// "Show in File Manager" asks for the entry itself, on a thread of its
+    /// own – in tests only noted down: nothing is started, the bus is never
+    /// asked (and so no properties dialog is offered).
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    fn show_in_the_file_manager(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            super::reveal(Path::new("/home/jan/Daten, alt/Bericht 1.txt"), cx);
+            super::reveal(Path::new("/"), cx);
+        });
+        assert_eq!(super::REVEALED.take(), [PathBuf::from("/home/jan/Daten, alt/Bericht 1.txt"), PathBuf::from("/")]);
+        assert!(!super::has_properties());
+        super::properties(Path::new("/home/jan"));
     }
 
     /// A folder the user may not read is locked; a missing one is not.

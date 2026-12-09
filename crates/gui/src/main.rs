@@ -144,6 +144,9 @@ fn main() {
         // every folder, past its permissions – else most locked ones (System
         // Volume Information, other users' folders) stay locked even so.
         shell::enable_backup_reading();
+        // Linux: whether the file manager has a properties dialog (D-Bus),
+        // asked before the first menu.
+        shell::ask_ahead();
 
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

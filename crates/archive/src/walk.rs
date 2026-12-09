@@ -38,6 +38,7 @@ pub(crate) struct Item {
     /// Unix permission bits (`st_mode & 0o7777`), on Unix only.
     pub unix_mode: Option<u32>,
     /// Windows file attributes, on Windows only.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub win_attributes: Option<u32>,
 }
 
