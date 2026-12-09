@@ -95,6 +95,8 @@ pub fn shells() -> &'static [Shell] {
     &SHELLS
 }
 
+/// Where `program` is on `PATH` (Windows: pwsh.exe; Linux: the terminals).
+#[cfg(not(target_os = "macos"))]
 fn on_path(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join(program)).find(|p| p.is_file()))

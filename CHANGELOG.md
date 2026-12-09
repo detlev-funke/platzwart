@@ -12,6 +12,12 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Checks on macOS too:** the workflow that runs clippy and all tests for
+  each push to `main` and each pull request now runs them on a Mac as
+  well (macos-15), beside Windows and Linux. Until now macOS was only
+  built for a release. On the way: a helper only Windows and Linux use
+  is left out on macOS (clippy counts it unused there), and two tests
+  press the text field's own keys, Cmd on a Mac (select all, undo).
 - **macOS: drives with their size and what is free,** as on Linux: the
   start volume (its APFS container's space, as Finder tells it) and the
   volumes in /Volumes; network volumes are not asked. Not yet tried on a

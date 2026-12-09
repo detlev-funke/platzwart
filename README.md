@@ -121,7 +121,8 @@ cargo run --manifest-path tools/notices/Cargo.toml   # update THIRD-PARTY-NOTICE
 ```
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs clippy and the
-tests on Windows and Linux for every push to `main` and every pull request.
+tests on Windows, Linux and macOS for every push to `main` and every pull
+request.
 
 ## Versions and releases
 

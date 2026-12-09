@@ -1,5 +1,5 @@
-# Clippy and the tests of the whole workspace, on Windows and Linux, for
-# every push to main and every pull request. The tests are headless: no
+# Clippy and the tests of the whole workspace, on Windows, Linux and macOS,
+# for every push to main and every pull request. The tests are headless: no
 # display, no real clipboard, trash or settings (see the tests themselves).
 name: CI
 
@@ -22,7 +22,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        # macos-15 as in release.yml: its Xcode 16 still brings the Metal
+        # compiler gpui builds its shaders with. It is the only check of
+        # what is compiled for macOS alone (cfg target_os = "macos", and
+        # what Windows and Linux leave out) before a release.
+        os: [windows-latest, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

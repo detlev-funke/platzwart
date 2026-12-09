@@ -431,7 +431,8 @@ mod tests {
         cx.run_until_parked();
         assert!(dialog_open(cx), "a/b is no name: the dialog stays");
         assert!(got.borrow().is_empty());
-        cx.simulate_keystrokes("ctrl-a backspace");
+        // Select all in the field: Cmd+A on a Mac, Ctrl+A elsewhere.
+        cx.simulate_keystrokes("secondary-a backspace");
         cx.simulate_input("neu.txt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

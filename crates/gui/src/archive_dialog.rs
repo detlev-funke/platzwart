@@ -842,7 +842,8 @@ mod stamp_tests {
 
         click(2, cx);
         assert_eq!(output(cx), dir.join("notiz-4.zip").display().to_string(), "after 3, sealed as 7z");
-        cx.simulate_keystrokes("ctrl-z");
+        // The text field's undo: Cmd+Z on a Mac, Ctrl+Z elsewhere.
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(output(cx), plain, "Ctrl+Z takes it out");
 
         // Around midnight the day may change while clicking.
