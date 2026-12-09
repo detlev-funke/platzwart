@@ -14,13 +14,13 @@ in the file properties of `platzwart.exe`.
 
 - **Linux: the network.** "Network" in the folder tree lists the computers
   that announce shared folders on the local network (NAS, Samba servers,
-  Macs – found through Avahi) and those with a share mounted already. A
+  Macs – found through Avahi), the Windows PCs – found as Windows finds
+  them (WS-Discovery) – and those with a share mounted already. A
   computer lists its shares (through GVfs, or `smbclient`); a share opened
   is mounted by GVfs – with the passwords the desktop keeps, else as guest
   – and read from there, so its files can be opened, copied and dragged
   like any others. `smb://server/share` and `\\server\share` can be typed
-  into the address bar. Windows PCs, which announce themselves otherwise,
-  are reached by name.
+  into the address bar.
 - **Linux and macOS: dragging out of every view.** Files and folders dragged
   out of the window from the list, the tiles or the folder tree can be
   dropped in the file manager, a mail or any program – on Linux under

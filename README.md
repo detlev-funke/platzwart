@@ -171,10 +171,9 @@ packaging        packaging for Windows, macOS and Linux
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
 - Linux: thumbnails of videos and documents no file manager has made one
-  for, preview handlers; in the network, Windows PCs (which announce
-  themselves with WS-Discovery) are only reached by name, and shares that
-  need a password the desktop does not keep cannot be opened; without X11
-  or XWayland the file clipboard reaches only Platzwart itself
+  for, preview handlers; in the network, shares that need a password the
+  desktop does not keep cannot be opened; without X11 or XWayland the file
+  clipboard reaches only Platzwart itself
 
 ## License
 

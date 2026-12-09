@@ -1,19 +1,21 @@
 //! The network on Linux, the way the desktops find and reach it: computers
-//! that announce SMB over Zeroconf (Avahi, on the system bus) and those
-//! with a share mounted already; their shares as GVfs lists them (`gio
-//! list`), or `smbclient`; a share read through GVfs's mount (`gio mount`,
-//! with the passwords the desktop keeps, or as guest), whose files then
-//! lie below `$XDG_RUNTIME_DIR/gvfs`.
+//! that announce SMB over Zeroconf (Avahi, on the system bus), Windows PCs
+//! as Windows finds them (WS-Discovery) and those with a share mounted
+//! already; their shares as GVfs lists them (`gio list`), or `smbclient`; a
+//! share read through GVfs's mount (`gio mount`, with the passwords the
+//! desktop keeps, or as guest), whose files then lie below
+//! `$XDG_RUNTIME_DIR/gvfs`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::smb;
+use crate::{smb, wsd};
 
 const AVAHI: &str = "org.freedesktop.Avahi";
 const AVAHI_SERVER: &str = "org.freedesktop.Avahi.Server";
@@ -26,19 +28,65 @@ const SEARCH: Duration = Duration::from_secs(3);
 const LISTING: Duration = Duration::from_secs(30);
 /// How long a mount may take (a password asked for is not answered).
 const MOUNTING: Duration = Duration::from_secs(60);
+/// How long WS-Discovery waits for answers, and then for each name
+/// (answers come within half a second).
+const PROBING: Duration = Duration::from_secs(2);
+
+/// The Windows PCs found, by name (`BUERO-PC`), and their addresses: their
+/// names are not always resolved (NetBIOS, LLMNR), so they are reached at
+/// those.
+static ADDRESSES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// `\\host` for each computer found: those announcing SMB on the local
-/// network (Avahi), and those whose shares GVfs has mounted.
+/// network (Avahi), the Windows PCs (WS-Discovery), and those whose shares
+/// GVfs has mounted.
 pub(crate) fn network_entries() -> io::Result<Vec<String>> {
-    let mut hosts = mounted_shares().into_iter().map(|(server, _, _)| server).collect::<Vec<_>>();
+    let windows = std::thread::Builder::new()
+        .name("ws-discovery".into())
+        .spawn(|| wsd::computers(Ipv4Addr::UNSPECIFIED, wsd::MULTICAST, PROBING))?;
+    let mut hosts = mounted_shares().into_iter().map(|(server, _, _)| named(&server)).collect::<Vec<_>>();
     // Without Avahi (no daemon, no system bus), only those.
     hosts.extend(announced(SEARCH).unwrap_or_default());
+    // Without a network (no route for multicast), none.
+    let windows = windows.join().ok().and_then(Result::ok).unwrap_or_default();
+    if let Ok(mut addresses) = ADDRESSES.lock() {
+        for pc in &windows {
+            if let Some(host) = &pc.host {
+                addresses.retain(|(name, _)| !name.eq_ignore_ascii_case(&pc.name));
+                addresses.push((pc.name.clone(), host.clone()));
+            }
+        }
+    }
+    // A Samba server announces itself both ways: once, by its host name.
+    let stem = |host: &str| host.strip_suffix(".local").unwrap_or(host).to_lowercase();
+    let announced: HashSet<String> = hosts.iter().map(|host| stem(host)).collect();
+    hosts.extend(windows.into_iter().map(|pc| pc.name).filter(|name| !announced.contains(&stem(name))));
     let mut seen = HashSet::new();
     Ok(hosts.into_iter().filter(|host| seen.insert(host.to_lowercase())).map(|host| format!(r"\\{host}")).collect())
 }
 
+/// Where `server` is reached: the address of a Windows PC found by that
+/// name, else the name.
+fn reach(server: &str) -> String {
+    ADDRESSES
+        .lock()
+        .ok()
+        .and_then(|addresses| addresses.iter().find(|(name, _)| name.eq_ignore_ascii_case(server)).map(|(_, host)| host.clone()))
+        .unwrap_or_else(|| server.to_string())
+}
+
+/// The name of the Windows PC at the address `server`, else `server`.
+fn named(server: &str) -> String {
+    ADDRESSES
+        .lock()
+        .ok()
+        .and_then(|addresses| addresses.iter().find(|(_, host)| host.eq_ignore_ascii_case(server)).map(|(name, _)| name.clone()))
+        .unwrap_or_else(|| server.to_string())
+}
+
 /// The shares of `server`: as GVfs lists them, else `smbclient` – as guest.
 pub(crate) fn network_shares(server: &str) -> io::Result<Vec<String>> {
+    let server = &reach(server);
     let gio = run("gio", [OsStr::new("list"), OsStr::new(&smb::server_uri(server))], LISTING);
     if let Ok(output) = &gio
         && output.status.success()
@@ -68,7 +116,7 @@ pub(crate) fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
     if let Some(path) = mounted(server, share) {
         return Ok(path);
     }
-    let uri = smb::share_uri(server, share);
+    let uri = smb::share_uri(&reach(server), share);
     let output = run("gio", [OsStr::new("mount"), OsStr::new(&uri)], MOUNTING)?;
     if !output.status.success() {
         // No password kept for it: as guest, where the share lets guests in.
@@ -90,10 +138,15 @@ pub(crate) fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// The folder GVfs shows `share` of `server` in, if it is mounted.
+/// The folder GVfs shows `share` of `server` in, if it is mounted (by its
+/// name, or at its address).
 fn mounted(server: &str, share: &str) -> Option<PathBuf> {
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    mounted_shares().into_iter().find(|(s, sh, _)| same(s, server) && same(sh, share)).map(|(_, _, path)| path)
+    let address = reach(server);
+    mounted_shares()
+        .into_iter()
+        .find(|(s, sh, _)| (same(s, server) || same(s, &address)) && same(sh, share))
+        .map(|(_, _, path)| path)
 }
 
 /// The SMB shares GVfs has mounted: computer, share, folder.

@@ -54,11 +54,12 @@
 //! it on through XWayland. Icons come from the user's icon theme, by the
 //! type shared-mime-info gives a name; [`thumbnail`]s from the desktop's
 //! thumbnail cache, or images themselves. [`drag_out`] speaks XDND in an
-//! X11 session. The network: computers announcing SMB through Avahi, their
-//! shares through GVfs (`gio`) or `smbclient`, a share read where GVfs
-//! mounts it ([`mount_share`]). [`file_operation`] copies and moves itself,
-//! without dialogs: a name taken gets a free one. Moving to the trash is
-//! not this crate's (the app uses the `trash` crate, which follows the
+//! X11 session. The network: computers announcing SMB through Avahi, and
+//! Windows PCs through WS-Discovery; their shares through GVfs (`gio`) or
+//! `smbclient`; a share read where GVfs mounts it ([`mount_share`]).
+//! [`file_operation`] copies and moves itself, without dialogs: a name
+//! taken gets a free one. Moving to the trash is not this crate's (the app
+//! uses the `trash` crate, which follows the
 //! FreeDesktop trash specification).
 //!
 //! # Other platforms
@@ -99,6 +100,8 @@ mod icon_theme;
 mod thumbnails;
 #[cfg(any(test, target_os = "linux"))]
 mod smb;
+#[cfg(any(test, target_os = "linux"))]
+mod wsd;
 #[cfg(any(test, target_os = "linux"))]
 mod xdnd;
 
@@ -668,9 +671,9 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// answers, often seconds: call it on a background thread.
 ///
 /// Linux: the computers announcing SMB on the local network (Zeroconf,
-/// through Avahi on the system bus; by their host names, `nas.local`) and
-/// those with a share GVfs has mounted. Windows PCs announce themselves
-/// otherwise (WS-Discovery) and are not found – by name they can be reached.
+/// through Avahi on the system bus; by their host names, `nas.local`), the
+/// Windows PCs as Windows finds them (WS-Discovery: by their names, reached
+/// at the addresses they gave) and those with a share GVfs has mounted.
 pub fn network_entries() -> io::Result<Vec<String>> {
     sys::network_entries()
 }
