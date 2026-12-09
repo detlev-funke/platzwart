@@ -48,6 +48,8 @@ pub struct Index {
     follow: Option<Follow>,
     /// Shared with each [`Paused`] there is.
     paused: Arc<()>,
+    /// A thread taking note of the file lists in the tree read.
+    learning: Option<Task<()>>,
     _ticker: Task<()>,
 }
 
@@ -96,6 +98,7 @@ impl Index {
             main_scan: None,
             rescans: Vec::new(),
             paused: Arc::new(()),
+            learning: None,
             drives: Vec::new(),
             scanned_drives: 0,
             scan_time: None,
@@ -162,6 +165,14 @@ impl Index {
     #[cfg(test)]
     pub fn is_paused(&self) -> bool {
         Arc::strong_count(&self.paused) > 1
+    }
+
+    /// Reads `root` alone, into a new tree, as the scan of all drives.
+    #[cfg(test)]
+    pub fn scan_only(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let (tree, scanner) = scan::start_with(vec![scan::ScanRoot { path: root, label: String::new() }], Vec::new(), Vec::new());
+        self.replace(tree, cx);
+        self.main_scan = Some(scanner);
     }
 
     /// Whether `tree` is this index's current tree (not one replaced since).
@@ -311,9 +322,21 @@ impl Index {
             cx.emit(trouble);
         }
         if finished {
-            // The file lists there are, for the suggestions.
-            crate::marks::learn_from_tree(&shared.read().view(ALL));
+            // The file lists there are, for the suggestions: found on a
+            // thread (it goes through the whole tree), the windows drawn
+            // again then.
+            let learning = cx.background_executor().spawn(async move { crate::marks::learn_from_tree(&shared.read().view(ALL)) });
+            self.learning = Some(cx.spawn(async move |_, cx| {
+                learning.await;
+                cx.update(|cx| cx.refresh_windows());
+            }));
         }
+    }
+
+    /// Takes in what came, now (else every [`TICK`]).
+    #[cfg(test)]
+    pub fn drain_now(&mut self, cx: &mut Context<Self>) {
+        self.drain(cx);
     }
 
     /// Scans running (also of single folders).

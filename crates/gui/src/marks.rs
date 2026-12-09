@@ -449,6 +449,35 @@ mod thread_tests {
         }
     }
 
+    /// Once all drives are read, the lists in the tree are noted (for the
+    /// suggestions) – by a thread, not by the window taking in the last of
+    /// the scan.
+    #[gpui_kit::test]
+    fn the_lists_in_the_tree_read_are_noted_on_a_thread(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // The scan runs on threads of its own.
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("platzwart-marks-noted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        std::fs::write(dir.join("ferien.filelist"), "a.txt\n").unwrap();
+        let index = cx.update(crate::index::Index::shared);
+        index.update(cx, |index, cx| index.scan_only(dir.clone(), cx));
+        for _ in 0..200 {
+            index.update(cx, |index, cx| index.drain_now(cx));
+            if !cx.read(|cx| index.read(cx).busy()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!cx.read(|cx| index.read(cx).busy()), "read");
+        assert!(known_lists().is_empty(), "not noted by the window");
+        cx.run_until_parked();
+        assert_eq!(known_lists(), ["ferien"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A file drawn shows the lists known; its folder's are read on a
     /// thread – the window does not wait –, and it is drawn again with
     /// them (in a window never shown).

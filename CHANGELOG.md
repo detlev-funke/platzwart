@@ -198,6 +198,10 @@ in the file properties of `platzwart.exe`.
   size slider moves freely: the newest values are worked out once the
   ones before are done. A tree read anew gets the exclusions the same
   way.
+- **The lists found after a scan beside the window:** Once all drives
+  are read, the file lists in them (for the suggestions of `&1`) are
+  looked for on a thread – it goes through the whole tree –, no longer
+  in the window as it takes in the last of the scan.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
