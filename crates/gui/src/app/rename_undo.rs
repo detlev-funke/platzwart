@@ -301,19 +301,32 @@ impl Platzwart {
         if path.file_name().is_some_and(|n| n == new_name) {
             return;
         }
-        match shell::rename(&path, new_name) {
-            Ok(_) => {
-                let new_path = path.with_file_name(new_name.trim());
-                self.history.push(tr!("Rename").to_string(), undo::moved(vec![(path.clone(), new_path)]));
-                tree.borrow_mut().rename(node, new_name.trim());
-                self.message = Some(tr!("Renamed to “{name}”", name = new_name.trim()).into());
-                self.pull_tree_changes(cx);
-                if node == self.current {
-                    self.set_address(node, window, cx);
+        // On a thread (perhaps on the network), then in the tree.
+        let name = new_name.trim().to_string();
+        let work = cx.background_executor().spawn({
+            let (path, name) = (path.clone(), name.clone());
+            async move { shell::rename(&path, &name) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let renamed = work.await;
+            this.update_in(cx, |this, window, cx| {
+                match renamed {
+                    Ok(_) => {
+                        let new_path = path.with_file_name(&name);
+                        this.history.push(tr!("Rename").to_string(), undo::moved(vec![(path.clone(), new_path)]));
+                        let node = this.rename_in_tree(&path, &name).unwrap_or(node);
+                        this.message = Some(tr!("Renamed to “{name}”", name = name).into());
+                        this.pull_tree_changes(cx);
+                        if node == this.current {
+                            this.set_address(node, window, cx);
+                        }
+                    }
+                    Err(err) => this.message = Some(tr!("Could not rename: {error}", error = err).into()),
                 }
-            }
-            Err(err) => self.message = Some(tr!("Could not rename: {error}", error = err).into()),
-        }
-        cx.notify();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }

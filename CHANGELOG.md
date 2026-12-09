@@ -337,6 +337,11 @@ in the file properties of `platzwart.exe`.
   the folder icon are fetched on a thread the first time, like the icons
   of single files already were (the shell may load icon handlers);
   meanwhile the symbol shows.
+- **"New", renaming in place and Escape beside the window:** Making a new
+  folder or file (and finding a free name for it), renaming an entry in
+  the list and taking a new one away again with Escape are done on a
+  thread – the folder may be on the network. A free name taken meanwhile
+  ("New" twice quickly) is passed over for the next one.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

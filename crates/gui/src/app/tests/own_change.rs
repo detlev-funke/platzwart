@@ -128,7 +128,7 @@ fn pasted_into_a_folder_in_the_list_selects_it(cx: &mut TestAppContext) {
 fn a_new_file_keeps_the_rows(cx: &mut TestAppContext) {
     let (app, mut cx, root) = app_on(cx, "change-new", &["Ordner"], &["a.txt"]);
     let cx = &mut cx;
-    app.update(cx, |app, cx| app.create_entry(crate::model::NewKind::Text, &root, "neu.txt", cx));
+    app.update(cx, |app, cx| app.create_entry(crate::model::NewKind::Text, &root, Some("neu.txt"), false, cx));
     until(&app, cx, &["Ordner", "a.txt"], "the new file is selected", |cx| shown(&app, cx, true) == ["neu.txt"]);
     let _ = std::fs::remove_dir_all(&root);
 }

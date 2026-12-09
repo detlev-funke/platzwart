@@ -37,6 +37,51 @@ fn known(app: &Entity<Platzwart>, cx: &mut VisualTestContext, path: &Path) -> bo
     app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(path).is_some())
 }
 
+/// The node of `path` once the tree has it.
+fn node_of(app: &Entity<Platzwart>, cx: &mut VisualTestContext, path: &Path) -> platzwart_core::NodeId {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(node) = app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(path)) {
+            return node;
+        }
+        assert!(Instant::now() < deadline, "{} comes into the tree", path.display());
+        tick(cx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// "New", renaming in place and Escape on what was just made go to the
+/// disk on threads: the window does not wait for it (perhaps on the
+/// network).
+#[gpui_kit::test]
+fn new_entries_and_renames_go_to_the_disk_on_a_thread(cx: &mut TestAppContext) {
+    use crate::model::NewKind;
+    let (app, mut cx, root) = app_on(cx, "new-entry", &["a.txt"]);
+    let cx = &mut cx;
+    let folder = root.join(NewKind::Folder.default_name());
+    app.update(cx, |app, cx| app.create_entry(NewKind::Folder, &root, None, true, cx));
+    assert!(!folder.exists(), "not yet: made on a thread");
+    cx.run_until_parked();
+    assert!(folder.is_dir(), "then made");
+
+    let node = node_of(&app, cx, &folder);
+    app.update_in(cx, |app, window, cx| app.finish_rename(node, "Fotos", window, cx));
+    assert!(folder.exists() && !root.join("Fotos").exists(), "not yet: renamed on a thread");
+    cx.run_until_parked();
+    assert!(root.join("Fotos").is_dir() && !folder.exists(), "then renamed");
+    assert!(known(&app, cx, &root.join("Fotos")), "in the tree too");
+
+    let text = root.join(NewKind::Text.default_name());
+    app.update(cx, |app, cx| app.create_entry(NewKind::Text, &root, None, true, cx));
+    cx.run_until_parked();
+    let node = node_of(&app, cx, &text);
+    app.update_in(cx, |app, window, cx| app.finish_new(node, None, window, cx));
+    assert!(text.exists(), "not yet: taken away on a thread");
+    cx.run_until_parked();
+    assert!(!text.exists(), "then taken away");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// While a thread reads the tree, what the scans bring waits – the window
 /// does not wait for the thread – and comes once the thread is done.
 #[gpui_kit::test]
