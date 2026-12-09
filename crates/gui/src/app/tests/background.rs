@@ -76,3 +76,73 @@ fn the_tree_takes_in_nothing_while_a_thread_reads(cx: &mut TestAppContext) {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Types `text` into the search field and asks for the search, as the
+/// field does after a short pause.
+fn search_for(app: &Entity<Platzwart>, cx: &mut VisualTestContext, text: &str) {
+    app.update_in(cx, |app, window, cx| {
+        let line = app.search_bar.read(cx).line.clone();
+        line.update(cx, |input, cx| input.set_value(text, window, cx));
+        app.refresh_filters(cx);
+    });
+}
+
+/// The names in the active list (sorted), and how often it was built.
+fn list(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> (Vec<String>, usize) {
+    app.read_with(cx, |app, cx| {
+        let tree = app.tree.clone().unwrap();
+        let tree = tree.borrow();
+        let list = app.views[app.active].table.read(cx).delegate();
+        let mut names: Vec<String> = list.entries().iter().map(|&n| tree.name(n).to_string()).collect();
+        names.sort();
+        (names, list.rebuilds)
+    })
+}
+
+fn count_from_zero(app: &Entity<Platzwart>, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| app.views[app.active].table.update(cx, |t, _| t.delegate_mut().rebuilds = 0));
+}
+
+fn hits(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |app, _| {
+        let tree = app.tree.clone().unwrap();
+        let tree = tree.borrow();
+        let mut names: Vec<String> = app.search.as_ref().map(|s| s.hits.iter().map(|&n| tree.name(n).to_string()).collect()).unwrap_or_default();
+        names.sort();
+        names
+    })
+}
+
+/// A search finds its matches on a thread: right after it is asked for,
+/// the window says it is searching and still shows what it showed; then
+/// the matches come, and the list is built once for them.
+#[gpui_kit::test]
+fn a_search_runs_on_a_thread(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "search", &["bericht.txt", "brief.txt", "notiz.md"]);
+    let all = vec!["bericht.txt".to_string(), "brief.txt".into(), "notiz.md".into()];
+    assert_eq!(list(&app, &mut cx).0, all);
+    count_from_zero(&app, &mut cx);
+    search_for(&app, &mut cx, "b");
+    let summary = app.read_with(&cx, |app, _| app.search.as_ref().map(|s| s.summary.clone()).unwrap_or_default());
+    assert!(summary.starts_with("Searching "), "says it is searching: {summary}");
+    assert!(hits(&app, &mut cx).is_empty(), "nothing found yet");
+    assert_eq!(list(&app, &mut cx), (all, 0), "the list as it was");
+    cx.run_until_parked();
+    assert_eq!(hits(&app, &mut cx), ["bericht.txt", "brief.txt"]);
+    assert_eq!(list(&app, &mut cx), (vec!["bericht.txt".into(), "brief.txt".into()], 1), "the matches, flat, built once");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A search asked for while another still runs replaces it: what the
+/// older one finds is never shown.
+#[gpui_kit::test]
+fn a_newer_search_replaces_one_running(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "replaced", &["bericht.txt", "brief.txt", "notiz.md"]);
+    count_from_zero(&app, &mut cx);
+    search_for(&app, &mut cx, "bericht");
+    search_for(&app, &mut cx, "notiz");
+    cx.run_until_parked();
+    assert_eq!(hits(&app, &mut cx), ["notiz.md"]);
+    assert_eq!(list(&app, &mut cx), (vec!["notiz.md".into()], 1), "only the newer one's matches were shown");
+    let _ = std::fs::remove_dir_all(&root);
+}

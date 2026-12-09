@@ -141,7 +141,8 @@ impl Platzwart {
             self.last_content_search = finished_contents;
         }
         if hits_changed {
-            self.apply_search_filter(cx);
+            // On a thread, after what runs there.
+            self.seek_matches(cx);
         }
 
         if let Some(path) = self.start_path.clone()

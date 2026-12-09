@@ -103,89 +103,54 @@ impl Platzwart {
         };
         let scope = self.search.as_ref().map_or(self.current, |s| s.scope);
         let scope_name = tree.borrow().display_name(scope).to_string();
-
+        // `&1` in the search: only the files on those lists (found here: the
+        // lists are known to this thread).
+        let listed = (!lists.is_empty()).then(|| Arc::new(crate::marks::members(&tree.borrow(), scope, &lists)));
+        // What was shown stays until the matches come (a thread finds them).
+        let summary = tr!("Searching {folder} …", folder = scope_name);
+        let mut active = ActiveSearch { scope, hits: Vec::new(), contents: None, summary, from_details: false, by_name: None, reading: None, shown: false };
         // Contents only with terms; chips alone are a matter of names.
-        let active = match &query {
+        let seek = match query {
             Some(query) if options.contents && query.has_terms() => {
-                let listed = (!lists.is_empty()).then(|| crate::marks::members(&tree.borrow(), scope, &lists));
-                let files: Vec<_> = search::files_below(&tree.borrow(), scope, exclusions)
-                    .into_iter()
-                    .filter(|(node, path)| listed.as_ref().is_none_or(|l| l.contains(node)) && query.accepts_path(path))
-                    .collect();
-                let summary =
-                    trn!(files.len(), "Searching {n} file in {folder} …", "Searching {n} files in {folder} …", folder = scope_name);
-                let contents = Some(search::search_contents(files, query, content_memory::cache(cx)));
-                ActiveSearch { scope, hits: Vec::new(), contents, summary, from_details: false, by_name: None }
+                active.reading = Some(query.clone());
+                seeking::Seek::Files { scope, query, listed, exclusions: exclusions.clone() }
             }
-            _ => {
-                let started = std::time::Instant::now();
-                let hits = name_hits(&tree.borrow(), scope, query.as_ref(), &lists, exclusions);
-                let by_name = Some(Built::since(started, tree.borrow().structure_version()));
-                ActiveSearch { scope, summary: matches_in(hits.len(), &scope_name), hits, contents: None, from_details: false, by_name }
+            query => {
+                active.by_name = Some(seeking::ByName { query: query.clone(), listed: listed.clone(), exclusions: exclusions.clone(), found: None });
+                seeking::Seek::Name { scope, query, listed, exclusions: exclusions.clone(), before: None }
             }
         };
         self.search = Some(active);
         self.flat_for_search();
-        self.apply_search_filter(cx);
+        self.seek(seek, cx);
+        cx.notify();
     }
 
     /// A search by name follows the tree: when something came or went (a
-    /// scan, other programs), its matches are found again – not more often
-    /// than ten times what that costs – and shown if they differ.
+    /// scan, other programs), its matches are brought up to date – on a
+    /// thread, not more often than ten times what that cost – and shown if
+    /// they differ.
     pub(super) fn follow_tree_in_search(&mut self, tree: &SharedTree, cx: &mut Context<Self>) {
         let structure = tree.borrow().structure_version();
-        let stale = self.search.as_ref().and_then(|s| s.by_name.as_ref()).is_some_and(|built| built.stale(structure));
         // A search typed meanwhile runs anyway.
-        if !stale || self.pending_search.is_some() {
+        if self.pending_search.is_some() {
             return;
         }
-        let started = std::time::Instant::now();
-        let (options, exclusions) = self.search_options(cx);
-        let lists = self.search_bar.read(cx).lists();
-        let Ok(query) = Query::new(&options) else { return };
         let Some(active) = &mut self.search else { return };
-        if query.is_none() && lists.is_empty() {
+        let stale = active.by_name.as_ref().and_then(|b| b.found.as_ref()).is_some_and(|(_, built)| built.stale(structure));
+        if !stale {
             return;
         }
         if let Some(moved) = tree.whole().moved(active.scope) {
             active.scope = moved;
         }
-        let hits = name_hits(&tree.borrow(), active.scope, query.as_ref(), &lists, &exclusions);
-        active.by_name = Some(Built::since(started, structure));
-        if hits != active.hits {
-            active.summary = matches_in(hits.len(), tree.borrow().display_name(active.scope));
-            active.hits = hits;
-            self.apply_search_filter(cx);
-        }
-    }
-
-    /// Restrict the tree and the lists to the matches (search or a list from
-    /// the details panel); the active list shows them flat in "Flat" mode.
-    pub(super) fn apply_search_filter(&mut self, cx: &mut Context<Self>) {
-        let (Some(tree), Some(active)) = (self.tree.clone(), &self.search) else { return };
-        let visible = Rc::new(search::with_ancestors(&tree.borrow(), &active.hits));
-        // What of the matches each folder holds: the tree and the lists show
-        // those sizes and counts.
-        let matched = Rc::new(search::matched_below(&tree.borrow(), &active.hits));
-        self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), Some(matched.clone()), cx));
-        let matches = crate::model::Matches { hits: Rc::new(active.hits.iter().copied().collect()), matched: matched.clone() };
-        self.treemap.update(cx, |t, cx| t.set_matches(Some(matches.clone()), cx));
-        self.details.update(cx, |d, cx| d.set_matches(Some(matches), cx));
-        for view in &self.views {
-            let (visible, matched) = (visible.clone(), matched.clone());
-            view.table.update(cx, |t, cx| {
-                t.delegate_mut().set_matched(Some(matched));
-                t.delegate_mut().set_filter(Some(visible));
-                cx.notify();
-            });
-        }
-        self.refresh_list(self.active, cx);
-        cx.notify();
+        self.seek_matches(cx);
     }
 
     pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.search = None;
         self.pending_search = None;
+        self.stop_seeking();
         if std::mem::take(&mut self.flat_by_search) {
             self.flat = false;
         }
@@ -203,11 +168,13 @@ impl Platzwart {
                 if !is_active && matches!(list.mode(), ListMode::Flat(_)) {
                     list.set_mode(ListMode::Folder(current));
                     t.refresh(cx);
+                } else if !is_active {
+                    list.rebuild();
                 }
                 cx.notify();
             });
         }
-        self.refresh_list(self.active, cx);
+        self.rebuild_list(self.active, cx);
         cx.notify();
     }
 
@@ -243,7 +210,7 @@ impl Platzwart {
             let tree_has = |node: NodeId| self.tree.as_ref().is_some_and(|t| !t.borrow().node(node).removed);
             match parked.details.filter(|(scope, ..)| tree_has(*scope)) {
                 Some((scope, hits, summary)) => {
-                    self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true, by_name: None });
+                    self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true, by_name: None, reading: None, shown: false });
                     self.flat_for_search();
                     let (_, exclusions) = self.search_options(cx);
                     self.apply_exclusions(exclusions, cx);
@@ -251,7 +218,7 @@ impl Platzwart {
                 }
                 None => {
                     if let Some(scope) = parked.scope.filter(|&s| tree_has(s)) {
-                        self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None });
+                        self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None, reading: None, shown: false });
                     }
                     // Also the exclusions alone (no search: none runs).
                     self.refresh_filters(cx);
@@ -355,39 +322,4 @@ impl Platzwart {
             });
         }
     }
-}
-
-/// The matches by name of `query` in `scope` – without one, what the
-/// `lists` hold –, only what is on the lists (if any), and nothing that
-/// `exclusions` leave out.
-fn name_hits(tree: &TreeView, scope: NodeId, query: Option<&Query>, lists: &[String], exclusions: &Exclusions) -> Vec<NodeId> {
-    let listed = (!lists.is_empty()).then(|| crate::marks::members(tree, scope, lists));
-    match query {
-        Some(query) => {
-            let mut hits = search::find_by_name(tree, scope, query, exclusions, usize::MAX);
-            if let Some(listed) = &listed {
-                hits.retain(|h| listed.contains(h));
-            }
-            hits
-        }
-        // Only lists: what they hold, but what is left out.
-        None => {
-            let mut hits: Vec<NodeId> = listed
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|&n| {
-                    let node = tree.node(n);
-                    !tree.ancestors_and_self(n).any(|a| tree.node(a).hidden || tree.node(a).removed)
-                        && !exclusions.excludes_node(n, tree.name(n), node.is_dir(), node.size)
-                })
-                .collect();
-            hits.sort_unstable();
-            hits
-        }
-    }
-}
-
-fn matches_in(n: usize, folder: &str) -> String {
-    trn!(n, "{n} match in {folder}", "{n} matches in {folder}", folder = folder)
 }

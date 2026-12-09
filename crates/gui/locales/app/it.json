@@ -41,6 +41,7 @@
   "Invalid regular expression: {error}": "Espressione regolare non valida: {error}",
   "Searching {n} files in {folder} …": "Ricerca in {n} file di {folder} …",
   "Searching {n} files in {folder} …|one": "Ricerca in {n} file di {folder} …",
+  "Searching {folder} …": "Ricerca in {folder} …",
   "{n} matches in {folder}": "{n} risultati in {folder}",
   "{n} matches in {folder}|one": "{n} risultato in {folder}",
   "Compress to archive": "Comprimi in archivio",

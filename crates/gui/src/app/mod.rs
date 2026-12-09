@@ -92,6 +92,7 @@ mod render;
 mod rename_undo;
 mod scanning;
 mod searching;
+mod seeking;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -176,11 +177,17 @@ struct ActiveSearch {
     /// A list from the details panel (files of a type …), not a typed search:
     /// shown as a filter that can be removed.
     from_details: bool,
-    /// A search by name (or for the lists alone): when its matches were
-    /// found – they are found again as the tree changes (a scan, other
-    /// programs). `None` for a search through contents and the details
-    /// panel's lists.
-    by_name: Option<Built>,
+    /// A search by name (or for the lists alone): what it looks for, and
+    /// when its matches were found – they are found again as the tree
+    /// changes (a scan, other programs). `None` for a search through
+    /// contents and the details panel's lists.
+    by_name: Option<seeking::ByName>,
+    /// A search through contents whose files are still being found: what
+    /// it looks for.
+    reading: Option<Query>,
+    /// Its matches are shown (not yet while the first are worked out: the
+    /// views go on showing what they showed).
+    shown: bool,
 }
 
 /// What came over from the Platzwart that started this one and waits for
@@ -261,6 +268,10 @@ pub struct Platzwart {
     exclusion_editor: Entity<ExclusionEditor>,
     search: Option<ActiveSearch>,
     pending_search: Option<Task<()>>,
+    /// The search's long work, on a thread (see `seeking`).
+    search_job: Option<seeking::SearchJob>,
+    /// Counts the works asked for: an older one's result is dropped.
+    search_generation: u64,
     /// What an own change brought (see `show_change`), to select in the
     /// list once it is all in the tree; since when it waits.
     pending_select: Option<(Vec<PathBuf>, std::time::Instant)>,
@@ -626,6 +637,8 @@ impl Platzwart {
             exclusion_editor,
             search: None,
             pending_search: None,
+            search_job: None,
+            search_generation: 0,
             dock,
             folders,
             treemap,

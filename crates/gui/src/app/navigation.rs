@@ -465,7 +465,7 @@ impl Platzwart {
             // The search again, where it was (unless one was started meanwhile).
             Some(scope) if self.search.is_none() => {
                 let scope = find(&scope).unwrap_or_else(|| tree.borrow().root());
-                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None });
+                self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None, reading: None, shown: false });
                 self.refresh_filters(cx);
             }
             // Lists among the exclusions: their files, now all found.
@@ -604,7 +604,7 @@ impl Platzwart {
         self.activate_view(ix, cx);
         let count = nodes.len() as u64;
         let summary = trn!(count, "{title}: {n} file", "{title}: {n} files", title = title);
-        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true, by_name: None });
+        self.search = Some(ActiveSearch { scope: self.current, hits: nodes, contents: None, summary, from_details: true, by_name: None, reading: None, shown: false });
         self.flat_for_search();
         self.apply_search_filter(cx);
         self.views[ix].table.update(cx, |t, cx| {
@@ -621,6 +621,16 @@ impl Platzwart {
     /// What list `ix` shows: the folder (restricted to the matches while
     /// searching), or – flat – all files below it (the matches below it).
     pub(super) fn refresh_list(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.show_in_list(ix, false, cx);
+    }
+
+    /// [`Self::refresh_list`], and built anew even if it shows the same
+    /// entries: what filters and sizes them changed.
+    pub(super) fn rebuild_list(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.show_in_list(ix, true, cx);
+    }
+
+    fn show_in_list(&mut self, ix: usize, always: bool, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let Some(view) = self.views.get(ix) else { return };
         let started = std::time::Instant::now();
@@ -630,6 +640,8 @@ impl Platzwart {
             let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
             if *list.mode() != mode {
                 list.set_mode(mode);
+            } else if always {
+                list.rebuild();
             }
             if refresh {
                 t.refresh(cx);

@@ -63,6 +63,7 @@
   "Invalid regular expression: {error}": "Nieprawidłowe wyrażenie regularne: {error}",
   "Searching {n} files in {folder} …": "Przeszukiwanie {n} plików w {folder} …",
   "Searching {n} files in {folder} …|one": "Przeszukiwanie {n} pliku w {folder} …",
+  "Searching {folder} …": "Przeszukiwanie {folder} …",
   "Searching {n} files in {folder} …|few": "Przeszukiwanie {n} plików w {folder} …",
   "Searching {n} files in {folder} …|many": "Przeszukiwanie {n} plików w {folder} …",
   "{n} matches in {folder}": "{n} wyników w {folder}",

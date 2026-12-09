@@ -110,6 +110,9 @@ enum Row {
 }
 
 pub struct FileList {
+    /// How often it was built (tests count it).
+    #[cfg(test)]
+    pub rebuilds: usize,
     tree: Option<SharedTree>,
     mode: ListMode,
     /// While searching: only hits and folders containing hits.
@@ -169,6 +172,8 @@ pub struct FileList {
 impl FileList {
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
+            rebuilds: 0,
             tree: None,
             mode: ListMode::Folder(0),
             filter: None,
@@ -254,9 +259,10 @@ impl FileList {
         self.rebuild();
     }
 
+    /// What a folder shows of its entries while searching (`None`: all).
+    /// Takes effect with the next [`Self::rebuild`].
     pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>) {
         self.filter = filter;
-        self.rebuild();
     }
 
     /// The matches below each folder while searching (`None`: all files count).
@@ -412,6 +418,10 @@ impl FileList {
     /// Re-read the rows from the (possibly grown) tree, sorted and grouped;
     /// selected entries that are gone are dropped from the selection.
     pub fn rebuild(&mut self) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         self.entries.clear();
         self.rows.clear();
         let Some(tree) = &self.tree else { return };

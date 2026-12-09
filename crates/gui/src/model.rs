@@ -60,7 +60,6 @@ impl SharedTree {
     }
 
     /// For a thread: reads the tree as this window sees it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
     pub fn handle(&self) -> TreeHandle {
         TreeHandle { tree: self.tree.clone(), lens: self.lens }
     }
@@ -70,14 +69,12 @@ impl SharedTree {
 /// reads with one [`view`](Self::view) for all of that work and keeps it
 /// no longer than needed: while it reads, the tree takes in nothing new.
 #[derive(Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
 pub struct TreeHandle {
     tree: SharedFsTree,
     lens: LensId,
 }
 
 impl TreeHandle {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
     pub fn view(&self) -> TreeView<'_> {
         self.tree.view(self.lens)
     }

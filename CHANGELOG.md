@@ -131,6 +131,14 @@ in the file properties of `platzwart.exe`.
   a search looks at just those – instead of the whole drive each time
   something changed on it. Only after very many changes at once, or
   other exclusions, does it search all of it again.
+- **Searching runs beside the window:** Finding the matches, bringing
+  them up to date as the drive changes, and what the views need of them
+  (the folders on the way, the sums per folder) happen on a thread; the
+  window stays free – dragging, scrolling, typing – and says "Searching …"
+  until they come. A new search replaces one still running. The list is
+  built once per result instead of twice. A wide search over "This PC"
+  with a flat list used to hold the window for about a second each time
+  something changed on the drive.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
