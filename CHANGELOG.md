@@ -204,13 +204,16 @@ in the file properties of `platzwart.exe`.
   are read, the file lists in them (for the suggestions of `&1`) are
   looked for on a thread – it goes through the whole tree –, no longer
   in the window as it takes in the last of the scan.
-- **The folder tree made beside the window when it is big:** Its rows
-  are made anew whenever entries come or go – during a scan many times
-  a second. With folders unfolded that hold very many (20,000 entries
-  together, say a cache folder opened), a thread makes the rows below
-  Quick access now – sorting all those folders –, one at a time; the
-  tree shows the rows as they were until then. Quick access and the
-  places stay at once.
+- **The folder tree made beside the window:** Its rows are made anew
+  whenever entries come or go – during a scan many times a second. With
+  folders unfolded that hold many (2,000 entries together), a thread
+  makes the rows below Quick access now – sorting all those folders –,
+  one at a time; the tree shows the rows as they were until then. Quick
+  access and the places stay at once. The favorites, subst drives and
+  folders visited last are looked for in the tree once, no longer each
+  time (a big folder on the way was gone through entry by entry); and
+  while searching, whether a folder has subfolders with hits is no
+  longer worked out each time it is drawn.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

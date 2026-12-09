@@ -281,15 +281,15 @@ struct Subst {
 
 /// From how many entries in the folders unfolded a thread makes the rows
 /// below Quick access: looking at them all (and sorting them) would hold
-/// the window.
-const THREAD_FROM: usize = 20_000;
+/// the window (below, it takes about a millisecond).
+const THREAD_FROM: usize = 2_000;
 
 /// What the rows below Quick access – the folders visited last, "This PC"
 /// with what is unfolded, the network – are made from: taken from the
 /// panel, so a thread can make them (see [`FolderTree::refresh`]).
 struct Recipe {
-    /// The folders visited last, newest first.
-    visits: Vec<std::path::PathBuf>,
+    /// The folders visited last, newest first (found already).
+    visits: Vec<NodeId>,
     /// Each subst drive's root and the node of the folder it stands for.
     substs: Vec<(std::path::PathBuf, Option<NodeId>)>,
     expanded: HashSet<NodeId>,
@@ -326,7 +326,7 @@ impl Recipe {
         let recent: Vec<NodeId> = self
             .visits
             .iter()
-            .filter_map(|path| tree.find_path(path))
+            .copied()
             .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(tree, n))
             .take(VISITS_SHOWN)
             .collect();
@@ -441,6 +441,15 @@ pub struct FolderTree {
     thread_from: usize,
     /// How often a thread made them (for tests).
     thread_makes: usize,
+    /// Where the favorites, the subst drives' folders and the folders
+    /// visited last were found: looked for again only once gone (see
+    /// [`locate`]).
+    found: HashMap<std::path::PathBuf, NodeId>,
+    /// How often one of them was looked for (for tests).
+    lookups: usize,
+    /// While searching: whether a folder has subfolders with hits – asked
+    /// whenever it is drawn, so kept until the rows are made anew.
+    subfolders_seen: std::cell::RefCell<HashMap<NodeId, bool>>,
     selected: Option<Selection>,
     menu_target: Option<Row>,
     on_command: Option<CommandHandler>,
@@ -487,6 +496,9 @@ impl FolderTree {
             making: None,
             thread_from: THREAD_FROM,
             thread_makes: 0,
+            found: HashMap::new(),
+            lookups: 0,
+            subfolders_seen: Default::default(),
             selected: None,
             menu_target: None,
             on_command: None,
@@ -621,7 +633,12 @@ impl FolderTree {
     fn has_subfolders(&self, tree: &TreeView, id: NodeId) -> bool {
         let node = tree.node(id);
         match &self.filter {
-            Some(filter) => tree.live_children(id).any(|c| tree.node(c).is_dir() && filter.contains(&c)),
+            // Kept: a folder of many files would be gone through each frame.
+            Some(filter) => *self
+                .subfolders_seen
+                .borrow_mut()
+                .entry(id)
+                .or_insert_with(|| tree.live_children(id).any(|c| tree.node(c).is_dir() && filter.contains(&c))),
             None => node.dirs > 0 || node.state == DirState::Pending,
         }
     }
@@ -690,8 +707,22 @@ impl FolderTree {
     /// folders unfolded hold very many (meanwhile the rows as they were);
     /// Quick access and the places are the panel's own, at once.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.subfolders_seen.get_mut().clear();
         if let Some(shared) = self.tree.clone() {
             let tree = shared.borrow();
+            // A new tree: the rows made for the old one mean nothing in it,
+            // nor where things were found in it.
+            if self.made_for != Some(shared.key()) {
+                self.made_for = Some(shared.key());
+                self.made.clear();
+                self.making = None;
+                self.found.clear();
+            }
+            // The folders visited last come and go: what was found for
+            // them is not kept forever.
+            if self.found.len() > 256 {
+                self.found.clear();
+            }
             // Folders that moved when the folder above them was listed again
             // stay open and selected.
             if self.expanded.iter().any(|&n| tree.moved(n).is_some()) {
@@ -705,17 +736,12 @@ impl FolderTree {
             {
                 *node = moved;
             }
-            self.resolved = self.favorites.iter().map(|f| tree.find_path(&f.path)).collect();
+            self.resolved = self.favorites.iter().map(|f| locate(&tree, &mut self.found, &mut self.lookups, &f.path)).collect();
             for subst in &mut self.substs {
-                subst.node = tree.find_path(&subst.target).filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed);
+                subst.node = locate(&tree, &mut self.found, &mut self.lookups, &subst.target)
+                    .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed);
             }
-            // A new tree: the rows made for the old one mean nothing in it.
-            if self.made_for != Some(shared.key()) {
-                self.made_for = Some(shared.key());
-                self.made.clear();
-                self.making = None;
-            }
-            let recipe = self.recipe(cx);
+            let recipe = self.recipe(&tree, cx);
             if let Some(making) = &mut self.making {
                 making.again = true;
             } else if recipe.size(&tree) < self.thread_from {
@@ -731,9 +757,10 @@ impl FolderTree {
     }
 
     /// What the rows below Quick access are made from, as things are.
-    fn recipe(&self, cx: &App) -> Recipe {
+    fn recipe(&mut self, tree: &TreeView, cx: &App) -> Recipe {
+        let visits = self.visits.recent(VISITS_SHOWN * 3).into_iter().map(|v| v.path.clone()).collect::<Vec<_>>();
         Recipe {
-            visits: self.visits.recent(VISITS_SHOWN * 3).into_iter().map(|v| v.path.clone()).collect(),
+            visits: visits.iter().filter_map(|path| locate(tree, &mut self.found, &mut self.lookups, path)).collect(),
             substs: self.substs.iter().map(|s| (s.root.clone(), s.node)).collect(),
             expanded: self.expanded.clone(),
             subst_expanded: self.subst_expanded.clone(),
@@ -1691,6 +1718,31 @@ fn common_root_path(tree: &TreeView, visible: &HashSet<NodeId>) -> Vec<NodeId> {
     }
 }
 
+/// The entry at `path`: where it was `found` last time while it is still
+/// there with that path, else looked for – which goes through each folder
+/// on the way, a big one entry by entry – and noted (`lookups` counts).
+fn locate(tree: &TreeView, found: &mut HashMap<std::path::PathBuf, NodeId>, lookups: &mut usize, path: &std::path::Path) -> Option<NodeId> {
+    if let Some(&known) = found.get(path) {
+        let node = tree.moved(known).unwrap_or(known);
+        let there = tree.path(node);
+        if !tree.node(node).removed
+            && (there == path || (cfg!(any(windows, target_os = "macos")) && there.as_os_str().eq_ignore_ascii_case(path.as_os_str())))
+        {
+            if node != known {
+                found.insert(path.to_path_buf(), node);
+            }
+            return Some(node);
+        }
+    }
+    *lookups += 1;
+    let node = tree.find_path(path);
+    match node {
+        Some(node) => found.insert(path.to_path_buf(), node),
+        None => found.remove(path),
+    };
+    node
+}
+
 /// "This PC" or one of the drives (the scanned roots) right below it.
 fn is_drive_or_root(tree: &TreeView, node: NodeId) -> bool {
     node == tree.root() || tree.node(node).parent == tree.root()
@@ -2634,6 +2686,41 @@ mod thread_tests {
             .collect();
             assert!(names.iter().all(|n| !["a", "b", "c", "d"].contains(&n.as_str())), "{names:?}");
             assert!(names.iter().any(|n| n.contains("thread-new")), "the new tree: {names:?}");
+        });
+    }
+
+    /// The favorites (and the subst drives, the folders visited last) are
+    /// looked for in the tree once, not each time the rows are made anew –
+    /// a big folder on the way would be gone through each time; again only
+    /// once gone, or in a new tree. Those not there are looked for each time.
+    #[gpui_kit::test]
+    fn places_are_looked_for_once(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (first, root) = scanned("places", &["a/b", "c"]);
+        let b = first.find_path(&root.join("a/b")).unwrap();
+        let first = crate::model::SharedTree::new(first, ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
+        tree.update(cx, |t, cx| {
+            t.visits = crate::visits::Visits::default();
+            t.favorites.push(crate::favorites::for_path(&root.join("a/b")));
+            t.favorites.push(crate::favorites::for_path(&root.join("nirgends")));
+            t.set_tree(first.clone(), cx);
+            assert_eq!(t.resolved, [Some(b), None]);
+            let looked = t.lookups;
+            for _ in 0..3 {
+                t.refresh(cx);
+            }
+            assert_eq!(t.resolved, [Some(b), None]);
+            assert_eq!(t.lookups - looked, 3, "only the one not there, each time");
+
+            first.borrow_mut().remove(b);
+            t.refresh(cx);
+            assert_eq!(t.resolved, [None, None], "gone: looked for again");
+
+            let (second, _) = scanned("places", &["a/b"]);
+            let b = second.find_path(&root.join("a/b")).unwrap();
+            t.set_tree(crate::model::SharedTree::new(second, ALL), cx);
+            assert_eq!(t.resolved, [Some(b), None], "a new tree");
         });
     }
 }
