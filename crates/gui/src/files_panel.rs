@@ -29,6 +29,7 @@ use crate::type_ahead::{self, TypeAhead};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, SharedTree};
+use crate::remote_panel::DragRemote;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Size, Sizable as _};
@@ -99,6 +100,15 @@ impl FilesPanel {
     }
 
     /// Something dropped on the list background goes into the folder shown.
+    /// The folder the list shows, on disk (none on "This PC").
+    fn shown_folder_path(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let list = self.table.read(cx).delegate();
+        match list.mode() {
+            crate::file_list::ListMode::Folder(id) if *id != 0 => list.path_of(*id),
+            _ => None,
+        }
+    }
+
     fn drop_into_current(&self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
         let folder = match self.table.read(cx).delegate().mode() {
             crate::file_list::ListMode::Folder(id) if *id != 0 => *id,
@@ -614,6 +624,12 @@ impl Render for FilesPanel {
                 let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
                 this.drop_into_current(paths, window, cx)
             }))
+            // From a remote host: downloaded into the folder shown.
+            .on_drop(cx.listener(|this, drag: &DragRemote, _, cx| {
+                if let Some(folder) = this.shown_folder_path(cx) {
+                    drag.download_to(folder, cx);
+                }
+            }))
             .map(|this| {
                 if this_pc {
                     this.child(self.render_this_pc(cx))
@@ -951,9 +967,16 @@ impl FilesPanel {
             })
             .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| crate::model::DragPreview::at_pointer(entries.label(), grabbed)))
             .when(is_dir, |this| {
-                let (table, table2) = (table.clone(), table.clone());
+                let (table, table2, table3) = (table.clone(), table.clone(), table.clone());
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
+                    .drag_over::<DragRemote>(move |style, _, _, _| style.bg(accent))
+                    .on_drop(move |drag: &DragRemote, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(folder) = table3.read(cx).delegate().path_of(node) {
+                            drag.download_to(folder, cx);
+                        }
+                    })
                     .on_drop(move |entries: &DragEntries, window, cx| {
                         cx.stop_propagation();
                         if entries.nodes.contains(&node) {

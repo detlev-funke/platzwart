@@ -31,6 +31,7 @@ use crate::index::network::Search;
 use crate::model::{
     self, Command, CommandHandler, DragEntries, DragPreview, DropHandler, DropTarget, SharedTree,
 };
+use crate::remote_panel::DragRemote;
 use crate::type_ahead::{self, TypeAhead};
 use crate::visits::{self, Visits};
 
@@ -698,7 +699,7 @@ impl FolderTree {
         self.rows.iter().position(|&r| r == row)
     }
 
-    fn node_row(&self, node: NodeId) -> Option<usize> {
+    pub(crate) fn node_row(&self, node: NodeId) -> Option<usize> {
         self.node_row_at(node, None)
     }
 
@@ -1354,6 +1355,13 @@ impl FolderTree {
                     }))
                     .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                         this.dropped(node_id, paths.paths().to_vec(), window, cx);
+                    }))
+                    // From a remote host: downloaded into the folder.
+                    .drag_over::<DragRemote>(move |style, _, _, _| style.bg(accent))
+                    .on_drop(cx.listener(move |this, drag: &DragRemote, _, cx| {
+                        if let Some(folder) = this.tree.as_ref().map(|tree| tree.borrow().path(node_id)) {
+                            drag.download_to(folder, cx);
+                        }
                     }))
             })
             .child(

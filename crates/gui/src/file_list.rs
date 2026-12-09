@@ -27,6 +27,7 @@ use crate::model::{
     self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, NewNamedHandler, RenameHandler,
     SharedTree,
 };
+use crate::remote_panel::DragRemote;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Col {
@@ -491,6 +492,11 @@ impl FileList {
 
     pub fn cursor(&self) -> Option<NodeId> {
         self.cursor
+    }
+
+    /// Where `node` is on disk.
+    pub fn path_of(&self, node: NodeId) -> Option<PathBuf> {
+        self.tree.as_ref().map(|tree| tree.borrow().path(node))
     }
 
     /// Mouse down outside the name: clear (or with Ctrl keep) the selection
@@ -1488,6 +1494,14 @@ impl TableDelegate for FileList {
                     .on_drop(cx.listener(move |table, paths: &ExternalPaths, window, cx| {
                         cx.stop_propagation();
                         table.delegate().dropped(node, paths.paths().to_vec(), window, cx);
+                    }))
+                    // From a remote host: downloaded into the folder.
+                    .drag_over::<DragRemote>(move |style, _, _, _| style.bg(accent))
+                    .on_drop(cx.listener(move |table, drag: &DragRemote, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(folder) = table.delegate().path_of(node) {
+                            drag.download_to(folder, cx);
+                        }
                     }))
             })
     }

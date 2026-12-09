@@ -24,7 +24,7 @@ use platzwart_core::format;
 use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_hosts_file, parent};
 
 use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
-use crate::model::DragEntries;
+use crate::model::{DragEntries, DragPreview};
 use crate::type_ahead::TypeAhead;
 
 mod keys;
@@ -425,6 +425,10 @@ impl RemotePanel {
                 self.selected.insert(entry.path.clone());
             }
             self.anchor = Some(entry.path.clone());
+        } else if modifiers == Modifiers::none() && self.selected.contains(&entry.path) {
+            // A plain press on a row selected keeps the selection, so it can
+            // be dragged; let go there, the row alone (see `released`).
+            self.anchor = Some(entry.path.clone());
         } else {
             self.selected.clear();
             self.selected.insert(entry.path.clone());
@@ -432,6 +436,20 @@ impl RemotePanel {
         }
         self.cursor = Some(entry.path);
         cx.notify();
+    }
+
+    /// The button went up on the row `ix` (not dragged away): a band
+    /// selection ends; a plain click on one of many selected selects it
+    /// alone.
+    fn released(&mut self, ix: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
+        if self.end_marquee() {
+            return cx.notify();
+        }
+        let Some(path) = self.shown().get(ix).map(|e| e.path.clone()) else { return };
+        if modifiers == Modifiers::none() && self.selected.len() > 1 && self.selected.contains(&path) {
+            self.selected = HashSet::from([path]);
+            cx.notify();
+        }
     }
 
     // --- transfers and changes -------------------------------------------------
@@ -446,7 +464,13 @@ impl RemotePanel {
             self.status = Some(tr!("Open a local folder first – downloads go there.").into());
             return cx.notify();
         };
-        let (Some(session), entries) = (self.session.clone(), self.selection()) else { return };
+        self.download_into(self.selection(), target, cx);
+    }
+
+    /// Downloads `entries` (folders with all they hold) into the local
+    /// folder `target`, which is then read again.
+    fn download_into(&mut self, entries: Vec<Entry>, target: PathBuf, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else { return };
         if entries.is_empty() {
             return;
         }
@@ -656,6 +680,7 @@ impl RemotePanel {
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let searching = self.hits.is_some();
+        let panel = cx.entity().downgrade();
         range
             .filter_map(|ix| self.shown().get(ix).cloned().map(|e| (ix, e)))
             .map(|(ix, entry)| {
@@ -678,8 +703,11 @@ impl RemotePanel {
                     None => div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name).into_any_element(),
                 };
                 let menu_entry = self.menu_entry.clone();
+                // Dragged out: the selection if the row is in it, else the row.
+                let drag = DragRemote { panel: panel.clone(), entries: if selected { self.selection() } else { vec![entry.clone()] } };
                 h_flex()
                     .id(("remote-row", ix))
+                    .on_drag(drag, |drag, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(drag.label(), grabbed)))
                     .debug_selector(move || format!("remote-row-{ix}"))
                     .w_full()
                     .h(crate::zoom::scaled(26., cx))
@@ -699,6 +727,7 @@ impl RemotePanel {
                         this.focus.focus(window, cx);
                         this.click(ix, event.modifiers, event.click_count, cx);
                     }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(move |this, event: &MouseUpEvent, _, cx| this.released(ix, event.modifiers, cx)))
                     .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                         if this.extend_marquee(ix, event.position, event.pressed_button) {
                             cx.notify();
@@ -1016,6 +1045,30 @@ impl gpui_kit::component::dock::Panel for RemotePanel {
     }
 }
 
+/// Entries of a host dragged out of its panel: dropped on a local folder –
+/// one in the Files panel or the folder tree, or the Files panel's empty
+/// area – they are downloaded there.
+#[derive(Clone)]
+pub struct DragRemote {
+    panel: WeakEntity<RemotePanel>,
+    entries: Vec<Entry>,
+}
+
+impl DragRemote {
+    pub fn label(&self) -> String {
+        match self.entries.as_slice() {
+            [one] => one.name.clone(),
+            many => trn!(many.len(), "{n} item", "{n} items"),
+        }
+    }
+
+    /// Downloads them into the local `folder`.
+    pub fn download_to(&self, folder: PathBuf, cx: &mut App) {
+        let entries = self.entries.clone();
+        self.panel.update(cx, |panel, cx| panel.download_into(entries, folder, cx)).ok();
+    }
+}
+
 /// A name being edited in place: the entry, its text field.
 struct Editing {
     entry: Entry,
@@ -1173,6 +1226,11 @@ pub(crate) mod test_host {
         /// The folder shown and the names listed.
         pub(crate) fn shown_folder(&self) -> (String, Vec<String>) {
             (self.path.clone(), self.shown().iter().map(|e| e.name.clone()).collect())
+        }
+
+        /// The names selected, in the list's order.
+        pub(crate) fn selected_names(&self) -> Vec<String> {
+            self.selection().into_iter().map(|e| e.name).collect()
         }
 
         /// The name of the entry edited in place, if one is.
@@ -1604,6 +1662,14 @@ mod tests {
         cx.simulate_mouse_move(at, left, Modifiers::control());
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::control());
         assert_eq!(selected(cx), ["docs", "liesmich.txt"]);
+
+        // A plain click on one of those selected: pressed, the selection
+        // stays (to be dragged); let go, that one alone.
+        let at = row(cx, 3);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        assert_eq!(selected(cx), ["docs", "liesmich.txt"], "pressed");
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert_eq!(selected(cx), ["liesmich.txt"], "let go");
 
         // On a row: that row, no band.
         let at = row(cx, 2);

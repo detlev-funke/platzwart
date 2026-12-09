@@ -42,6 +42,11 @@ in the file properties of `platzwart.exe`.
 - **Rubber-band selection in the remote list:** dragging from the empty
   area below the rows marks a range, as in the Files panel; a click there
   lets go of the selection (with Ctrl it stays and the range comes on top).
+- **Dragging out of the remote panel downloads:** entries dragged from the
+  host onto a folder in the Files panel or the folder tree, or onto the
+  Files panel's empty area, are downloaded there – folders with all they
+  hold, a selection as a whole. A plain press on a selected row now keeps
+  the selection so it can be dragged; letting go selects the row alone.
 
 ### Changed
 
