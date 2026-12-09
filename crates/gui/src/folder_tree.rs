@@ -1655,16 +1655,24 @@ impl Render for FolderTree {
             .child(list)
             .vertical_scrollbar(&self.scroll)
             .context_menu(move |menu, window, cx| match this.upgrade() {
-                Some(view) => {
-                    let target = view.read(cx).menu_folder();
-                    let new_item = target.as_ref().map(|(folder, handler)| model::new_submenu(handler.clone(), *folder, window, cx));
-                    let path = target.and_then(|(folder, _)| view.read(cx).tree.as_ref().map(|t| t.borrow().path(folder)));
-                    let explorer = path.map(|path| explorer_menu::items(vec![path], window, cx)).unwrap_or_default();
-                    view.read(cx).context_menu(menu, new_item, explorer, this.clone())
-                }
+                Some(view) => tree_menu(view, menu, window, cx),
                 None => menu,
             })
     }
+}
+
+/// The menu of the row right-clicked in `view`, built in the menu's own
+/// context: if Explorer's entries are not read yet, it opens without them
+/// and is built anew when they are.
+fn tree_menu(view: Entity<FolderTree>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let target = view.read(cx).menu_folder();
+    let new_item = target.as_ref().map(|(folder, handler)| model::new_submenu(handler.clone(), *folder, window, cx));
+    let path = target.and_then(|(folder, _)| view.read(cx).tree.as_ref().map(|t| t.borrow().path(folder)));
+    let again = view.clone();
+    let explorer = path
+        .map(|path| explorer_menu::items(vec![path], window, cx, move |menu, window, cx| tree_menu(again, menu, window, cx)))
+        .unwrap_or_default();
+    view.read(cx).context_menu(menu, new_item, explorer, view.downgrade())
 }
 
 /// The context menu for a folder (also used by the Files panel).

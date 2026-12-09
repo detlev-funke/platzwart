@@ -192,6 +192,9 @@ pub struct FileList {
     icons: Option<SharedIcons>,
     /// Set by the name cell's mouse-down, read by the row's right after.
     press_on_name: bool,
+    /// The row right-clicked, for the menu around the table (see
+    /// `context_menu`).
+    menu_row: Option<NodeId>,
     /// Set by row and heading mouse-downs, so the panel can tell a click
     /// on the empty area below the rows.
     press_handled: bool,
@@ -246,6 +249,7 @@ impl FileList {
             on_drop: None,
             icons: None,
             press_on_name: false,
+            menu_row: None,
             press_handled: false,
             marquee: None,
             band: None,
@@ -1641,11 +1645,13 @@ impl TableDelegate for FileList {
         }
     }
 
-    fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
-        match self.entry_at(row_ix) {
-            Some(node) => self.menu_for(node, menu, window, cx),
-            None => menu,
-        }
+    /// A row's menu is built by the menu around the table (see
+    /// [`row_menu`]): there it is built in the menu's own context, which
+    /// Explorer's entries need when they come later. Here it only notes the
+    /// row – the table's menu stays empty, so the one around it opens.
+    fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, _: &mut Window, _: &mut Context<TableState<Self>>) -> PopupMenu {
+        self.menu_row = self.entry_at(row_ix);
+        menu
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
@@ -1663,17 +1669,32 @@ impl TableDelegate for FileList {
 }
 
 impl FileList {
-    /// The context menu of `node` (the selection, if it is part of it) – for
-    /// rows and for tiles.
-    pub fn menu_for(&mut self, node: NodeId, menu: PopupMenu, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
-        let (Some(handler), Some(tree)) = (self.on_command.clone(), self.tree.clone()) else {
-            return menu;
-        };
-        // Like Explorer: right-clicking outside the selection selects that entry.
+    /// The row whose menu is asked for (see `context_menu`), once.
+    pub fn take_menu_row(&mut self) -> Option<NodeId> {
+        self.menu_row.take()
+    }
+
+    /// What the menu of `node` applies to – the selection, if `node` is
+    /// part of it; else (like Explorer) `node`, selected now –, as the paths
+    /// for Explorer's entries (none for drives).
+    fn menu_paths(&mut self, node: NodeId, cx: &mut Context<TableState<Self>>) -> Vec<PathBuf> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
         if !self.selection.contains(&node) {
             self.select_only(node);
             cx.notify();
         }
+        let tree = tree.borrow();
+        if tree.node(node).parent == tree.root() {
+            return Vec::new();
+        }
+        self.selection().into_iter().take(500).map(|n| tree.path(n)).collect()
+    }
+
+    /// The context menu of `node`, with Explorer's entries `explorer`.
+    fn menu_for(&mut self, node: NodeId, menu: PopupMenu, explorer: Vec<PopupMenuItem>, window: &mut Window, cx: &mut Context<TableState<Self>>) -> PopupMenu {
+        let (Some(handler), Some(tree)) = (self.on_command.clone(), self.tree.clone()) else {
+            return menu;
+        };
         // "New" creates in the folder shown (for search hits: next to the entry).
         let new_folder = match &self.mode {
             ListMode::Folder(folder) => *folder,
@@ -1683,16 +1704,6 @@ impl FileList {
         let (path, is_dir, is_drive) = {
             let tree = tree.borrow();
             (tree.path(node), tree.node(node).is_dir(), tree.node(node).parent == tree.root())
-        };
-        // Explorer's entries for what the menu applies to (the selection).
-        let explorer = if is_drive {
-            Vec::new()
-        } else {
-            let paths: Vec<std::path::PathBuf> = {
-                let tree = tree.borrow();
-                self.selection().into_iter().take(500).map(|n| tree.path(n)).collect()
-            };
-            explorer_menu::items(paths, window, cx)
         };
         // Archives (and ZIP containers like docx) can be unpacked.
         let extract_to = (!is_dir && platzwart_archive::ExtractKind::of(&path).is_some())
@@ -1720,6 +1731,16 @@ impl FileList {
     pub fn is_selected(&self, node: NodeId) -> bool {
         self.selection.contains(&node)
     }
+}
+
+/// The context menu of `node` in `table`'s list – for rows and for tiles –,
+/// built in the menu's own context: if Explorer's entries are not read
+/// yet, the menu opens without them and is built anew when they are.
+pub fn row_menu(table: Entity<TableState<FileList>>, node: NodeId, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let paths = table.update(cx, |t, cx| t.delegate_mut().menu_paths(node, cx));
+    let again = table.clone();
+    let explorer = explorer_menu::items(paths, window, cx, move |menu, window, cx| row_menu(again, node, menu, window, cx));
+    table.update(cx, |t, cx| t.delegate_mut().menu_for(node, menu, explorer, window, cx))
 }
 
 /// A name being edited in place.

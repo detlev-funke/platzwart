@@ -638,15 +638,17 @@ impl Render for FilesPanel {
                 } else {
                     let row = crate::zoom::scaled(ROW_HEIGHT, cx);
                     let table = self.table.clone();
-                    // Rows and titles have menus of their own; below the
-                    // rows the table has none and leaves it to this one.
+                    // Titles have menus of their own; for rows and below
+                    // them the table has none and leaves it to this one
+                    // (a row's noted by the table, see `FileList::context_menu`).
                     this.child(
                         div()
                             .id("table-area")
                             .size_full()
                             .child(DataTable::new(&self.table).with_size(Size::Size(row)))
-                            .context_menu(move |menu, window, cx| {
-                                table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx))
+                            .context_menu(move |menu, window, cx| match table.update(cx, |t, _| t.delegate_mut().take_menu_row()) {
+                                Some(node) => crate::file_list::row_menu(table.clone(), node, menu, window, cx),
+                                None => table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx)),
                             }),
                     )
                     .child(self.render_columns_button(row, cx))
@@ -804,7 +806,7 @@ impl FilesPanel {
             )
             .vertical_scrollbar(&self.tile_scroll)
             .context_menu(move |menu, window, cx| match menu_node.get() {
-                Some(node) => table.update(cx, |t, cx| t.delegate_mut().menu_for(node, menu, window, cx)),
+                Some(node) => crate::file_list::row_menu(table.clone(), node, menu, window, cx),
                 // Between the tiles: for the folder shown.
                 None => table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx)),
             })
@@ -1298,6 +1300,59 @@ mod tests {
         cx.run_until_parked();
         assert!(panel.read_with(cx, |p, cx| p.table.read(cx).delegate().selection()).is_empty());
         assert_eq!(*ran.borrow(), [(Command::Trash, names[1])]);
+    }
+
+    /// The menu of an entry opens at once, also while Explorer's entries
+    /// for it are still being read – saying so –, and they come into the
+    /// open menu once read (in a window never shown; the entries made up,
+    /// no menu of the system read).
+    #[gpui_kit::test]
+    fn explorer_entries_come_into_the_open_menu(cx: &mut TestAppContext) {
+        use crate::menu_custom::Own;
+        use gpui_kit::test::TestQueryExt as _;
+        if !crate::explorer_menu::SUPPORTED {
+            return;
+        }
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["quitte.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let (_panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_handlers(Rc::new(|_, _, _, _| {}), Rc::new(|_, _, _, _| {}));
+                list.set_mode(ListMode::Folder(folder));
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui_kit::VisualTestContext, label: &str| cx.update(|window, _| window.try_find_by_label(label).is_some());
+        let row = cx.update(|window, _| window.try_find_by_label("quitte.txt")).expect("the row drawn").bounds();
+        cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shown(cx, tr!("Explorer menu is still loading …")), "open at once, saying so");
+        assert!(cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some(), "with its own entries");
+        let made_up = platzwart_shell::MenuEntry::Item { id: 7, label: "Mit Probe öffnen".into(), icon: None, enabled: true };
+        cx.update(|_, cx| crate::explorer_menu::pretend_read(vec![Path::new(root).join("quitte.txt")], Some(vec![made_up]), cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-entry-Mit Probe öffnen").is_some(), "Explorer's entry came");
+        assert!(!shown(cx, tr!("Explorer menu is still loading …")));
+        assert!(cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some(), "its own entries still there");
     }
 
     /// A right click on the empty area – below the rows, between the

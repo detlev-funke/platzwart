@@ -158,6 +158,13 @@ in the file properties of `platzwart.exe`.
   stays as it is for a second, on a thread – and whatever is still
   unwritten as the window closes or Platzwart quits. An older layout is
   never written over a newer one.
+- **Context menus open at once:** If Explorer's entries for what was
+  right-clicked are not read yet, the menu no longer holds the window
+  for up to 1.2 seconds waiting for them: it opens right away with
+  Platzwart's own entries and "Explorer menu is still loading …", and
+  Explorer's entries come into the open menu once read – in the file
+  list (rows and tiles) and in the folder tree. Tests read no menus of
+  the system any more.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

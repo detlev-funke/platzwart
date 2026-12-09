@@ -4,19 +4,21 @@
 //! Reading Explorer's menu loads shell extensions and takes from a few
 //! hundred milliseconds up to seconds the first time, so it happens on a
 //! thread of its own: prepared as soon as the selection changes, so that it
-//! is usually ready when the context menu opens. The menu handlers live on
-//! that thread, and the entries run there too.
+//! is usually ready when the context menu opens. If not, the menu opens at
+//! once all the same, saying the entries are loading, and is built anew
+//! when they come. The menu handlers live on that thread, and the entries
+//! run there too.
 //!
 //! What the user hid (see `menu_custom`) is left out.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{App, Context, Global, Window};
 use platzwart_shell::{MenuEntry, ShellMenu};
 
 use crate::icons;
@@ -25,8 +27,9 @@ use crate::menu_custom::{self, Entry};
 /// Whether the platform has such a menu.
 pub const SUPPORTED: bool = cfg!(windows);
 
-/// How long an opening context menu waits for entries not ready yet.
-const WAIT: Duration = Duration::from_millis(1200);
+/// How often an open menu looks whether its entries came, and how long.
+const LOOK_EVERY: Duration = Duration::from_millis(30);
+const LOOK_FOR: Duration = Duration::from_secs(20);
 /// Menus kept, for the last few selections.
 const KEEP: usize = 4;
 
@@ -46,7 +49,7 @@ struct Ready {
 
 struct Menus {
     requests: Sender<Request>,
-    ready: Arc<(Mutex<Ready>, Condvar)>,
+    ready: Arc<Mutex<Ready>>,
 }
 
 impl Global for Menus {}
@@ -54,9 +57,12 @@ impl Global for Menus {}
 fn menus(cx: &mut App) -> &Menus {
     if !cx.has_global::<Menus>() {
         let (requests, receiver) = mpsc::channel();
-        let ready = Arc::new((Mutex::new(Ready::default()), Condvar::new()));
+        let ready = Arc::new(Mutex::new(Ready::default()));
         let shared = ready.clone();
-        let _ = std::thread::Builder::new().name("explorer-menu".into()).spawn(move || worker(receiver, shared));
+        // Tests read no menus of the system (see `pretend_read`).
+        if !cfg!(test) {
+            let _ = std::thread::Builder::new().name("explorer-menu".into()).spawn(move || worker(receiver, shared));
+        }
         cx.set_global(Menus { requests, ready });
     }
     cx.global::<Menus>()
@@ -68,36 +74,64 @@ pub fn prepare(paths: Vec<PathBuf>, cx: &mut App) {
         return;
     }
     let menus = menus(cx);
-    let known = menus.ready.0.lock().is_ok_and(|r| r.menus.iter().any(|(p, _)| *p == paths));
+    let known = menus.ready.lock().is_ok_and(|r| r.menus.iter().any(|(p, _)| *p == paths));
     if !known {
         let _ = menus.requests.send(Request::Prepare(paths));
     }
 }
 
-/// The entries for `paths`: right away if prepared, else after waiting a
-/// moment; `None` if they could not be read (in time).
-fn entries(paths: &[PathBuf], cx: &mut App) -> Option<Arc<Vec<MenuEntry>>> {
-    prepare(paths.to_vec(), cx);
-    let (lock, ready) = &*menus(cx).ready;
-    let guard = lock.lock().ok()?;
-    let (guard, _) = ready
-        .wait_timeout_while(guard, WAIT, |r| !r.menus.iter().any(|(p, _)| p == paths))
-        .ok()?;
-    guard.menus.iter().find(|(p, _)| p == paths).and_then(|(_, entries)| entries.clone())
+/// The entries for `paths`, if read (inside: `None` if they could not be).
+fn read(ready: &Mutex<Ready>, paths: &[PathBuf]) -> Option<Option<Arc<Vec<MenuEntry>>>> {
+    let ready = ready.lock().ok()?;
+    ready.menus.iter().find(|(p, _)| p == paths).map(|(_, entries)| entries.clone())
 }
 
 /// Explorer's entries for `paths` as menu items (separators included), to
-/// be shown right in a context menu; empty where there is no such menu.
-pub fn items(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Vec<PopupMenuItem> {
+/// be shown right in the context menu being built in `cx`; empty where
+/// there is no such menu. Not read yet: a line saying they are loading –
+/// the menu opens at once – and the menu is built anew by `again` once they
+/// are read.
+pub fn items(
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    again: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Vec<PopupMenuItem> {
     if !SUPPORTED || paths.is_empty() {
         return Vec::new();
     }
-    let Some(entries) = entries(&paths, cx) else {
-        return vec![PopupMenuItem::new(tr!("Explorer menu is still loading …")).disabled(true)];
-    };
-    let owner = window_handle(window);
-    let paths = Rc::new(paths);
-    to_items(&entries, &paths, owner, None, window, cx)
+    prepare(paths.clone(), cx);
+    let ready = menus(cx).ready.clone();
+    match read(&ready, &paths) {
+        Some(Some(entries)) => {
+            let owner = window_handle(window);
+            to_items(&entries, &Rc::new(paths), owner, None, window, cx)
+        }
+        Some(None) => Vec::new(),
+        None => {
+            let menu = cx.weak_entity();
+            let started = Instant::now();
+            cx.spawn_in(window, async move |_, cx| {
+                while read(&ready, &paths).is_none() {
+                    // Closed, or nothing for too long: no more looking.
+                    if menu.upgrade().is_none() || started.elapsed() > LOOK_FOR {
+                        return;
+                    }
+                    cx.background_executor().timer(LOOK_EVERY).await;
+                }
+                menu.update_in(cx, |menu, window, cx| menu.rebuild(window, cx, again)).ok();
+            })
+            .detach();
+            vec![PopupMenuItem::new(tr!("Explorer menu is still loading …")).disabled(true)]
+        }
+    }
+}
+
+/// Tests: the entries for `paths` as if read (`None`: could not be).
+#[cfg(test)]
+pub fn pretend_read(paths: Vec<PathBuf>, entries: Option<Vec<MenuEntry>>, cx: &mut App) {
+    let ready = menus(cx).ready.clone();
+    ready.lock().unwrap().menus.push((paths, entries.map(Arc::new)));
 }
 
 /// The entries as menu items, without those the user hid; `within`: the
@@ -150,7 +184,7 @@ pub fn window_handle(window: &Window) -> isize {
 
 /// The thread that owns the menus: reads them, runs entries, and handles the
 /// window messages shell extensions may rely on meanwhile.
-fn worker(requests: Receiver<Request>, ready: Arc<(Mutex<Ready>, Condvar)>) {
+fn worker(requests: Receiver<Request>, ready: Arc<Mutex<Ready>>) {
     let mut menus: Vec<(Vec<PathBuf>, ShellMenu)> = Vec::new();
     loop {
         pump_messages();
@@ -179,15 +213,13 @@ fn worker(requests: Receiver<Request>, ready: Arc<(Mutex<Ready>, Condvar)>) {
                             menus.remove(0);
                         }
                     }
-                    let (lock, changed) = &*ready;
-                    if let Ok(mut r) = lock.lock() {
+                    if let Ok(mut r) = ready.lock() {
                         r.menus.retain(|(p, _)| *p != paths);
                         r.menus.push((paths, entries));
                         if r.menus.len() > KEEP {
                             r.menus.remove(0);
                         }
                     }
-                    changed.notify_all();
                 }
                 Request::Prepare(_) => {}
                 Request::Run { paths, id, window } => {
