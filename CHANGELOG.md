@@ -283,6 +283,10 @@ in the file properties of `platzwart.exe`.
   entries land where nothing was (for Undo) is looked at on the thread
   that copies or moves them, no longer in the window before it starts –
   each one, perhaps on the network.
+- **The question before deleting worked out beside the window:** What
+  would go – while searching or with exclusions: only what is shown – is
+  gone through on a thread (a big folder holds very many); the question
+  comes once that is done.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

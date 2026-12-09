@@ -293,27 +293,40 @@ impl Platzwart {
     /// found again by their paths, the tree may be a new one then.
     pub(super) fn ask_delete(&mut self, targets: &[NodeId], erase: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let hits: Option<std::collections::HashSet<NodeId>> = self.search.as_ref().map(|s| s.hits.iter().copied().collect());
+        let hits: Option<Vec<NodeId>> = self.search.as_ref().map(|s| s.hits.clone());
         let filtering = self.exclusions.is_some() || hits.is_some();
-        let (question, paths) = {
-            let tree = tree.borrow();
-            let targets: Vec<NodeId> = targets.iter().copied().filter(|&node| tree.node(node).parent != tree.root()).collect();
+        let (handle, targets) = (tree.handle(), targets.to_vec());
+        // On a thread: it goes through all that would go – a big folder
+        // holds very many. `None`: nothing to ask; `Some(None)`: nothing shown.
+        let work = cx.background_executor().spawn(async move {
+            let hits: Option<std::collections::HashSet<NodeId>> = hits.map(|hits| hits.into_iter().collect());
+            let tree = handle.view();
+            let targets: Vec<NodeId> = targets.into_iter().filter(|&node| tree.node(node).parent != tree.root()).collect();
             if targets.is_empty() {
-                return;
+                return None;
             }
             let plan = crate::trash_dialog::plan(&tree, &targets, hits.as_ref(), filtering);
             if plan.entries.is_empty() {
-                self.message = Some(tr!("Nothing shown to delete – what is in it is hidden.").into());
-                cx.notify();
-                return;
+                return Some(None);
             }
-            (crate::trash_dialog::question(&tree, &targets, &plan, erase), crate::trash_dialog::paths(&tree, &plan.entries))
-        };
-        let weak = cx.entity().downgrade();
-        let _ = crate::trash_dialog::ask(question, window, cx, move |erase, window, cx| {
-            let paths = paths.clone();
-            weak.update(cx, |this, cx| this.delete_paths(paths, erase, window, cx)).ok();
+            Some(Some((crate::trash_dialog::question(&tree, &targets, &plan, erase), crate::trash_dialog::paths(&tree, &plan.entries))))
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(asked) = work.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let Some((question, paths)) = asked else {
+                    this.message = Some(tr!("Nothing shown to delete – what is in it is hidden.").into());
+                    return cx.notify();
+                };
+                let weak = cx.entity().downgrade();
+                let _ = crate::trash_dialog::ask(question, window, cx, move |erase, window, cx| {
+                    let paths = paths.clone();
+                    weak.update(cx, |this, cx| this.delete_paths(paths, erase, window, cx)).ok();
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Deletes `paths` on a thread of its own (many entries, large folders

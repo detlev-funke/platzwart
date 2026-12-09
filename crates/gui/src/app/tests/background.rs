@@ -174,6 +174,21 @@ fn the_folders_selected_stand_for_their_matches(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Before deleting, what would go is gone through on a thread (a big
+/// folder holds very many): the question comes once that is done.
+#[gpui_kit::test]
+fn the_delete_question_is_worked_out_on_a_thread(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (app, mut cx, root) = app_on(cx, "delete-question", &["a.txt", "b.txt"]);
+    let a = app.read_with(&cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join("a.txt")).unwrap());
+    app.update_in(&mut cx, |app, window, cx| app.ask_delete(&[a], false, window, cx));
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "not yet");
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)), "then asked");
+    assert!(root.join("a.txt").exists(), "nothing deleted without a yes");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A search finds its matches on a thread: right after it is asked for,
 /// the window says it is searching and still shows what it showed; then
 /// the matches come, and the list is built once for them.
