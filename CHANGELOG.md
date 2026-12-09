@@ -176,6 +176,11 @@ in the file properties of `platzwart.exe`.
   thread reads the rest, and they come in once read. [^] and [1] … [9]
   write the list files on a thread too, one after the other, and say
   when it is done. Fitting the name column counts the badges known.
+- **Lists in the search found beside the window:** A search for what
+  lists hold (`&1`, a list's chip) finds their files on the search's
+  thread – going through the folder searched and reading their
+  `.filelist` files –, no longer in the window before the search
+  starts.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

@@ -133,6 +133,38 @@ fn a_search_runs_on_a_thread(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// List 1 in the search (`&1`): the files on it are found on the search's
+/// thread – the lists (files) are not read by the window – and they are
+/// the matches.
+#[gpui_kit::test]
+fn the_files_on_lists_are_found_on_a_thread(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "lists", &["a.txt", "b.txt", "c.txt"]);
+    std::fs::write(root.join("1.filelist"), "a.txt\nc.txt\n").unwrap();
+    app.update(&mut cx, |app, cx| {
+        let top = app.tree.clone().unwrap().whole().find_path(&root).unwrap();
+        app.rescan(&[top], cx);
+    });
+    for _ in 0..100 {
+        if known(&app, &mut cx, &root.join("1.filelist")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tick(&mut cx);
+    }
+    assert!(known(&app, &mut cx, &root.join("1.filelist")));
+    // Drawn, the list asked for its badges: forgotten again.
+    crate::marks::forget();
+    app.update(&mut cx, |app, cx| {
+        app.search_bar.update(cx, |bar, cx| bar.add_chip(crate::search_chips::ChipKind::List("1".into()), cx));
+        app.refresh_filters(cx);
+    });
+    assert!(crate::marks::lists_known(&root.join("a.txt")).is_empty(), "the lists not read by the window");
+    assert!(hits(&app, &mut cx).is_empty(), "nothing found yet");
+    cx.run_until_parked();
+    assert_eq!(hits(&app, &mut cx), ["a.txt", "c.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A search asked for while another still runs replaces it: what the
 /// older one finds is never shown.
 #[gpui_kit::test]

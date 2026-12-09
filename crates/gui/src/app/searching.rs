@@ -103,9 +103,6 @@ impl Platzwart {
         };
         let scope = self.search.as_ref().map_or(self.current, |s| s.scope);
         let scope_name = tree.borrow().display_name(scope).to_string();
-        // `&1` in the search: only the files on those lists (found here: the
-        // lists are known to this thread).
-        let listed = (!lists.is_empty()).then(|| Arc::new(crate::marks::members(&tree.borrow(), scope, &lists)));
         // What was shown stays until the matches come (a thread finds them).
         let summary = tr!("Searching {folder} …", folder = scope_name);
         let mut active = ActiveSearch { scope, hits: Vec::new(), contents: None, summary, from_details: false, by_name: None, reading: None, shown: false };
@@ -113,11 +110,11 @@ impl Platzwart {
         let seek = match query {
             Some(query) if options.contents && query.has_terms() => {
                 active.reading = Some(query.clone());
-                seeking::Seek::Files { scope, query, listed, exclusions: exclusions.clone() }
+                seeking::Seek::Files { scope, query, lists, exclusions: exclusions.clone() }
             }
             query => {
-                active.by_name = Some(seeking::ByName { query: query.clone(), listed: listed.clone(), exclusions: exclusions.clone(), found: None });
-                seeking::Seek::Name { scope, query, listed, exclusions: exclusions.clone(), before: None }
+                active.by_name = Some(seeking::ByName { query: query.clone(), lists: lists.clone(), exclusions: exclusions.clone(), found: None });
+                seeking::Seek::Name { scope, query, lists, exclusions: exclusions.clone(), before: None }
             }
         };
         self.search = Some(active);

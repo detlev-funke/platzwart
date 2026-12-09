@@ -18,9 +18,9 @@ use super::*;
 /// when its matches were found – they are found again as the tree changes.
 pub(super) struct ByName {
     pub query: Option<Query>,
-    /// `&1` in the search: only these files (the lists' members, found on
-    /// the window's thread, which keeps the lists).
-    pub listed: Option<Arc<HashSet<NodeId>>>,
+    /// `&1` in the search: only the files on these lists (found on the
+    /// thread, each time: they change on their own).
+    pub lists: Vec<String>,
     pub exclusions: Exclusions,
     /// The tree as the matches saw it, and when they were found.
     pub found: Option<(ChangeMark, Built)>,
@@ -33,12 +33,12 @@ pub(super) enum Seek {
     Name {
         scope: NodeId,
         query: Option<Query>,
-        listed: Option<Arc<HashSet<NodeId>>>,
+        lists: Vec<String>,
         exclusions: Exclusions,
         before: Option<(Vec<NodeId>, ChangeMark)>,
     },
     /// The files below `scope` a search through contents reads.
-    Files { scope: NodeId, query: Query, listed: Option<Arc<HashSet<NodeId>>>, exclusions: Exclusions },
+    Files { scope: NodeId, query: Query, lists: Vec<String>, exclusions: Exclusions },
     /// The matches are known (a search through contents, a list from the
     /// details panel): only what the views need of them.
     Given(Vec<NodeId>),
@@ -67,7 +67,8 @@ pub(super) fn work_out(tree: &TreeView, seek: Seek) -> Sought {
     let (mark, structure) = (tree.change_mark(), tree.structure_version());
     let mut files = None;
     let hits = match seek {
-        Seek::Name { scope, query, listed, exclusions, before } => {
+        Seek::Name { scope, query, lists, exclusions, before } => {
+            let listed = members(tree, scope, &lists);
             // Brought up to date where the changes are known (not for the
             // lists, whose members change on their own).
             let updated = match (&query, before) {
@@ -76,9 +77,10 @@ pub(super) fn work_out(tree: &TreeView, seek: Seek) -> Sought {
                     .map(|changes| search::update_by_name(tree, scope, query, &exclusions, &hits, &changes)),
                 _ => None,
             };
-            updated.unwrap_or_else(|| name_hits(tree, scope, query.as_ref(), listed.as_deref(), &exclusions))
+            updated.unwrap_or_else(|| name_hits(tree, scope, query.as_ref(), listed.as_ref(), &exclusions))
         }
-        Seek::Files { scope, query, listed, exclusions } => {
+        Seek::Files { scope, query, lists, exclusions } => {
+            let listed = members(tree, scope, &lists);
             files = Some(
                 search::files_below(tree, scope, &exclusions)
                     .into_iter()
@@ -93,6 +95,11 @@ pub(super) fn work_out(tree: &TreeView, seek: Seek) -> Sought {
     let matched = search::matched_below(tree, &hits);
     let hit_set = hits.iter().copied().collect();
     Sought { hits, hit_set, visible, matched, files, mark, structure, cost: started.elapsed() }
+}
+
+/// The files on `lists` (`&1`) in `scope`; `None`: no lists asked for.
+fn members(tree: &TreeView, scope: NodeId, lists: &[String]) -> Option<HashSet<NodeId>> {
+    (!lists.is_empty()).then(|| crate::marks::members(tree, scope, lists))
 }
 
 /// The matches by name of `query` in `scope` – without one, what is
@@ -142,7 +149,7 @@ impl Platzwart {
             Some(by_name) => Seek::Name {
                 scope: active.scope,
                 query: by_name.query.clone(),
-                listed: by_name.listed.clone(),
+                lists: by_name.lists.clone(),
                 exclusions: by_name.exclusions.clone(),
                 before: by_name.found.as_ref().map(|(mark, _)| (active.hits.clone(), *mark)),
             },
