@@ -195,6 +195,12 @@ impl DragEntries {
         Self { nodes, paths }
     }
 
+    /// What the platform gets when the drag leaves the window (gpui hands
+    /// it on where it can: macOS, Wayland): the files and folders.
+    pub fn payload(&self) -> Option<ExternalDragPayload> {
+        (!self.paths.is_empty()).then(|| ExternalDragPayload::Files(FileDragPaths::new(self.paths.clone())))
+    }
+
     pub fn label(&self) -> String {
         match self.paths.as_slice() {
             [(path, _)] => path.file_name().map_or_else(

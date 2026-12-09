@@ -1237,6 +1237,7 @@ impl FolderTree {
             )
             // Into Quick access to pin it – or anywhere a folder goes.
             .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
+            .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
             .into_any_element()
     }
 
@@ -1346,6 +1347,7 @@ impl FolderTree {
             )
             .when(is_folder, |this| {
                 this.on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
+                    .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
             })
             .when(node_id != tree.root(), |this| {
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
