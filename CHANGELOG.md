@@ -76,6 +76,13 @@ in the file properties of `platzwart.exe`.
   chosen) in the folder. "Open with", Explorer's menu entries, the
   preview handlers, Win+E and "Open folders with Platzwart" stay
   Windows-only and are not offered.
+- **Linux: drives and the user's folders.** Besides `/`, "This PC" lists
+  sticks and disks under `/media`, `/run/media` and `/mnt`, network
+  mounts (NFS, SMB, SSHFS …) and CDs, with capacity and free space; each
+  is scanned on its own – network and optical ones when opened – and left
+  out of the scan of `/`, as are snaps and containers' layers, so nothing
+  is counted twice. The user's folders are found by the names the desktop
+  gave them (`~/Schreibtisch`, `~/Dokumente` …, from `user-dirs.dirs`).
 
 ### Changed
 

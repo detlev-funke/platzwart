@@ -99,6 +99,156 @@ pub fn network_mounts(mount_output: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// A file system mounted on Linux, as `/proc/self/mountinfo` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    /// Where it is mounted.
+    pub point: PathBuf,
+    /// Its type: `ext4`, `vfat`, `nfs4`, `proc` …
+    pub fs_type: String,
+}
+
+/// The mounts of a Linux `/proc/self/mountinfo` (`36 35 98:0 / /mnt/a rw
+/// shared:1 - ext4 /dev/sda1 rw`), the mount point unescaped (`\040` is a
+/// space). Lines that do not parse are left out.
+pub fn mountinfo(text: &str) -> Vec<Mount> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let point = fields.get(4)?;
+            let dash = fields.iter().skip(6).position(|f| *f == "-")? + 6;
+            let fs_type = fields.get(dash + 1)?;
+            Some(Mount { point: PathBuf::from(unescape_octal(point)), fs_type: fs_type.to_string() })
+        })
+        .collect()
+}
+
+/// `\040` and the like (how mountinfo writes space, tab, line break and
+/// backslash) back to the character.
+fn unescape_octal(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut ix = 0;
+    while ix < bytes.len() {
+        let digits = bytes.get(ix + 1..ix + 4).filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
+        match (bytes[ix], digits) {
+            (b'\\', Some(d)) => {
+                out.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
+                ix += 4;
+            }
+            (byte, _) => {
+                out.push(byte);
+                ix += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// File systems without anything of the user's in them (the kernel's,
+/// snaps, containers' layers …): never scanned, never listed.
+const PSEUDO_FS: &[&str] = &[
+    "autofs", "binfmt_misc", "bpf", "cgroup", "cgroup2", "configfs", "debugfs", "devpts", "devtmpfs", "efivarfs",
+    "fuse.gvfsd-fuse", "fuse.lxcfs", "fuse.portal", "fuse.snapfuse", "fusectl", "hugetlbfs", "mqueue", "nsfs", "overlay",
+    "proc", "pstore", "ramfs", "rpc_pipefs", "securityfs", "selinuxfs", "squashfs", "sysfs", "tracefs",
+];
+/// File systems on another computer (or the host of a virtual machine).
+const NETWORK_FS: &[&str] = &[
+    "9p", "afs", "ceph", "cifs", "davfs", "drvfs", "fuse.davfs2", "fuse.glusterfs", "fuse.rclone", "fuse.sshfs", "glusterfs",
+    "nfs", "nfs4", "smb3", "smbfs", "sshfs", "virtiofs",
+];
+const OPTICAL_FS: &[&str] = &["iso9660", "udf"];
+
+/// What Linux's mounts mean for "This PC" and the startup scan of `/`:
+/// the drives to list besides `/` – disks and sticks under `/media`,
+/// `/run/media` (removable) and `/mnt` (fixed), network and optical
+/// mounts anywhere – and the mount points the scan of `/` leaves out: those
+/// drives (read on their own, or when opened) and file systems with
+/// nothing of the user's. Other mounts (`/home`, `/boot` …) are part of
+/// `/`.
+pub fn linux_volumes(mounts: &[Mount]) -> (Vec<(PathBuf, DriveKind)>, Vec<PathBuf>) {
+    let (mut drives, mut excluded): (Vec<(PathBuf, DriveKind)>, Vec<PathBuf>) = (Vec::new(), Vec::new());
+    // A mount point mounted over again: the last one counts.
+    let mut seen = std::collections::HashSet::new();
+    for mount in mounts.iter().rev() {
+        let point = &mount.point;
+        if point == Path::new("/") || !point.has_root() || !seen.insert(point.clone()) {
+            continue;
+        }
+        let fs = mount.fs_type.as_str();
+        let under = |dir: &str| point.starts_with(dir);
+        // Below what the scan of `/` leaves out anyway, only drives count.
+        let hidden = ["/dev", "/proc", "/sys"].iter().any(|d| under(d)) || under("/run") && !under("/run/media");
+        let kind = if PSEUDO_FS.contains(&fs) {
+            None
+        } else if NETWORK_FS.contains(&fs) {
+            Some(DriveKind::Network)
+        } else if OPTICAL_FS.contains(&fs) {
+            Some(DriveKind::Optical)
+        } else if under("/media") || under("/run/media") {
+            Some(DriveKind::Removable)
+        } else if under("/mnt") {
+            Some(DriveKind::Fixed)
+        } else {
+            // Part of `/`.
+            continue;
+        };
+        if !hidden {
+            excluded.push(point.clone());
+        }
+        if let Some(kind) = kind
+            && !hidden
+        {
+            drives.push((point.clone(), kind));
+        }
+    }
+    drives.sort_by(|a, b| a.0.cmp(&b.0));
+    excluded.sort();
+    (drives, excluded)
+}
+
+/// The user's folders as `~/.config/user-dirs.dirs` names them on Linux
+/// (`XDG_DOCUMENTS_DIR="$HOME/Dokumente"`), with the English labels
+/// [`known_folders`] gives; one set to home itself is switched off. Those
+/// it does not name have their English names in `home`.
+pub fn xdg_user_dirs(text: &str, home: &Path) -> Vec<(String, PathBuf)> {
+    const KEYS: [(&str, &str); 6] = [
+        ("XDG_DESKTOP_DIR", "Desktop"),
+        ("XDG_DOCUMENTS_DIR", "Documents"),
+        ("XDG_DOWNLOAD_DIR", "Downloads"),
+        ("XDG_PICTURES_DIR", "Pictures"),
+        ("XDG_MUSIC_DIR", "Music"),
+        ("XDG_VIDEOS_DIR", "Videos"),
+    ];
+    let named = |key: &str| {
+        text.lines().rev().filter_map(|line| line.trim().split_once('=')).find(|(k, _)| k.trim() == key).map(|(_, value)| {
+            let value = value.trim();
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            let mut unescaped = String::with_capacity(value.len());
+            let mut chars = value.chars();
+            while let Some(c) = chars.next() {
+                unescaped.push(if c == '\\' { chars.next().unwrap_or('\\') } else { c });
+            }
+            unescaped
+        })
+    };
+    KEYS.iter()
+        .filter_map(|(key, label)| {
+            let path = match named(key) {
+                None => home.join(label),
+                Some(value) => match value.strip_prefix("$HOME") {
+                    Some(rest) if rest.trim_matches('/').is_empty() => return None,
+                    Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+                    Some(_) => return None,
+                    None if value.starts_with('/') => PathBuf::from(value),
+                    None => return None,
+                },
+            };
+            Some((label.to_string(), path))
+        })
+        .collect()
+}
+
 /// The drives the startup scan covers, and the folders it must skip so
 /// nothing is counted twice. Network and optical drives are left out, and
 /// every volume is scanned under one name only.
@@ -124,9 +274,10 @@ pub fn watch_whole(root: &Path) -> bool {
 }
 
 /// The user's standard folders where they exist, following redirections
-/// such as OneDrive. The labels are fixed English names (Desktop,
-/// Documents, Downloads, Pictures, Music, Videos; Movies on macOS) for the
-/// UI to translate.
+/// such as OneDrive (on Linux the names `user-dirs.dirs` gives them, like
+/// `~/Dokumente`). The labels are fixed English names (Desktop, Documents,
+/// Downloads, Pictures, Music, Videos; Movies on macOS) for the UI to
+/// translate.
 pub fn known_folders() -> Vec<(String, PathBuf)> {
     platform::known_folders().into_iter().filter(|(_, path)| path.is_dir()).collect()
 }
@@ -426,12 +577,48 @@ mod platform {
         cfg!(target_os = "macos")
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn known_folders() -> Vec<(String, PathBuf)> {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
         ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies"]
             .into_iter()
             .map(|dir| (dir.to_string(), home.join(dir)))
             .collect()
+    }
+
+    /// The names the desktop gave them (`~/Dokumente` …).
+    #[cfg(target_os = "linux")]
+    pub fn known_folders() -> Vec<(String, PathBuf)> {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+        let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+        let named = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+        super::xdg_user_dirs(&named, &home)
+    }
+
+    /// What is mounted.
+    #[cfg(target_os = "linux")]
+    fn mounts() -> Vec<super::Mount> {
+        let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        super::mountinfo(&String::from_utf8_lossy(&text))
+    }
+
+    /// Capacity, and what is free for the user, in bytes.
+    #[cfg(target_os = "linux")]
+    // The field types differ between targets (u32 on some 32-bit ones).
+    #[allow(clippy::useless_conversion)]
+    fn space(path: &std::path::Path) -> (Option<u64>, Option<u64>) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return (None, None) };
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: a NUL-terminated path and room for the answer, both alive
+        // for the call.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return (None, None);
+        }
+        // SAFETY: statvfs succeeded and filled it in.
+        let stat = unsafe { stat.assume_init() };
+        let unit = u64::from(stat.f_frsize);
+        (Some(u64::from(stat.f_blocks) * unit), Some(u64::from(stat.f_bavail) * unit))
     }
 
     // TODO: verify on a Mac. The boot volume's data lives on a second APFS
@@ -444,6 +631,10 @@ mod platform {
             excluded.push(PathBuf::from("/Volumes"));
             excluded.push(PathBuf::from("/System/Volumes"));
         }
+        // Linux: drives scanned on their own (or opened when wanted), and
+        // what holds nothing of the user's (snaps, containers' layers).
+        #[cfg(target_os = "linux")]
+        excluded.extend(super::linux_volumes(&mounts()).1);
         excluded
     }
 
@@ -451,7 +642,7 @@ mod platform {
         Vec::new()
     }
 
-    // TODO: total/free space via statvfs.
+    // TODO: total/free space via statvfs on macOS too.
     pub fn drives() -> Vec<DriveInfo> {
         let drive = |root: PathBuf, label: String| DriveInfo {
             root,
@@ -479,6 +670,20 @@ mod platform {
                 }));
             }
         }
+        // Linux: `/` with its space, then sticks, disks, network and
+        // optical mounts under their folder's name. A network mount is not
+        // asked for its space: one not answering would hold the start.
+        #[cfg(target_os = "linux")]
+        {
+            let (total, free) = space(std::path::Path::new("/"));
+            drives[0].total = total;
+            drives[0].free = free;
+            drives.extend(super::linux_volumes(&mounts()).0.into_iter().map(|(root, kind)| {
+                let label = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let (total, free) = if kind == DriveKind::Network { (None, None) } else { space(&root) };
+                DriveInfo { kind, total, free, ..drive(root, label) }
+            }));
+        }
         drives
     }
 }
@@ -503,6 +708,102 @@ mod tests {
         assert_eq!(names, [".hidden", "Alpha", "beta", "gamma"]);
         assert!(dirs[0].hidden);
         assert!(!dirs[1].hidden);
+    }
+
+    /// Linux's mount table: the mount point unescaped, the type after the
+    /// dash, with optional fields before it or none; broken lines left out.
+    #[test]
+    fn linux_mount_table() {
+        let text = "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n\
+                    95 22 8:17 / /media/jan/USB\\040Stick rw,nosuid shared:50 master:3 - vfat /dev/sdb1 rw,uid=1000\n\
+                    40 22 0:5 / /mnt/a\\134b rw - nfs4 nas:/x rw\n\
+                    kaputt\n\
+                    41 22 0:5 / /ohne/strich rw ext4\n";
+        let m = |point: &str, fs: &str| Mount { point: PathBuf::from(point), fs_type: fs.to_string() };
+        assert_eq!(mountinfo(text), [m("/", "ext4"), m("/media/jan/USB Stick", "vfat"), m("/mnt/a\\b", "nfs4")]);
+    }
+
+    /// What Linux's mounts mean: sticks, disks, network and optical mounts
+    /// are drives of their own, which the scan of `/` leaves out – with
+    /// snaps and containers' layers; `/home`, `/boot`, `/tmp` are part of
+    /// `/`, the kernel's own below /proc, /sys, /run are not even named.
+    #[test]
+    fn linux_drives_and_what_the_scan_of_root_skips() {
+        use DriveKind::*;
+        let m = |point: &str, fs: &str| Mount { point: PathBuf::from(point), fs_type: fs.to_string() };
+        let mounts = [
+            m("/", "ext4"),
+            m("/home", "btrfs"),
+            m("/boot/efi", "vfat"),
+            m("/tmp", "tmpfs"),
+            m("/proc", "proc"),
+            m("/sys/fs/cgroup", "cgroup2"),
+            m("/run/user/1000", "tmpfs"),
+            m("/run/user/1000/gvfs", "fuse.gvfsd-fuse"),
+            m("/media/jan/USB Stick", "vfat"),
+            m("/run/media/jan/Daten", "ext4"),
+            m("/mnt/backup", "nfs4"),
+            m("/mnt/nas", "nfs4"),
+            m("/home/jan/server", "fuse.sshfs"),
+            m("/media/jan/CDROM", "iso9660"),
+            m("/snap/core22/1380", "squashfs"),
+            m("/var/lib/docker/overlay2/abc/merged", "overlay"),
+            // Mounted over: the later one counts.
+            m("/mnt/backup", "xfs"),
+        ];
+        let (drives, excluded) = linux_volumes(&mounts);
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            drives,
+            paths(&["/home/jan/server", "/media/jan/CDROM", "/media/jan/USB Stick", "/mnt/backup", "/mnt/nas", "/run/media/jan/Daten"])
+                .into_iter()
+                .zip([Network, Optical, Removable, Fixed, Network, Removable])
+                .collect::<Vec<_>>()
+        );
+        let mut skipped = paths(&["/snap/core22/1380", "/var/lib/docker/overlay2/abc/merged"]);
+        skipped.extend(drives.iter().map(|(path, _)| path.clone()));
+        skipped.sort();
+        assert_eq!(excluded, skipped);
+        // Network and optical drives wait to be opened; the others are scanned.
+        let info = |(root, kind): &(PathBuf, DriveKind)| DriveInfo {
+            root: root.clone(),
+            label: String::new(),
+            kind: *kind,
+            total: None,
+            free: None,
+            subst_of: None,
+            same_volume_as: None,
+        };
+        let scanned: Vec<bool> = drives.iter().map(|d| info(d).scanned()).collect();
+        assert_eq!(scanned, [false, false, true, true, false, true]);
+    }
+
+    /// The user's folders by the names the desktop gave them (German
+    /// here); one set to home is switched off, one not named keeps its
+    /// English name.
+    #[test]
+    fn xdg_user_dirs_by_their_names() {
+        let home = Path::new("/home/jan");
+        let text = "# This file is written by xdg-user-dirs-update\n\
+                    XDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\n\
+                    XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n\
+                    XDG_DOCUMENTS_DIR=\"/daten/Dokumente\"\n\
+                    XDG_MUSIC_DIR=\"$HOME/\"\n\
+                    XDG_PICTURES_DIR=\"$HOME/Bilder mit \\\"Anführung\\\"\"\n\
+                    XDG_TEMPLATES_DIR=\"$HOME/Vorlagen\"\n";
+        let dirs = xdg_user_dirs(text, home);
+        let expected = [
+            ("Desktop", home.join("Schreibtisch")),
+            ("Documents", PathBuf::from("/daten/Dokumente")),
+            ("Downloads", home.join("Downloads")),
+            ("Pictures", home.join("Bilder mit \"Anführung\"")),
+            ("Videos", home.join("Videos")),
+        ]
+        .map(|(label, path)| (label.to_string(), path));
+        assert_eq!(dirs, expected);
+        // No file at all: the English names.
+        let labels: Vec<String> = xdg_user_dirs("", home).into_iter().map(|(label, _)| label).collect();
+        assert_eq!(labels, ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]);
     }
 
     #[test]
