@@ -768,13 +768,17 @@ fn subfolder_chevron(node: NodeId, tree: SharedTree, app: WeakEntity<Platzwart>)
 
 
 
-/// Hands `paths` to Windows' drag and drop until they are dropped (in tests
-/// only noted down, see `DRAGGED_OUT`).
+/// Hands `paths` to Windows' drag and drop until they are dropped – on
+/// Linux (X11) to the shell's drag on a thread of its own, which follows
+/// the pointer by itself (in tests only noted down, see `DRAGGED_OUT`).
 fn system_drag(paths: &[PathBuf], window: isize) {
-    #[cfg(not(test))]
+    // What fails, the drag simply doesn't start: nothing to undo.
+    #[cfg(all(not(test), not(target_os = "linux")))]
+    let _ = platzwart_shell::drag_out(paths, window);
+    #[cfg(all(not(test), target_os = "linux"))]
     {
-        // What fails, the drag simply doesn't start: nothing to undo.
-        let _ = platzwart_shell::drag_out(paths, window);
+        let paths = paths.to_vec();
+        let _ = std::thread::Builder::new().name("drag-out".into()).spawn(move || platzwart_shell::drag_out(&paths, window));
     }
     #[cfg(test)]
     {

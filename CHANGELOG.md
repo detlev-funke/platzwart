@@ -13,9 +13,10 @@ in the file properties of `platzwart.exe`.
 ### Added
 
 - **Linux and macOS: dragging out of every view.** Files and folders dragged
-  out of the window from the tiles and the folder tree, not only from the
-  list, can be dropped in the file manager, a mail or any program (on Linux
-  under Wayland).
+  out of the window from the list, the tiles or the folder tree can be
+  dropped in the file manager, a mail or any program – on Linux under
+  Wayland and now under X11 too (there without a picture of the files at
+  the pointer).
 - **Size on disk:** A column of its own in the file list (and a line in the
   details): what a file really takes on the drive – whole clusters, so a
   small file takes more than its size, a compressed or sparse one less, a

@@ -292,9 +292,14 @@ impl Platzwart {
 
     /// Entries dragged past the window's edge, the left button held: Windows'
     /// own drag and drop takes over, so they can be dropped in Explorer, on
-    /// the desktop or in any program (gpui does this itself on macOS).
-    /// Dropped back on the window, they arrive as files from outside.
+    /// the desktop or in any program – on Linux under X11 the shell's XDND
+    /// (gpui does this itself on macOS and under Wayland: there this one
+    /// stays out of the way, it sees the move first). Dropped back on the
+    /// window, they arrive as files from outside.
     pub(super) fn drag_past_edge(&mut self, event: &DragMoveEvent<DragEntries>, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "linux") && cx.compositor_name() != "X11" {
+            return;
+        }
         let mouse = &event.event;
         if mouse.pressed_button != Some(MouseButton::Left) || Bounds::new(Point::default(), window.viewport_size()).contains(&mouse.position)
         {
@@ -308,7 +313,8 @@ impl Platzwart {
         let handle = explorer_menu::window_handle(window);
         // Windows' drag runs a message loop of its own until the button is
         // let go: not inside this update, or the window's messages (painting,
-        // dropping back on it) could not get through meanwhile.
+        // dropping back on it) could not get through meanwhile. On Linux the
+        // drag goes to a thread of its own.
         cx.spawn(async move |_, _| system_drag(&paths, handle)).detach();
     }
 

@@ -854,7 +854,7 @@ impl Render for Platzwart {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.go_history(true, window, cx)),
             )
-            .when(cfg!(windows), |this| {
+            .when(cfg!(any(windows, target_os = "linux")), |this| {
                 this.on_drag_move::<DragEntries>(cx.listener(|this, event: &DragMoveEvent<DragEntries>, window, cx| {
                     this.drag_past_edge(event, window, cx)
                 }))

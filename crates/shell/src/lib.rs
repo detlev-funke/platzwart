@@ -53,16 +53,17 @@
 //! (`x-special/gnome-copied-files`, `text/uri-list`) – Wayland desktops hand
 //! it on through XWayland. Icons come from the user's icon theme, by the
 //! type shared-mime-info gives a name; [`thumbnail`]s from the desktop's
-//! thumbnail cache, or images themselves. [`file_operation`] copies and
-//! moves itself, without dialogs: a name taken gets a free one. Moving to
-//! the trash is not this crate's (the app uses the `trash` crate, which
-//! follows the FreeDesktop trash specification).
+//! thumbnail cache, or images themselves. [`drag_out`] speaks XDND in an
+//! X11 session. [`file_operation`] copies and moves itself, without
+//! dialogs: a name taken gets a free one. Moving to the trash is not this
+//! crate's (the app uses the `trash` crate, which follows the FreeDesktop
+//! trash specification).
 //!
 //! # Other platforms
 //!
 //! Everything compiles everywhere. What a platform has no backend for (on
-//! Linux: icons, Explorer's menu and preview pane, the network, the
-//! registry; on macOS still everything) returns `None`, `false` or an
+//! Linux: Explorer's menu and preview pane, the network, the registry; on
+//! macOS still everything) returns `None`, `false` or an
 //! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
 //! `false`.
 
@@ -94,6 +95,8 @@ mod freedesktop;
 mod icon_theme;
 #[cfg(any(test, target_os = "linux"))]
 mod thumbnails;
+#[cfg(any(test, target_os = "linux"))]
+mod xdnd;
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -429,6 +432,12 @@ pub fn paste_from_clipboard(folder: &Path) -> io::Result<bool> {
 /// held: it runs the drag's own message loop and only returns once the
 /// button is let go or Esc pressed – so not while that thread is inside
 /// code that the window's messages need (gpui: outside of an update).
+///
+/// Linux, in an X11 session: the drag follows the pointer by itself
+/// (XDND); call it on a thread of its own while the button is held – it
+/// returns once the files are dropped and fetched, or the drag ends
+/// elsewhere. Without a drag image or the pointer's shape changing.
+/// (Under Wayland gpui hands its drag on itself.)
 pub fn drag_out(paths: &[PathBuf], window: isize) -> io::Result<bool> {
     sys::drag_out(paths, window)
 }
