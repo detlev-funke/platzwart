@@ -95,7 +95,7 @@ Ready-made packages are on the [releases page](../../releases/latest):
   Elsewhere unpack `Platzwart-<version>-linux-x64.tar.gz` and start
   `./platzwart`; `./install.sh` adds it to the application menu (for you in
   `~/.local`, or `sudo ./install.sh /usr/local` for everyone). Both need
-  glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later), X11 or
+  glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later), X11 or
   Wayland, and a Vulkan or OpenGL ES driver.
 
 Every package comes with a `.sha256` file holding its checksum.
@@ -171,9 +171,9 @@ packaging        packaging for Windows, macOS and Linux
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
 - Linux: thumbnails of videos and documents no file manager has made one
-  for, preview handlers, the network neighbourhood, dragging
-  files out to other programs; without X11 or XWayland the file clipboard
-  reaches only Platzwart itself
+  for, preview handlers, the network neighbourhood, dragging files out to
+  other programs; without X11 or XWayland the file clipboard reaches only
+  Platzwart itself
 
 ## License
 

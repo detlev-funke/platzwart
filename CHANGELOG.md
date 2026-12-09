@@ -113,8 +113,8 @@ in the file properties of `platzwart.exe`.
   install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other
   distribution: unpacked, `./platzwart` starts it and `./install.sh` adds
   it with its icon to the application menu (`~/.local`, or a prefix such
-  as `/usr/local`). Both need glibc 2.39 or newer (Ubuntu 24.04, Debian 13,
-  Fedora 40 and later). The window carries the id `platzwart`, so the
+  as `/usr/local`). Both need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
+  Fedora 36 and later). The window carries the id `platzwart`, so the
   desktop shows it with its icon and the menu entry. The third-party
   notices now list the crates of the Linux build too.
 - **Checks on every push:** A workflow runs clippy and all tests on

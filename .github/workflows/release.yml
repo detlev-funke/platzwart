@@ -59,20 +59,28 @@ jobs:
           if-no-files-found: error
 
   linux:
-    # The program needs the glibc of the system it is built on (2.39 here)
-    # or a newer one.
+    # The program needs the glibc of the system it is built on, or a newer
+    # one: built in Ubuntu 22.04 (glibc 2.35), it runs on Ubuntu 22.04,
+    # Debian 12, Fedora 36 and later – built on the runner itself, only
+    # from Ubuntu 24.04 (2.39) on.
     runs-on: ubuntu-24.04
+    container: ubuntu:22.04
     steps:
+      - name: Build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config dpkg-dev \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Rust as pinned in rust-toolchain.toml
-        run: rustup toolchain install
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build and pack
         run: bash packaging/linux/package.sh

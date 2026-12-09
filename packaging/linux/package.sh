@@ -12,7 +12,7 @@
 #   packaging/linux/package.sh
 #
 # The program needs the glibc of the system it was built on, or a newer one:
-# the release is built on Ubuntu 24.04 (glibc 2.39).
+# the release is built in an Ubuntu 22.04 container (glibc 2.35).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
