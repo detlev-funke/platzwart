@@ -186,22 +186,24 @@ impl Platzwart {
             Some(pairs) => pairs.clone(),
             None => sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect(),
         };
-        let results: Vec<(PathBuf, PathBuf)> = results.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_err()).collect();
-        let copies = crate::clip_plan::copies(&sources, &dest_path);
         let only_shown = shown.is_some();
         let work = cx.background_executor().spawn({
             let dest_path = dest_path.clone();
             async move {
+                // Looked at on disk here – each one, perhaps on the
+                // network –, before anything happens.
+                let results: Vec<(PathBuf, PathBuf)> = results.into_iter().filter(|(_, to)| std::fs::symlink_metadata(to).is_err()).collect();
+                let copies = crate::clip_plan::copies(&sources, &dest_path);
                 let before = crate::own_change::Entries::of(&dest_path);
                 let result = match shown {
                     Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
                     None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
                 };
-                (result, crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) })
+                (result, crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) }, results, copies)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (result, change) = work.await;
+            let (result, change, results, copies) = work.await;
             this.update(cx, |this, cx| {
                 this.message = Some(match result {
                     Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),

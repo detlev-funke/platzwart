@@ -279,6 +279,10 @@ in the file properties of `platzwart.exe`.
   something is copied; meanwhile they are not counted. Those the index
   knows are looked up folder by folder (thousands copied from one big
   folder: it is gone through once, not once for each).
+- **Pasting and dropping look on disk beside the window:** Which of the
+  entries land where nothing was (for Undo) is looked at on the thread
+  that copies or moves them, no longer in the window before it starts –
+  each one, perhaps on the network.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
