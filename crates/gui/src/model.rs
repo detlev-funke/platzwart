@@ -1,7 +1,7 @@
 //! State shared by the views, drag payloads, and display helpers.
 
 use std::path::PathBuf;
-use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, RwLockReadGuard, RwLockWriteGuard};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -195,32 +195,56 @@ pub type NewNamedHandler = Rc<dyn Fn(NodeId, Option<String>, &mut Window, &mut A
 
 /// Files or folders dragged inside the app. Dropped on a folder they are
 /// copied or moved there; dropped on Quick access, folders are pinned.
+/// Cheap to copy: every row of a selection drawn offers it.
 #[derive(Clone)]
 pub struct DragEntries {
-    pub nodes: Vec<NodeId>,
-    /// Path and whether it is a directory, for drops outside the window.
-    pub paths: Vec<(PathBuf, bool)>,
+    pub nodes: Arc<[NodeId]>,
+    /// Path and whether it is a directory, for drops and outside the
+    /// window: found when first asked for (see [`Self::paths`]).
+    paths: Arc<OnceLock<Vec<(PathBuf, bool)>>>,
+    /// Where they are found then.
+    tree: Option<TreeHandle>,
 }
 
 impl DragEntries {
     pub fn from_nodes(tree: &TreeView, nodes: Vec<NodeId>) -> Self {
-        let paths = nodes.iter().map(|&n| (tree.path(n), tree.node(n).is_dir())).collect();
-        Self { nodes, paths }
+        let paths: Vec<_> = nodes.iter().map(|&n| (tree.path(n), tree.node(n).is_dir())).collect();
+        Self { nodes: nodes.into(), paths: Arc::new(OnceLock::from(paths)), tree: None }
+    }
+
+    /// Their paths are found only once they are dragged (dropped, or out
+    /// of the window): a whole list may be selected.
+    pub fn found_later(tree: TreeHandle, nodes: Vec<NodeId>) -> Self {
+        Self { nodes: nodes.into(), paths: Arc::default(), tree: Some(tree) }
+    }
+
+    /// Path and whether it is a directory, of each.
+    pub fn paths(&self) -> &[(PathBuf, bool)] {
+        self.paths.get_or_init(|| {
+            let Some(tree) = &self.tree else { return Vec::new() };
+            let tree = tree.view();
+            self.nodes.iter().map(|&n| (tree.path(n), tree.node(n).is_dir())).collect()
+        })
+    }
+
+    /// Whether their paths were found already (tests).
+    #[cfg(test)]
+    pub fn paths_found(&self) -> bool {
+        self.paths.get().is_some()
     }
 
     /// What the platform gets when the drag leaves the window (gpui hands
     /// it on where it can: macOS, Wayland): the files and folders.
     pub fn payload(&self) -> Option<ExternalDragPayload> {
-        (!self.paths.is_empty()).then(|| ExternalDragPayload::Files(FileDragPaths::new(self.paths.clone())))
+        (!self.nodes.is_empty()).then(|| ExternalDragPayload::Files(FileDragPaths::new(self.paths().to_vec())))
     }
 
     pub fn label(&self) -> String {
-        match self.paths.as_slice() {
-            [(path, _)] => path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
-            paths => trn!(paths.len(), "{n} item", "{n} items"),
+        match self.nodes.len() {
+            1 => self.paths().first().map_or_else(String::new, |(path, _)| {
+                path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+            }),
+            count => trn!(count, "{n} item", "{n} items"),
         }
     }
 }

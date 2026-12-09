@@ -241,7 +241,9 @@ impl FileList {
         match &mut self.mode {
             ListMode::Folder(id) | ListMode::Flat(Flat::Below(id) | Flat::Given(_, id)) => *id = follow(*id),
         }
-        self.selection = self.selection.iter().map(|&n| follow(n)).collect();
+        if self.selection.iter().any(|&n| tree.moved(n).is_some()) {
+            *self.selection = self.selection.iter().map(|&n| follow(n)).collect();
+        }
         self.cursor = self.cursor.map(follow);
         self.anchor = self.anchor.map(follow);
         let recipe = self.recipe();
@@ -281,6 +283,7 @@ impl FileList {
             return;
         }
         let follow = |id: NodeId| tree.moved(id).unwrap_or(id);
+        self.drag = None;
         let entries = std::mem::take(&mut self.entries);
         self.entries = entries.into_iter().map(follow).filter(|&n| !tree.node(n).removed).collect();
         let rows = std::mem::take(&mut self.rows);
@@ -326,9 +329,13 @@ impl FileList {
             photos::want(path, *modified);
         }
         self.entries = made.entries;
+        // In another order perhaps.
+        self.drag = None;
         self.unfiltered = made.unfiltered;
         self.rows = made.rows;
-        self.selection.retain(|n| made.present.contains(n));
+        if self.selection.iter().any(|n| !made.present.contains(n)) {
+            self.selection.retain(|n| made.present.contains(n));
+        }
         if self.cursor.is_some_and(|c| !made.present.contains(&c)) {
             self.cursor = None;
         }

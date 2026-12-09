@@ -134,6 +134,29 @@ struct Marquee {
     last: Option<NodeId>,
 }
 
+/// The entries selected; counts its changes (every change goes through
+/// `DerefMut`).
+#[derive(Default)]
+struct Selected {
+    set: HashSet<NodeId>,
+    changes: u64,
+}
+
+impl std::ops::Deref for Selected {
+    type Target = HashSet<NodeId>;
+
+    fn deref(&self) -> &HashSet<NodeId> {
+        &self.set
+    }
+}
+
+impl std::ops::DerefMut for Selected {
+    fn deref_mut(&mut self) -> &mut HashSet<NodeId> {
+        self.changes += 1;
+        &mut self.set
+    }
+}
+
 /// A line of the table: a group heading or an entry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
@@ -177,7 +200,13 @@ pub struct FileList {
     /// The folder's entries before the value filters, for the menu counts.
     unfiltered: Vec<NodeId>,
     collapsed: HashSet<DateGroup>,
-    selection: HashSet<NodeId>,
+    selection: Selected,
+    /// Dragging the selection: what it drags, and the selection's changes
+    /// and the tree's structure then (see [`Self::selection_drag`]).
+    drag: Option<((u64, u64), DragEntries)>,
+    /// How often that was made (tests).
+    #[cfg(test)]
+    drags_made: usize,
     anchor: Option<NodeId>,
     cursor: Option<NodeId>,
     on_command: Option<CommandHandler>,
@@ -239,7 +268,10 @@ impl FileList {
             photo_generation: 0,
             unfiltered: Vec::new(),
             collapsed: HashSet::new(),
-            selection: HashSet::new(),
+            selection: Selected::default(),
+            drag: None,
+            #[cfg(test)]
+            drags_made: 0,
             anchor: None,
             cursor: None,
             on_command: None,
@@ -473,6 +505,26 @@ impl FileList {
         self.entries.iter().copied().filter(|n| self.selection.contains(n)).collect()
     }
 
+    /// What dragging the selection drags: made once for each selection –
+    /// every selected row drawn offers it, a whole list may be selected –,
+    /// the paths only once it is dragged.
+    fn selection_drag(&mut self, tree: &TreeView) -> DragEntries {
+        let key = (self.selection.changes, tree.structure_version());
+        if let Some((made_for, drag)) = &self.drag
+            && *made_for == key
+        {
+            return drag.clone();
+        }
+        let Some(handle) = self.tree.as_ref().map(|t| t.handle()) else { return DragEntries::from_nodes(tree, self.selection()) };
+        let drag = DragEntries::found_later(handle, self.selection());
+        self.drag = Some((key, drag.clone()));
+        #[cfg(test)]
+        {
+            self.drags_made += 1;
+        }
+        drag
+    }
+
     pub fn cursor(&self) -> Option<NodeId> {
         self.cursor
     }
@@ -521,7 +573,7 @@ impl FileList {
         };
         let (Some(a), Some(b)) = (a, self.row_of(node)) else { return false };
         selection.extend((a.min(b)..=a.max(b)).filter_map(|r| self.entry_at(r)));
-        self.selection = selection;
+        *self.selection = selection;
         self.anchor = Some(anchor.or_else(|| self.entry_at(a)).unwrap_or(node));
         self.cursor = Some(node);
         true
@@ -614,7 +666,7 @@ impl FileList {
         rows.sort_unstable();
         rows.dedup();
         let &(first_row, first) = rows.first()?;
-        self.selection = rows.iter().map(|&(_, node)| node).collect();
+        *self.selection = rows.iter().map(|&(_, node)| node).collect();
         self.anchor = Some(first);
         self.cursor = Some(first);
         Some(first_row)
@@ -1481,7 +1533,7 @@ impl TableDelegate for FileList {
                         if entries.nodes.contains(&node) {
                             return; // Not into itself.
                         }
-                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                         table.delegate().dropped(node, paths, window, cx);
                     }))
                     .on_drop(cx.listener(move |table, paths: &ExternalPaths, window, cx| {
@@ -1564,8 +1616,8 @@ impl TableDelegate for FileList {
                         .child(div().flex_1().min_w(px(0.)).child(Input::new(&editing.input).small()))
                         .into_any_element();
                 }
-                let dragged = if self.selection.contains(&node_id) { self.selection() } else { vec![node_id] };
-                let drag = DragEntries::from_nodes(&tree, dragged);
+                let drag =
+                    if self.selection.contains(&node_id) { self.selection_drag(&tree) } else { DragEntries::from_nodes(&tree, vec![node_id]) };
                 // Only icon and name are the "file": they select and drag.
                 let name = h_flex()
                     .id(("name", row_ix))
@@ -2170,6 +2222,82 @@ mod menu_tests {
         assert!(narrow < before, "narrower for short names: {narrow:?}");
         let room = border(cx) - cx.debug_bounds("name-0").unwrap().right();
         assert!((room - px(8.)).abs() <= px(1.), "the name still fits, just so: {room:?}");
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::{FileList, ListMode};
+    use gpui_kit::component::table::{DataTable, TableState};
+    use gpui_kit::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size};
+
+    struct Host(Entity<TableState<FileList>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    /// What dragging the selection drags is made once for each selection,
+    /// not by every selected row each time it is drawn; their paths are
+    /// found only once dragged.
+    #[gpui_kit::test]
+    fn the_selection_dragged_is_made_once(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let tree = platzwart_core::scan(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let folder = tree.node(tree.root()).first_child;
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+
+        cx.update(gpui_kit::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                list.select_all();
+                t.refresh(cx);
+            });
+            Host(table)
+        });
+        cx.simulate_resize(size(px(900.), px(400.)));
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        for _ in 0..3 {
+            table.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let made = |cx: &mut gpui_kit::VisualTestContext| table.read_with(cx, |t, _| t.delegate().drags_made);
+        assert_eq!(made(cx), 1, "four rows selected, drawn again and again");
+        let drag = table.read_with(cx, |t, _| t.delegate().drag.as_ref().map(|(_, d)| d.clone())).expect("offered");
+        assert_eq!(drag.nodes.len(), 4);
+        assert!(!drag.paths_found(), "no paths before it is dragged");
+        assert_eq!(drag.paths().len(), 4);
+        assert_eq!(drag.label(), "4 items");
+
+        let first = table.read_with(cx, |t, _| t.delegate().entries()[0]);
+        table.update(cx, |t, cx| {
+            t.delegate_mut().select_only(first);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(made(cx), 2, "a new selection");
+        table.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(made(cx), 2, "drawn again");
+        table.update(cx, |t, cx| {
+            t.delegate_mut().select_all();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(made(cx), 3, "and another");
     }
 }
 

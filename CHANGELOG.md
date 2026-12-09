@@ -218,6 +218,10 @@ in the file properties of `platzwart.exe`.
   `.filelist` reads the lists in its folder on a thread, then shows the
   files on it – no longer in the window, which waited for the disk (or
   the network).
+- **Many entries selected no longer slow the list down:** With a whole
+  list selected, every selected row drawn put together the paths of all
+  of them for dragging – each frame. What a drag takes is put together
+  once for each selection now, the paths only once it is dragged.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

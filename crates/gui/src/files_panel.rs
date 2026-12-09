@@ -629,7 +629,7 @@ impl Render for FilesPanel {
                 this.drop_into_current(paths.paths().to_vec(), window, cx)
             }))
             .on_drop(cx.listener(|this, entries: &DragEntries, window, cx| {
-                let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                 this.drop_into_current(paths, window, cx)
             }))
             // From a remote host: downloaded into the folder shown.
@@ -993,7 +993,7 @@ impl FilesPanel {
                         if entries.nodes.contains(&node) {
                             return;
                         }
-                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                         table.update(cx, |t, cx| t.delegate().dropped(node, paths, window, cx));
                     })
                     .on_drop(move |paths: &ExternalPaths, window, cx| {

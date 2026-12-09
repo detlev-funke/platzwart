@@ -942,7 +942,7 @@ impl Render for RemotePanel {
                     }))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.upload(paths.paths().to_vec(), cx)))
                     .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
-                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                         this.upload(paths, cx);
                     }))
                     .child(

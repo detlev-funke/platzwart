@@ -323,7 +323,7 @@ impl Platzwart {
         {
             return;
         }
-        let paths: Vec<PathBuf> = event.drag(cx).paths.iter().map(|(path, _)| path.clone()).collect();
+        let paths: Vec<PathBuf> = event.drag(cx).paths().iter().map(|(path, _)| path.clone()).collect();
         if paths.is_empty() {
             return;
         }

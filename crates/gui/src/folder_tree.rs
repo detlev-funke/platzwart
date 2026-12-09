@@ -1203,7 +1203,7 @@ impl FolderTree {
             .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
             .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
-                let paths: Vec<_> = entries.paths.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+                let paths: Vec<_> = entries.paths().iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
                 this.pin_paths(paths, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -1337,7 +1337,7 @@ impl FolderTree {
             .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
             .on_drop(cx.listener(move |_, entries: &DragEntries, _, cx| {
-                let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                 cx.emit(FolderEvent::SendTo { device: fingerprint.clone(), paths });
             }))
             .on_drop(cx.listener(move |_, paths: &ExternalPaths, _, cx| {
@@ -1441,7 +1441,7 @@ impl FolderTree {
             )
             .drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
             .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
-                let paths: Vec<_> = entries.paths.iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
+                let paths: Vec<_> = entries.paths().iter().filter(|(_, d)| *d).map(|(p, _)| p.clone()).collect();
                 this.pin_paths(paths, cx);
             }))
             .into_any_element()
@@ -1520,7 +1520,7 @@ impl FolderTree {
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent))
                     .on_drop(cx.listener(move |this, entries: &DragEntries, window, cx| {
-                        let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
+                        let paths = entries.paths().iter().map(|(p, _)| p.clone()).collect();
                         this.dropped(node_id, paths, window, cx);
                     }))
                     .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
