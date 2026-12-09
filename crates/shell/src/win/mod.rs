@@ -39,6 +39,10 @@ pub(crate) fn has_properties() -> bool {
     true
 }
 
+pub(crate) fn has_open_with() -> bool {
+    true
+}
+
 /// The app starts explorer.exe itself, see `reveal` in its shell module.
 pub(crate) fn reveal(_path: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Platzwart starts Explorer itself on Windows"))

@@ -104,6 +104,10 @@ in the file properties of `platzwart.exe`.
   index, as on Windows. Through a socket in the user's runtime folder,
   one per display; a Platzwart that crashed does not stand in the way,
   and "Restart now" waits for the one before to end.
+- **Linux: "Open with…"** shows the desktop's own chooser of programs
+  (through the desktop portal, as GNOME, KDE and others offer it) and
+  opens the file with the one picked. Where no portal runs, the entry is
+  left out of the menu.
 - **Packages for Linux (x64):** Each release brings
   `Platzwart-<version>-linux-x64.deb` for Debian and Ubuntu (`sudo apt
   install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other

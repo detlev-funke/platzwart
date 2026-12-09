@@ -9,8 +9,12 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
 
-/// Whether the platform offers an "Open with" chooser (Windows only).
-pub const HAS_OPEN_WITH: bool = cfg!(windows);
+/// Whether the platform offers an "Open with" chooser: Windows always;
+/// Linux where the desktop portal answers on D-Bus, else the menu item is
+/// left out. Tests never ask the bus.
+pub fn has_open_with() -> bool {
+    if cfg!(all(test, not(windows))) { false } else { platzwart_shell::has_open_with() }
+}
 
 /// Whether the platform has a properties dialog to show: Windows always;
 /// Linux where the file manager answers on D-Bus, else the menu item is
@@ -20,14 +24,16 @@ pub fn has_properties() -> bool {
 }
 
 /// Asks the desktop early, on a thread of its own, whether it has a
-/// properties dialog (Linux: a D-Bus round trip) and which icon theme it
-/// uses (Linux: the theme's index and the known file types are read), so
-/// the first menu and the first icons do not wait for it.
+/// properties dialog and an "Open with" chooser (Linux: D-Bus round trips)
+/// and which icon theme it uses (Linux: the theme's index and the known
+/// file types are read), so the first menu and the first icons do not wait
+/// for it.
 pub fn ask_ahead() {
     #[cfg(all(target_os = "linux", not(test)))]
     let _ = std::thread::Builder::new().name("ask-desktop".into()).spawn(|| {
         let _ = platzwart_shell::folder_icon(platzwart_shell::IconSize::Small, false);
-        platzwart_shell::has_properties()
+        let _ = platzwart_shell::has_properties();
+        platzwart_shell::has_open_with()
     });
 }
 
@@ -284,7 +290,7 @@ fn quoted_argument(path: &Path) -> String {
 /// The "Open with" chooser, on a thread of its own (it is modal, the
 /// window stays responsive). Does nothing where unsupported.
 pub fn open_with(path: &Path) {
-    if HAS_OPEN_WITH {
+    if has_open_with() {
         let path = path.to_path_buf();
         let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
             let _ = platzwart_shell::open_with_dialog(&path);

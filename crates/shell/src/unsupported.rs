@@ -164,6 +164,10 @@ pub(crate) fn has_properties() -> bool {
     false
 }
 
+pub(crate) fn has_open_with() -> bool {
+    false
+}
+
 pub(crate) fn reveal(_path: &Path) -> io::Result<()> {
     Err(unsupported())
 }

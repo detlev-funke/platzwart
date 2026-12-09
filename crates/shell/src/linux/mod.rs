@@ -17,13 +17,13 @@ use crate::{FileOp, OpOutcome, OpUi};
 
 pub(crate) use crate::unsupported::{
     PreviewPane, ShellMenu, can_paste_from_clipboard, drag_out, enable_backup_reading, is_elevated, network_entries,
-    network_shares, open_with_dialog, paste_from_clipboard, program_name, registry, start_in_front,
+    network_shares, paste_from_clipboard, program_name, registry, start_in_front,
     virtual_files_from_clipboard,
 };
 pub(crate) use clipboard::{
     clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard,
 };
-pub(crate) use desktop::{Handle, has_properties, open, properties, reveal, wait};
+pub(crate) use desktop::{Handle, has_open_with, has_properties, open, open_with_dialog, properties, reveal, wait};
 pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path};
 
 /// A picture of the file: the one the desktop's file manager cached

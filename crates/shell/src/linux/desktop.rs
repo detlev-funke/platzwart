@@ -72,16 +72,45 @@ pub(crate) fn properties(path: &Path) -> io::Result<()> {
 /// by the bus when asked) – asked once, then remembered.
 pub(crate) fn has_properties() -> bool {
     static ANSWERS: OnceLock<bool> = OnceLock::new();
-    *ANSWERS.get_or_init(|| file_manager_on_bus().unwrap_or(false))
+    *ANSWERS.get_or_init(|| on_bus(FILE_MANAGER).unwrap_or(false))
 }
 
-fn file_manager_on_bus() -> zbus::Result<bool> {
+/// Whether the desktop portal answers on the session bus – asked once.
+pub(crate) fn has_open_with() -> bool {
+    static ANSWERS: OnceLock<bool> = OnceLock::new();
+    *ANSWERS.get_or_init(|| on_bus(PORTAL).unwrap_or(false))
+}
+
+/// Whether `name` is on the session bus, or the bus starts it when asked.
+fn on_bus(name: &str) -> zbus::Result<bool> {
     let connection = zbus::blocking::Connection::session()?;
     let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
-    if bus.name_has_owner(FILE_MANAGER.try_into()?)? {
+    if bus.name_has_owner(name.try_into()?)? {
         return Ok(true);
     }
-    Ok(bus.list_activatable_names()?.iter().any(|name| name.as_str() == FILE_MANAGER))
+    Ok(bus.list_activatable_names()?.iter().any(|known| known.as_str() == name))
+}
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
+
+/// The desktop's chooser of programs for the file – the desktop portal's
+/// `OpenURI.OpenFile` with `ask` (GNOME, KDE, and wherever a portal
+/// backend runs) –, which opens it with the program picked. Returns once
+/// the portal has taken the request.
+pub(crate) fn open_with_dialog(path: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // The portal finds the file by the descriptor; it wants one that only
+    // names it.
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+    let options = std::collections::HashMap::from([("ask", zbus::zvariant::Value::from(true))]);
+    let connection = zbus::blocking::Connection::session().map_err(io::Error::other)?;
+    connection
+        .call_method(Some(PORTAL), PORTAL_PATH, Some(OPEN_URI), "OpenFile", &("", zbus::zvariant::Fd::from(file.as_fd()), options))
+        .map_err(io::Error::other)?;
+    Ok(())
 }
 
 /// `method(uris, startup_id)` of the file manager, for `path`.

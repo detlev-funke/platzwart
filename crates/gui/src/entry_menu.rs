@@ -68,7 +68,7 @@ pub fn build(
     items.push(Some(PopupMenuItem::separator()));
     // Opening.
     items.push(simple(Own::Open, open_icon, Command::Open));
-    if !target.is_dir && shell::HAS_OPEN_WITH {
+    if !target.is_dir && shell::has_open_with() {
         items.push(simple(Own::OpenWith, IconName::AppWindow, Command::OpenWith));
     }
     // The programs the user added.

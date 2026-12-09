@@ -720,9 +720,19 @@ pub fn start_elevated(program: &Path, arguments: &std::ffi::OsStr, owner: isize)
 /// The system's "Open with" chooser; it opens the file with the program
 /// picked. (The verb "openas" does nothing on current Windows for files
 /// that have a program already.) Modal: it blocks until it is closed, so
-/// call it on a thread of its own.
+/// call it on a thread of its own. On Linux the desktop portal's chooser
+/// (`org.freedesktop.portal.OpenURI`); the call returns once the portal
+/// has the request.
 pub fn open_with_dialog(path: &Path) -> io::Result<()> {
     sys::open_with_dialog(path)
+}
+
+/// Whether [`open_with_dialog`] has a chooser to show: on Windows always;
+/// on Linux when the desktop portal answers on the session bus (asked
+/// once, then remembered – ask it off the UI thread first); elsewhere
+/// never.
+pub fn has_open_with() -> bool {
+    sys::has_open_with()
 }
 
 /// The properties dialog of `path`; the shell shows it on a thread of its
