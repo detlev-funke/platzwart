@@ -21,11 +21,11 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_core::{TreeView, format};
+use platzwart_core::format;
 use platzwart_shell::{ClipboardFiles, ClipboardFormat, VirtualFile};
 
 use crate::clip_plan::Clip;
-use crate::model::SharedTree;
+use crate::model::{SharedTree, TreeHandle};
 
 /// Bytes shown as hex at most.
 const MAX_HEX: usize = 64 * 1024;
@@ -115,32 +115,66 @@ pub struct FileEntry {
     pub count: Option<(u64, u64)>,
 }
 
-/// Counts what `clipboard` holds, by the index where it knows the entries.
-pub fn count(clipboard: &ClipboardFiles, tree: Option<&TreeView>) -> Files {
-    let entries: Vec<FileEntry> = clipboard
+/// Counts what `clipboard` holds, by the index where it knows the entries,
+/// else on disk.
+pub fn count(clipboard: &ClipboardFiles, tree: Option<&TreeHandle>) -> Files {
+    count_on_disk(count_known(clipboard, tree))
+}
+
+/// Counts what `clipboard` holds by the index where it knows the entries
+/// – those in one folder in one go (copied from a folder of many thousand,
+/// it is gone through once) –; the others are left to [`count_on_disk`].
+pub fn count_known(clipboard: &ClipboardFiles, tree: Option<&TreeHandle>) -> Files {
+    let known: Vec<Option<(bool, u64, u64)>> = match tree {
+        Some(handle) => {
+            let whole = handle.whole();
+            let view = whole.view(handle.lens());
+            whole
+                .find_paths(&clipboard.paths)
+                .into_iter()
+                .map(|node| {
+                    let node = view.node(node?);
+                    (!node.removed).then(|| (node.is_dir(), if node.is_dir() { node.files } else { 1 }, node.size))
+                })
+                .collect()
+        }
+        None => vec![None; clipboard.paths.len()],
+    };
+    let entries = clipboard
         .paths
         .iter()
-        .map(|path| {
-            let known = tree.and_then(|tree| {
-                let node = tree.find_path(path)?;
-                let node = tree.node(node);
-                (!node.removed).then(|| (node.is_dir(), if node.is_dir() { node.files } else { 1 }, node.size))
-            });
-            match known {
-                Some((is_dir, files, bytes)) => FileEntry { path: path.clone(), is_dir, count: Some((files, bytes)) },
-                None => {
-                    let meta = std::fs::metadata(path).ok();
-                    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-                    let count = meta.filter(|m| m.is_file()).map(|m| (1, m.len()));
-                    FileEntry { path: path.clone(), is_dir, count }
-                }
-            }
+        .zip(known)
+        .map(|(path, known)| match known {
+            Some((is_dir, files, bytes)) => FileEntry { path: path.clone(), is_dir, count: Some((files, bytes)) },
+            None => FileEntry { path: path.clone(), is_dir: false, count: None },
         })
         .collect();
+    totals(clipboard.cut, entries)
+}
+
+/// Those the index does not know, looked at on disk – perhaps on the
+/// network, so on a thread: a file counts, a folder stays unknown.
+pub fn count_on_disk(files: Files) -> Files {
+    let entries = files
+        .entries
+        .into_iter()
+        .map(|entry| {
+            if entry.count.is_some() {
+                return entry;
+            }
+            let meta = std::fs::metadata(&entry.path).ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            FileEntry { count: meta.filter(|m| m.is_file()).map(|m| (1, m.len())), is_dir, path: entry.path }
+        })
+        .collect();
+    totals(files.cut, entries)
+}
+
+fn totals(cut: bool, entries: Vec<FileEntry>) -> Files {
     let files = entries.iter().filter_map(|e| e.count).map(|(files, _)| files).sum();
     let bytes = entries.iter().filter_map(|e| e.count).map(|(_, bytes)| bytes).sum();
     let unknown = entries.iter().filter(|e| e.count.is_none()).count();
-    Files { cut: clipboard.cut, entries, files, bytes, unknown, virtual_files: false }
+    Files { cut, entries, files, bytes, unknown, virtual_files: false }
 }
 
 /// Counts files that are not on a drive yet (copied on another computer,
@@ -373,6 +407,8 @@ pub fn hex_dump(bytes: &[u8]) -> String {
 pub struct ClipboardView {
     reader: Reader,
     tree: Option<SharedTree>,
+    /// A thread looking on disk at the files the index does not know.
+    counting: Option<Task<()>>,
     /// What copying noted last (only what was shown).
     note: Option<Clip>,
     sequence: Option<u32>,
@@ -432,6 +468,7 @@ impl ClipboardView {
         Self {
             reader,
             tree: None,
+            counting: None,
             note: None,
             sequence: None,
             forms: Vec::new(),
@@ -484,10 +521,11 @@ impl ClipboardView {
         self.error = None;
         self.forms = forms;
         self.files = match (files, elsewhere) {
-            (Some(files), _) => Some(count(&files, self.tree.as_ref().map(|t| t.borrow()).as_ref())),
+            (Some(files), _) => Some(count_known(&files, self.tree.as_ref().map(|t| t.handle()).as_ref())),
             (None, Some(list)) => Some(count_virtual(&list)),
             (None, None) => None,
         };
+        self.count_on_disk_soon(cx);
         // The same form as before, else the one that tells most.
         self.selected = before
             .and_then(|name| self.forms.iter().position(|f| f.name == name))
@@ -505,9 +543,31 @@ impl ClipboardView {
     fn recount(&mut self, cx: &mut Context<Self>) {
         if let Some(files) = self.files.as_ref().filter(|files| !files.virtual_files) {
             let clipboard = ClipboardFiles { paths: files.entries.iter().map(|e| e.path.clone()).collect(), cut: files.cut };
-            self.files = Some(count(&clipboard, self.tree.as_ref().map(|t| t.borrow()).as_ref()));
+            self.files = Some(count_known(&clipboard, self.tree.as_ref().map(|t| t.handle()).as_ref()));
+            self.count_on_disk_soon(cx);
             cx.notify();
         }
+    }
+
+    /// The files the index does not know are looked at on disk on a
+    /// thread (another program copied them, perhaps from the network);
+    /// meanwhile they are not counted.
+    fn count_on_disk_soon(&mut self, cx: &mut Context<Self>) {
+        self.counting = None;
+        let Some(files) = self.files.clone().filter(|files| !files.virtual_files && files.unknown > 0) else { return };
+        let work = cx.background_executor().spawn(async move { count_on_disk(files) });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let counted = work.await;
+            this.update(cx, |this, cx| {
+                this.counting = None;
+                // Still the same clipboard.
+                if this.files.as_ref().is_some_and(|files| files.entries.iter().map(|e| &e.path).eq(counted.entries.iter().map(|e| &e.path))) {
+                    this.files = Some(counted);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -849,7 +909,8 @@ mod tests {
         let paths = vec![dir.join("a.txt"), dir.join("ordner")];
         let clipboard = ClipboardFiles { paths: paths.clone(), cut: false };
 
-        let files = count(&clipboard, Some(&tree.view(platzwart_core::ALL)));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let files = count(&clipboard, Some(&tree.handle()));
         assert_eq!((files.files, files.bytes, files.unknown), (2, 1000, 0));
         let s = summary(&[], Some(&files), None);
         assert_eq!(s.label, "2 files · 1000 bytes");
@@ -895,6 +956,24 @@ mod tests {
         // Files on a drive don't say so.
         let on_a_drive = count(&ClipboardFiles { paths: Vec::new(), cut: false }, None);
         assert!(!summary(&[], Some(&on_a_drive), None).tooltip.contains("another program"));
+    }
+
+    /// Files the index does not know are looked at on disk on a thread:
+    /// not counted right away, then counted.
+    #[gpui_kit::test]
+    fn files_unknown_counted_on_a_thread(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-clipboard-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), vec![0u8; 300]).unwrap();
+        let view = cx.new(|cx| ClipboardView::new(fake_reader, false, cx));
+        let clipboard = ClipboardFiles { paths: vec![dir.join("a.txt")], cut: false };
+        view.update(cx, |v, cx| v.show(Vec::new(), Some(clipboard), None, cx));
+        let counted = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.files.as_ref().map(|f| (f.files, f.bytes, f.unknown)));
+        assert_eq!(counted(cx), Some((0, 0, 1)), "not yet");
+        cx.run_until_parked();
+        assert_eq!(counted(cx), Some((1, 300, 0)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Text, HTML, pictures and the rest decode for showing.

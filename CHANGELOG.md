@@ -259,6 +259,12 @@ in the file properties of `platzwart.exe`.
   Bin in the window –, one undo at a time. Moving back to another drive
   looks on disk for each entry on its thread too, and "Place with a
   number" after an undo moves them there.
+- **The clipboard's files counted beside the window:** Files another
+  program copied that the index does not know are looked at on disk on
+  a thread – perhaps on the network –, no longer in the window each time
+  something is copied; meanwhile they are not counted. Those the index
+  knows are looked up folder by folder (thousands copied from one big
+  folder: it is gone through once, not once for each).
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
