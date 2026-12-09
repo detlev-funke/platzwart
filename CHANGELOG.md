@@ -301,6 +301,11 @@ in the file properties of `platzwart.exe`.
   as they were. It was laid out in the window whenever the tree changed,
   during a scan many times a second, and at every step of dragging the
   edge of its dock.
+- **Many entries after copying or deleting found in one go:** What went
+  (deleted, moved away) is looked up in the tree folder by folder, and
+  so is what is to be selected after copying – looked for each few tenths
+  of a second until it is there. One by one, thousands in a big folder
+  went through it once each.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

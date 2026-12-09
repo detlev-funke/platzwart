@@ -293,6 +293,32 @@ fn renamed_in_place(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Many gone at once – a folder and what was in it among them: looked up
+/// in one go, each taken out of the tree once, the size above them down
+/// by what went (not twice by what was in the folder).
+#[gpui_kit::test]
+fn many_gone_at_once(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "change-gone-many", &["Unter"], &["a.txt", "b.txt", "Unter/c.txt"]);
+    let cx = &mut cx;
+    let size = |app: &Entity<Platzwart>, cx: &mut VisualTestContext, path: &Path| {
+        app.read_with(cx, |app, _| {
+            let tree = app.tree.clone().unwrap();
+            let whole = tree.whole();
+            whole.find_path(path).map(|n| whole.node(n).size)
+        })
+    };
+    let before = size(&app, cx, &root).unwrap();
+    let went = size(&app, cx, &root.join("a.txt")).unwrap() + size(&app, cx, &root.join("Unter")).unwrap();
+    std::fs::remove_dir_all(root.join("Unter")).unwrap();
+    std::fs::remove_file(root.join("a.txt")).unwrap();
+    let gone = vec![root.join("Unter"), root.join("Unter/c.txt"), root.join("a.txt")];
+    app.update(cx, |app, cx| app.show_change(OwnChange { gone, ..Default::default() }, cx));
+    assert!(!known(&app, cx, &root.join("Unter")) && !known(&app, cx, &root.join("a.txt")), "gone at once");
+    assert!(known(&app, cx, &root.join("b.txt")));
+    assert_eq!(size(&app, cx, &root), Some(before - went));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Undoing a move into a folder: the rows stay, the entry is back and
 /// selected, and gone from the folder it was in – both folders listed
 /// again at once.

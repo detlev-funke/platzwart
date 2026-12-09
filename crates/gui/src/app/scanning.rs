@@ -177,10 +177,9 @@ impl Platzwart {
         // After the lists took them in: selected where they are shown – all
         // at once, or after a while those that came.
         if let Some((paths, since)) = &self.pending_select {
-            let found: Vec<Option<NodeId>> = {
-                let tree = tree.whole();
-                paths.iter().map(|path| tree.find_path(path)).collect()
-            };
+            // Those in one folder in one go: thousands copied into a big
+            // folder, each tick for a while.
+            let found: Vec<Option<NodeId>> = tree.whole().find_paths(paths);
             if found.iter().all(Option::is_some) || since.elapsed() > SELECT_WAIT {
                 self.pending_select = None;
                 self.select_in_list_all(&found.into_iter().flatten().collect::<Vec<_>>(), cx);
@@ -208,11 +207,17 @@ impl Platzwart {
         for (node, name) in renamed {
             tree.borrow_mut().rename(node, &name);
         }
-        for path in change.gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()) {
-            let node = tree.whole().find_path(path);
-            if let Some(node) = node {
-                tree.borrow_mut().remove(node);
-            }
+        // Looked up in one go, those in one folder together (thousands
+        // deleted from a big folder); what lies in another one gone goes
+        // with it.
+        let gone: Vec<PathBuf> = change.gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()).cloned().collect();
+        let outer: Vec<PathBuf> = {
+            let all: std::collections::HashSet<&std::path::Path> = gone.iter().map(PathBuf::as_path).collect();
+            gone.iter().filter(|path| !path.ancestors().skip(1).any(|above| all.contains(above))).cloned().collect()
+        };
+        let nodes = tree.whole().find_paths(&outer);
+        for node in nodes.into_iter().flatten() {
+            tree.borrow_mut().remove(node);
         }
         let (dirs, into): (Vec<NodeId>, Vec<NodeId>) = {
             let whole = tree.whole();
