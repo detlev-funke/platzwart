@@ -15,8 +15,10 @@ use super::{Col, FileList, Flat, ListMode, Row, SortOrder, filter_value, size_co
 use crate::model::{self, DateGroup};
 use crate::photos;
 
-/// From this many entries on, a list is built on a thread.
-pub(super) const THREAD_FROM: usize = 20_000;
+/// From this many entries on, a list is built on a thread: below, it takes
+/// about a millisecond – sooner than a thread would bring it, and the list
+/// would stand empty meanwhile when it shows another place.
+pub(super) const THREAD_FROM: usize = 2_000;
 
 /// All a list is built from – it goes to a thread with it.
 #[derive(Clone)]
@@ -39,6 +41,8 @@ pub(super) struct Made {
     rows: Vec<Row>,
     /// The entries, to look up.
     present: HashSet<NodeId>,
+    /// The photos among them to be read (with their modification times).
+    photos_wanted: Vec<(std::path::PathBuf, i64)>,
     cost: Duration,
 }
 
@@ -52,11 +56,6 @@ impl Recipe {
         }
     }
 
-    /// What photos tell is wanted – only the window's thread knows it.
-    fn needs_photos(&self) -> bool {
-        self.sort.col.is_photo() || self.value_filters.keys().any(|col| col.is_photo())
-    }
-
     /// The same list, if maybe from other matches or a changed tree: one
     /// built for the one stands in for the other until that is built.
     fn arranged_as(&self, other: &Recipe) -> bool {
@@ -67,8 +66,7 @@ impl Recipe {
             && self.value_filters == other.value_filters
     }
 
-    /// Builds the list. On a thread only without photos (see
-    /// [`Self::needs_photos`]).
+    /// Builds the list (on a thread or not).
     fn make(&self, tree: &TreeView) -> Made {
         let started = Instant::now();
         let matched = self.matched.as_deref();
@@ -84,10 +82,15 @@ impl Recipe {
         if !self.value_filters.is_empty() {
             entries.retain(|&n| self.value_filters.iter().all(|(&col, allowed)| allowed.contains(&filter_value(tree, n, col, matched))));
         }
-        // Sorted by what photos tell: all of them are read (what is known sorts now).
+        // Sorted by what photos tell: all of them are to be read (what is
+        // known sorts now; the window asks for the others, see `take`).
+        let mut photos_wanted = Vec::new();
         if self.sort.col.is_photo() {
             for &node in &entries {
-                photos::want(&tree.path(node), tree.node(node).modified);
+                let (path, modified) = (tree.path(node), tree.node(node).modified);
+                if photos::unknown(&path, modified) {
+                    photos_wanted.push((path, modified));
+                }
             }
         }
         sort_rows(tree, &mut entries, self.sort, matched);
@@ -118,7 +121,7 @@ impl Recipe {
             rows.extend(entries.iter().map(|&n| Row::Entry(n)));
         }
         let present = entries.iter().copied().collect();
-        Made { entries, unfiltered, rows, present, cost: started.elapsed() }
+        Made { entries, unfiltered, rows, present, photos_wanted, cost: started.elapsed() }
     }
 }
 
@@ -242,12 +245,13 @@ impl FileList {
         self.cursor = self.cursor.map(follow);
         self.anchor = self.anchor.map(follow);
         let recipe = self.recipe();
-        if self.builder.is_none() || recipe.needs_photos() || recipe.size(&tree) < self.thread_from {
+        // Sorted by what photos tell: as known now (a thread too).
+        if recipe.sort.col.is_photo() {
+            self.photo_generation = photos::generation();
+        }
+        if self.builder.is_none() || recipe.size(&tree) < self.thread_from {
             // What a thread builds is not wanted any more.
             self.building = None;
-            if recipe.sort.col.is_photo() {
-                self.photo_generation = photos::generation();
-            }
             let made = recipe.make(&tree);
             drop(tree);
             self.take(recipe, made);
@@ -318,6 +322,9 @@ impl FileList {
     }
 
     fn take(&mut self, recipe: Recipe, made: Made) {
+        for (path, modified) in &made.photos_wanted {
+            photos::want(path, *modified);
+        }
         self.entries = made.entries;
         self.unfiltered = made.unfiltered;
         self.rows = made.rows;

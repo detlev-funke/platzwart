@@ -2,12 +2,13 @@
 //! read on two threads of their own – the file wanted last first, so what
 //! is in view comes first –, kept by path (read again when the file
 //! changed), taken in every [`POLL`](crate::background::POLL) while some are coming (see
-//! `crate::background`). One store per thread (the app's).
+//! `crate::background`). One store per thread (the app's); what was read
+//! is shared with the threads building lists sorted by it (see [`known`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EntityId, Task};
@@ -20,9 +21,33 @@ const READERS: usize = 2;
 /// A file wanted again within this time keeps its place in the line.
 const AGAIN: Duration = Duration::from_millis(200);
 
+/// By path: the file's modification time when read, and what it told.
+type Known = HashMap<PathBuf, (i64, Option<Arc<Photo>>)>;
+
+#[cfg(not(test))]
+static KNOWN: std::sync::LazyLock<RwLock<Known>> = std::sync::LazyLock::new(RwLock::default);
+
+// In tests each its own: their threads – gpui's – are the test's thread.
+#[cfg(test)]
+thread_local! {
+    static KNOWN: RwLock<Known> = RwLock::default();
+}
+
+fn read_known<R>(f: impl FnOnce(&Known) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&KNOWN.read().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(test)]
+    return KNOWN.with(|known| f(&known.read().unwrap_or_else(PoisonError::into_inner)));
+}
+
+fn write_known<R>(f: impl FnOnce(&mut Known) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&mut KNOWN.write().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(test)]
+    return KNOWN.with(|known| f(&mut known.write().unwrap_or_else(PoisonError::into_inner)));
+}
+
 struct Store {
-    /// By path: the file's modification time when read, and what it told.
-    known: HashMap<PathBuf, (i64, Option<Arc<Photo>>)>,
     /// Asked for: the file's modification time then.
     pending: HashMap<PathBuf, i64>,
     /// The views that asked: told when something arrives.
@@ -87,12 +112,20 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 
 fn start() -> Store {
     let (readers, results) = Readers::start(READERS, "photos", |path: &PathBuf| photo::read(path));
-    Store { known: HashMap::new(), pending: HashMap::new(), watchers: HashSet::new(), generation: 0, readers, results, receiving: None }
+    Store { pending: HashMap::new(), watchers: HashSet::new(), generation: 0, readers, results, receiving: None }
 }
 
-/// What the photo at `path` tells, if read already (`Some(None)`: nothing).
+/// What the photo at `path` tells, if read already (`Some(None)`: nothing)
+/// – also on a thread.
 pub fn known(path: &Path, modified: i64) -> Option<Option<Arc<Photo>>> {
-    with(|store| store.known.get(path).filter(|(m, _)| *m == modified).map(|(_, photo)| photo.clone()))
+    read_known(|known| known.get(path).filter(|(m, _)| *m == modified).map(|(_, photo)| photo.clone()))
+}
+
+/// Whether the photo at `path` wants reading: a photo not read yet (or
+/// changed since) – also on a thread; [`want`] it on the window's.
+pub fn unknown(path: &Path, modified: i64) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    photo::is_photo(&name) && known(path, modified).is_none()
 }
 
 /// Wants the photo at `path` read, unless known already (or no photo).
@@ -101,10 +134,10 @@ pub fn want(path: &Path, modified: i64) {
     if !photo::is_photo(&name) {
         return;
     }
+    if known(path, modified).is_some() {
+        return;
+    }
     with(|store| {
-        if store.known.get(path).is_some_and(|(m, _)| *m == modified) {
-            return;
-        }
         store.pending.insert(path.to_path_buf(), modified);
         store.readers.want(|line, now| line.want(path, now));
     });
@@ -147,7 +180,7 @@ impl Store {
         for outcome in arrived {
             if let Outcome::Done(path, photo) = outcome {
                 let modified = self.pending.remove(&path).unwrap_or_default();
-                self.known.insert(path, (modified, photo.map(Arc::new)));
+                write_known(|known| known.insert(path, (modified, photo.map(Arc::new))));
             }
         }
         if any {

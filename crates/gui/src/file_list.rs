@@ -2257,4 +2257,75 @@ mod photo_tests {
         assert_eq!(camera, "Kamera Neu");
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// Sorted by when photos were taken, a long list is built on a thread
+    /// too (here: from two entries on) – the photos not read yet are asked
+    /// for once it is built –, and sorted anew there as they come.
+    #[gpui_kit::test]
+    fn sorted_by_photos_on_a_thread(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-taken-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = platzwart_core::photo::sample_jpeg;
+        std::fs::write(dir.join("a_alt.jpg"), sample("2019:01:01 10:00:00", "Kamera Alt")).unwrap();
+        std::fs::write(dir.join("b_neu.jpg"), sample("2024:06:30 12:00:00", "Kamera Neu")).unwrap();
+        std::fs::write(dir.join("c_notiz.txt"), "keine Aufnahme").unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        let folder = tree.node(tree.root()).first_child;
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+
+        cx.update(gpui_kit::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.build_on_threads(cx);
+                list.build_on_threads_from(2);
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            Host(table)
+        });
+        cx.simulate_resize(size(px(900.), px(400.)));
+        cx.run_until_parked();
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        let names = |cx: &mut gpui_kit::VisualTestContext| {
+            table.read_with(cx, |t, _| {
+                let list = t.delegate();
+                let tree = tree.borrow();
+                list.entries().iter().map(|&n| tree.name(n).to_string()).collect::<Vec<_>>()
+            })
+        };
+        let photo = dir.join("b_neu.jpg");
+        let modified = tree.borrow().node(tree.borrow().find_path(&photo).unwrap()).modified;
+        let builds = table.read_with(cx, |t, _| t.delegate().thread_builds());
+        table.update(cx, |t, cx| {
+            t.delegate_mut().sort_by_title("Date taken");
+            crate::photos::watch(cx);
+        });
+        assert!(table.read_with(cx, |t, _| t.delegate().is_building()), "on a thread");
+        assert!(crate::photos::unknown(&photo, modified), "not asked for yet");
+        let want = ["b_neu.jpg", "a_alt.jpg", "c_notiz.txt"];
+        for _ in 0..300 {
+            // As the panel does whenever it is drawn.
+            table.update(cx, |_, cx| crate::photos::watch(cx));
+            cx.executor().advance_clock(crate::photos::tests_poll());
+            cx.run_until_parked();
+            if table.read_with(cx, |t, _| t.delegate().photos_arrived()) {
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().rebuild();
+                    cx.notify();
+                });
+            }
+            if names(cx) == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(names(cx), want);
+        assert!(table.read_with(cx, |t, _| t.delegate().thread_builds()) >= builds + 2, "sorted anew on a thread as they came");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

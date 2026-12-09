@@ -153,9 +153,11 @@ in the file properties of `platzwart.exe`.
   built once per result instead of twice. A wide search over "This PC"
   with a flat list used to hold the window for about a second each time
   something changed on the drive.
-- **Long lists are built beside the window:** From 20 000 entries on –
-  a flat list of a drive, a wide search's matches – the file list
-  gathers, filters and sorts them on a thread. Meanwhile it shows what it
+- **Lists are built beside the window:** From 2,000 entries on – a
+  big folder, a flat list of a drive, a wide search's matches – the file
+  list gathers, filters and sorts them on a thread; also when sorted by
+  what photos tell (date taken, camera, size in pixels), which sorts
+  anew whenever more of them have been read. Meanwhile it shows what it
   showed (in the old order, after sorting anew), or nothing if it shows
   another place now. A flat list of all files no longer walks the drive
   in the window either. Selected entries stay selected when the matches
