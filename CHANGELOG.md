@@ -190,6 +190,14 @@ in the file properties of `platzwart.exe`.
   thread – going through the folder searched and reading their
   `.filelist` files –, no longer in the window before the search
   starts.
+- **Exclusions worked out beside the window:** Setting exclusions goes
+  through the whole index – what they leave out, every folder's totals
+  without it, the files on lists among them (`&1`) –; a thread does that
+  now, the window shows what it showed until it is done. Meanwhile what
+  scans bring waits, so what was worked out still fits. Dragging the
+  size slider moves freely: the newest values are worked out once the
+  ones before are done. A tree read anew gets the exclusions the same
+  way.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

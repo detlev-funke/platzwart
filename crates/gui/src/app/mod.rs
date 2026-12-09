@@ -347,10 +347,10 @@ pub struct Platzwart {
     rename: Entity<RenamePanel>,
     /// What the rename panel last took (see `rename_fingerprint`).
     rename_sync: Option<RenameFingerprint>,
-    /// When exclusions were last applied and how long that took, and the
-    /// update waiting to come (see `exclusions_changed`).
-    exclusions_cost: Option<(std::time::Instant, Duration)>,
-    exclusions_pending: Option<Task<()>>,
+    /// What the exclusions leave out as last asked for (`exclusions`: as
+    /// worked out, see `count_exclusions`), and the thread working it out.
+    leaving: seeking::Leaving,
+    exclusions_job: Option<seeking::ExclusionsJob>,
     /// The layout as last written to disk, to write only changes.
     layout_saved: String,
     /// A layout not written yet, and since when it is as it is (written
@@ -693,8 +693,8 @@ impl Platzwart {
             layout_saved: String::new(),
             layout_changed: None,
             layout_sent: None,
-            exclusions_cost: None,
-            exclusions_pending: None,
+            leaving: Default::default(),
+            exclusions_job: None,
             _ticker: ticker,
             _subscriptions: subscriptions,
         };

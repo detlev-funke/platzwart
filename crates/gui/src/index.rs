@@ -10,6 +10,7 @@ mod follow;
 pub mod network;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -45,7 +46,15 @@ pub struct Index {
     /// Following what other programs change on disk; `None` where the
     /// system offers no watching.
     follow: Option<Follow>,
+    /// Shared with each [`Paused`] there is.
+    paused: Arc<()>,
     _ticker: Task<()>,
+}
+
+/// While it lives, what scans and other programs bring waits (see
+/// [`Index::pause`]).
+pub struct Paused {
+    _held: Arc<()>,
 }
 
 /// A new tree (all drives read anew): the windows start over on it.
@@ -86,6 +95,7 @@ impl Index {
             tree: SharedFsTree::new(FsTree::new([])),
             main_scan: None,
             rescans: Vec::new(),
+            paused: Arc::new(()),
             drives: Vec::new(),
             scanned_drives: 0,
             scan_time: None,
@@ -139,6 +149,19 @@ impl Index {
     /// The tree as the window with `lens` sees it.
     pub fn tree(&self, lens: LensId) -> SharedTree {
         SharedTree::of(self.tree.clone(), lens)
+    }
+
+    /// Keeps what scans and other programs bring out of the tree while the
+    /// guard lives: a thread works out something the window puts into the
+    /// tree then, which only fits the tree as it was (see
+    /// `Platzwart::count_exclusions`).
+    pub fn pause(&self) -> Paused {
+        Paused { _held: self.paused.clone() }
+    }
+
+    #[cfg(test)]
+    pub fn is_paused(&self) -> bool {
+        Arc::strong_count(&self.paused) > 1
     }
 
     /// Whether `tree` is this index's current tree (not one replaced since).
@@ -253,8 +276,12 @@ impl Index {
     /// and what other programs changed.
     fn drain(&mut self, cx: &mut Context<Self>) {
         let shared = self.tree.clone();
-        // While a thread reads the tree, nothing is waited for: what came
-        // stays with the scanners and the watcher until a later tick.
+        // While a thread reads the tree – or works out something for it –,
+        // nothing is waited for: what came stays with the scanners and the
+        // watcher until a later tick.
+        if Arc::strong_count(&self.paused) > 1 {
+            return;
+        }
         let Some(mut tree) = shared.try_write() else { return };
         if let Some(follow) = &mut self.follow {
             let dirs = follow.take(&mut tree);

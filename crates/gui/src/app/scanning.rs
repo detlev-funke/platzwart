@@ -17,10 +17,6 @@ impl Platzwart {
             return;
         }
         self.drives = index.drives().to_vec();
-        // A new tree: what was left out one by one (by the old one's nodes) is found anew.
-        let by_name = self.exclusions.as_deref().map(|e| Exclusions { nodes: Default::default(), ..e.clone() });
-        tree.set_exclusions(by_name.as_ref());
-
         self.search = None;
         self.message = None;
         self.last_version = 0;
@@ -54,6 +50,12 @@ impl Platzwart {
         let icons = self.icons.clone();
         self.details.update(cx, |d, cx| d.set_tree(tree, icons, cx));
         self.set_address(0, window, cx);
+        // A new tree: what the window leaves out is worked out anew for it
+        // (on a thread; also the files on lists, by the new tree's nodes).
+        self.exclusions_job = None;
+        if self.leaving != Default::default() {
+            self.count_exclusions(cx);
+        }
         cx.notify();
     }
 

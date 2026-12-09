@@ -56,7 +56,8 @@ fn windows_share_the_index(cx: &mut TestAppContext) {
     assert!(first.read_with(cx, |a, _| a.index.clone()) == second.read_with(cx, |a, _| a.index.clone()), "one index");
     assert_eq!((size(&first, cx), size(&second, cx)), (111, 111));
 
-    first.update(&mut first_cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }, cx));
+    first.update(&mut first_cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }.into(), cx));
+    cx.run_until_parked();
     assert_eq!((size(&first, cx), size(&second, cx)), (11, 111), "the exclusions of the first only");
 
     first.update_in(&mut first_cx, |app, window, cx| app.deleted(vec![root.join("c.txt")], Ok(()), false, 0, window, cx));

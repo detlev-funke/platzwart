@@ -17,7 +17,8 @@ fn upkeep_reaches_what_is_left_out(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
     let (app, mut cx) = app_in_window(cx, tree);
     let cx = &mut cx;
-    app.update(cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }, cx));
+    app.update(cx, |app, cx| app.apply_exclusions(Exclusions { extensions: vec!["log".into()], ..Default::default() }.into(), cx));
+    cx.run_until_parked();
     let sizes = |cx: &mut VisualTestContext| {
         app.read_with(cx, |app, _| {
             let tree = app.tree.clone().expect("a tree");

@@ -14,6 +14,42 @@ use platzwart_core::search::Matched;
 
 use super::*;
 
+/// What the exclusions leave out, as the editor has them: `lists`, the
+/// lists among them (`&1`), stand for the files on them – found on a
+/// thread, for they take going through the whole tree (see `resolve`).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Leaving {
+    pub exclusions: Exclusions,
+    pub lists: Vec<String>,
+}
+
+impl Leaving {
+    /// The exclusions with the files on the lists among them (on a thread).
+    pub fn resolve(&self, tree: &TreeView) -> Exclusions {
+        let mut exclusions = self.exclusions.clone();
+        if !self.lists.is_empty() {
+            exclusions.nodes = Arc::new(crate::marks::members(tree, tree.root(), &self.lists).into_iter().collect());
+        }
+        exclusions
+    }
+}
+
+impl From<Exclusions> for Leaving {
+    fn from(exclusions: Exclusions) -> Self {
+        Self { exclusions, lists: Vec::new() }
+    }
+}
+
+/// The work running for the exclusions (see `Platzwart::count_exclusions`).
+pub(super) struct ExclusionsJob {
+    /// Asked for again while it ran: once it is done, with the newest.
+    pub again: bool,
+    /// The exclusions changed in the editor meanwhile: the search too.
+    pub refilter: bool,
+    pub _paused: crate::index::Paused,
+    pub _task: Task<()>,
+}
+
 /// A search by name (or for what the lists hold): what it looks for, and
 /// when its matches were found – they are found again as the tree changes.
 pub(super) struct ByName {
@@ -21,7 +57,7 @@ pub(super) struct ByName {
     /// `&1` in the search: only the files on these lists (found on the
     /// thread, each time: they change on their own).
     pub lists: Vec<String>,
-    pub exclusions: Exclusions,
+    pub exclusions: Leaving,
     /// The tree as the matches saw it, and when they were found.
     pub found: Option<(ChangeMark, Built)>,
 }
@@ -34,11 +70,11 @@ pub(super) enum Seek {
         scope: NodeId,
         query: Option<Query>,
         lists: Vec<String>,
-        exclusions: Exclusions,
+        exclusions: Leaving,
         before: Option<(Vec<NodeId>, ChangeMark)>,
     },
     /// The files below `scope` a search through contents reads.
-    Files { scope: NodeId, query: Query, lists: Vec<String>, exclusions: Exclusions },
+    Files { scope: NodeId, query: Query, lists: Vec<String>, exclusions: Leaving },
     /// The matches are known (a search through contents, a list from the
     /// details panel): only what the views need of them.
     Given(Vec<NodeId>),
@@ -68,7 +104,7 @@ pub(super) fn work_out(tree: &TreeView, seek: Seek) -> Sought {
     let mut files = None;
     let hits = match seek {
         Seek::Name { scope, query, lists, exclusions, before } => {
-            let listed = members(tree, scope, &lists);
+            let (listed, exclusions) = (members(tree, scope, &lists), exclusions.resolve(tree));
             // Brought up to date where the changes are known (not for the
             // lists, whose members change on their own).
             let updated = match (&query, before) {
@@ -80,7 +116,7 @@ pub(super) fn work_out(tree: &TreeView, seek: Seek) -> Sought {
             updated.unwrap_or_else(|| name_hits(tree, scope, query.as_ref(), listed.as_ref(), &exclusions))
         }
         Seek::Files { scope, query, lists, exclusions } => {
-            let listed = members(tree, scope, &lists);
+            let (listed, exclusions) = (members(tree, scope, &lists), exclusions.resolve(tree));
             files = Some(
                 search::files_below(tree, scope, &exclusions)
                     .into_iter()

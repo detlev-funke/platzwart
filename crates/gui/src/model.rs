@@ -49,9 +49,12 @@ impl SharedTree {
         self.tree.write()
     }
 
-    /// Sets what this window leaves out.
-    pub fn set_exclusions(&self, exclusions: Option<&platzwart_core::search::Exclusions>) {
-        self.tree.write().set_exclusions(self.lens, exclusions);
+    /// Gives this window what a thread worked out for its exclusions – it
+    /// goes through the whole tree (see [`FsTree::count_without`],
+    /// [`TreeHandle::whole`]); `false`: the tree changed meanwhile, to be
+    /// worked out again.
+    pub fn take_counted(&self, counted: platzwart_core::Counted) -> bool {
+        self.tree.write().take_counted(self.lens, counted)
     }
 
     /// Tells this index and lens apart from others, for caches.
@@ -77,6 +80,16 @@ pub struct TreeHandle {
 impl TreeHandle {
     pub fn view(&self) -> TreeView<'_> {
         self.tree.view(self.lens)
+    }
+
+    /// The whole index – whatever this window leaves out –, read once:
+    /// its view for the window is [`FsTree::view`] with [`Self::lens`].
+    pub fn whole(&self) -> RwLockReadGuard<'_, FsTree> {
+        self.tree.read()
+    }
+
+    pub fn lens(&self) -> LensId {
+        self.lens
     }
 }
 

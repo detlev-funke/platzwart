@@ -257,6 +257,15 @@ impl Weight {
     }
 }
 
+/// What a window's exclusions leave out and its totals without it, worked
+/// out on a thread (see [`FsTree::count_without`]).
+#[derive(Debug)]
+pub struct Counted {
+    lens: Lens,
+    /// The tree's version it was worked out for.
+    version: u64,
+}
+
 /// What a window leaves out, and its totals without it.
 #[derive(Debug, Default)]
 struct Lens {
@@ -824,17 +833,37 @@ impl FsTree {
         if self.lenses.len() <= lens {
             self.lenses.resize_with(lens + 1, Lens::default);
         }
-        let own = &mut self.lenses[lens];
-        if own.filter == filter {
+        if self.lenses[lens].filter == filter {
             return;
         }
-        own.changes += 1;
-        own.filter = filter;
-        own.hidden = Vec::new();
-        own.totals = Vec::new();
-        if own.filter.is_some() {
-            self.recount(lens);
+        let counted = self.count_with(filter);
+        self.take_counted(lens, counted);
+    }
+
+    /// What `exclusions` leave out and the totals without it, for a
+    /// window's lens: it goes through the whole tree, but only reads it –
+    /// so a thread can, and the window gives it to its lens then (see
+    /// [`FsTree::take_counted`]).
+    pub fn count_without(&self, exclusions: Option<&Exclusions>) -> Counted {
+        self.count_with(exclusions.map(Exclusions::matcher).filter(|m| !m.is_empty()))
+    }
+
+    /// Gives the window with `lens` what [`FsTree::count_without`] worked
+    /// out – if the tree is as it was then. If it changed meanwhile,
+    /// nothing changes and it is `false`: to be worked out again.
+    pub fn take_counted(&mut self, lens: LensId, counted: Counted) -> bool {
+        if counted.version != self.version {
+            return false;
         }
+        if lens == ALL {
+            return true;
+        }
+        if self.lenses.len() <= lens {
+            self.lenses.resize_with(lens + 1, Lens::default);
+        }
+        let own = &mut self.lenses[lens];
+        *own = Lens { changes: own.changes + 1, ..counted.lens };
+        true
     }
 
     /// The window with `lens` is gone: its lens with it.
@@ -844,15 +873,27 @@ impl FsTree {
         }
     }
 
-    /// Recompute what `lens` hides and all its folder totals from the leaves:
-    /// down from the root (hiding), then back up (summing). Not in the order
-    /// of the rows: a folder listed again moves its entries behind what lies
-    /// below them (see [`FsTree::relist`]).
+    /// A window's lens with `filter` (none: [`ALL`] counts for it).
+    fn count_with(&self, filter: Option<ExclusionMatcher>) -> Counted {
+        let lens = if filter.is_some() { self.count_lens(filter) } else { Lens::default() };
+        Counted { lens, version: self.version }
+    }
+
+    /// Counts `lens` afresh, as `count_lens` does.
+    #[cfg(test)]
     fn recount(&mut self, lens: LensId) {
-        let Self { rows, folders, names, lenses, .. } = self;
-        let lens = &mut lenses[lens];
-        let filter = lens.filter.take();
-        lens.hidden = vec![0; rows.len().div_ceil(64)];
+        let filter = self.lenses[lens].filter.take();
+        let changes = self.lenses[lens].changes;
+        self.lenses[lens] = Lens { changes, ..self.count_lens(filter) };
+    }
+
+    /// What `filter` hides and all folder totals without it, from the
+    /// leaves: down from the root (hiding), then back up (summing). Not in
+    /// the order of the rows: a folder listed again moves its entries
+    /// behind what lies below them (see [`FsTree::relist`]).
+    fn count_lens(&self, filter: Option<ExclusionMatcher>) -> Lens {
+        let Self { rows, folders, names, .. } = self;
+        let mut lens = Lens { hidden: vec![0; rows.len().div_ceil(64)], ..Lens::default() };
         lens.totals = vec![Totals::default(); folders.len()];
         // Every live folder, level by level: each before those below it.
         let mut order: Vec<NodeId> = vec![0];
@@ -894,6 +935,7 @@ impl FsTree {
             lens.totals[folder] = t;
         }
         lens.filter = filter;
+        lens
     }
 
     /// Mark `id` complete and every ancestor whose last open subdirectory it
@@ -2229,6 +2271,47 @@ mod tests {
         assert_eq!(view.node(node_modules).files, 2);
         let src = view.node(1).children().find(|&c| view.name(c) == "src").unwrap();
         assert_eq!(view.node(src).files, 0);
+    }
+
+    /// Exclusions worked out reading only (as a thread does) and given to
+    /// the lens then come to the same as set at once; worked out before the
+    /// tree changed, they are not taken.
+    #[test]
+    fn exclusions_counted_aside_and_taken() {
+        use crate::search::Exclusions;
+        let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root_path), "System")]);
+        tree.apply(Listing { token: 0, entries: vec![dir("a", 1), file("x.log", 50), file("y.txt", 5)], errors: 0, relist: false });
+        tree.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.txt", 70)], errors: 0, relist: false });
+        const OWN: LensId = 1;
+        let size = |tree: &FsTree| tree.view(OWN).node(0).size;
+        let logs = Exclusions { extensions: vec!["log".into()], ..Default::default() };
+        let counted = tree.count_without(Some(&logs));
+        assert_eq!(size(&tree), 132, "nothing taken yet");
+        assert!(tree.take_counted(OWN, counted));
+        assert_eq!(size(&tree), 75);
+        assert!(tree.view(OWN).find_path(&Path::new(root_path).join("x.log")).is_none());
+        let mut at_once = FsTree::new([(Path::new(root_path), "System")]);
+        at_once.apply(Listing { token: 0, entries: vec![dir("a", 1), file("x.log", 50), file("y.txt", 5)], errors: 0, relist: false });
+        at_once.apply(Listing { token: 1, entries: vec![file("z.log", 7), file("w.txt", 70)], errors: 0, relist: false });
+        at_once.set_exclusions(OWN, Some(&logs));
+        let a = Path::new(root_path).join("a");
+        let node = |tree: &FsTree| {
+            let view = tree.view(OWN);
+            let node = view.node(view.find_path(&a).unwrap());
+            (node.size, node.files, node.dirs)
+        };
+        assert_eq!(node(&tree), node(&at_once));
+
+        // Worked out, then the tree changed: not taken.
+        let counted = tree.count_without(None);
+        let w = tree.find_path(&a.join("w.txt")).unwrap();
+        tree.update_file(w, 100, 0, false, 0);
+        assert!(!tree.take_counted(OWN, counted));
+        assert_eq!(size(&tree), 105, "still without the .log files");
+        let counted = tree.count_without(None);
+        assert!(tree.take_counted(OWN, counted));
+        assert_eq!(size(&tree), 162);
     }
 
     /// Two windows, each with exclusions of its own, and one without: each

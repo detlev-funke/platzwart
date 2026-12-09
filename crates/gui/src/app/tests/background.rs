@@ -165,6 +165,58 @@ fn the_files_on_lists_are_found_on_a_thread(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The window's size of everything (as it sees the tree), and whether the
+/// index takes in nothing for now.
+fn size_and_paused(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> (u64, bool) {
+    app.read_with(cx, |app, cx| {
+        let tree = app.tree.clone().unwrap();
+        let view = tree.borrow();
+        (view.node(view.root()).size, app.index.read(cx).is_paused())
+    })
+}
+
+/// What exclusions leave out is worked out on a thread – the window shows
+/// what it showed meanwhile, and the index takes in nothing until it is
+/// given to the window's lens.
+#[gpui_kit::test]
+fn exclusions_are_worked_out_on_a_thread(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "exclusions", &["a.log", "bb.txt"]);
+    assert_eq!(size_and_paused(&app, &mut cx), (11, false));
+    let logs = platzwart_core::search::Exclusions { extensions: vec!["log".into()], ..Default::default() };
+    app.update(&mut cx, |app, cx| app.apply_exclusions(logs.into(), cx));
+    assert_eq!(size_and_paused(&app, &mut cx), (11, true), "as it was, the index waiting");
+    cx.run_until_parked();
+    assert_eq!(size_and_paused(&app, &mut cx), (6, false), "without the .log file");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// While the index is paused, what a scan brings waits; then it comes.
+#[gpui_kit::test]
+fn a_paused_index_takes_in_nothing(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "paused", &["a.txt"]);
+    let paused = app.read_with(&cx, |app, cx| app.index.read(cx).pause());
+    std::fs::write(root.join("b.txt"), "b").unwrap();
+    app.update(&mut cx, |app, cx| {
+        let top = app.tree.clone().unwrap().whole().find_path(&root).unwrap();
+        app.rescan(&[top], cx);
+    });
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tick(&mut cx);
+    }
+    assert!(!known(&app, &mut cx, &root.join("b.txt")), "waits");
+    drop(paused);
+    for _ in 0..100 {
+        if known(&app, &mut cx, &root.join("b.txt")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        tick(&mut cx);
+    }
+    assert!(known(&app, &mut cx, &root.join("b.txt")), "then comes");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A search asked for while another still runs replaces it: what the
 /// older one finds is never shown.
 #[gpui_kit::test]

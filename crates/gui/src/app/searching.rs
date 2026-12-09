@@ -2,6 +2,7 @@
 //! for, showing the matches and leaving them; [Esc] putting it all aside.
 
 use super::*;
+use super::seeking::Leaving;
 
 impl Platzwart {
     pub(super) fn schedule_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11,69 +12,89 @@ impl Platzwart {
         }));
     }
 
-    pub(super) fn search_options(&self, cx: &App) -> (SearchOptions, Exclusions) {
+    /// What the search field asks for, and what the exclusions leave out as
+    /// the editor has them.
+    pub(super) fn search_options(&self, cx: &App) -> (SearchOptions, Leaving) {
         let options = self.search_bar.read(cx).options(cx);
         let editor = self.exclusion_editor.read(cx);
-        let mut exclusions = editor.exclusions().clone();
-        // `&1` among the exclusions: the files on those lists, found in this tree.
-        let lists = editor.lists();
-        if !lists.is_empty()
-            && let Some(tree) = &self.tree
-        {
-            let tree = tree.borrow();
-            exclusions.nodes = std::sync::Arc::new(crate::marks::members(&tree, tree.root(), &lists).into_iter().collect());
-        }
-        (options, exclusions)
+        (options, Leaving { exclusions: editor.exclusions().clone(), lists: editor.lists() })
     }
 
-    /// Hide excluded entries everywhere and leave them out of all sizes.
-    pub(super) fn apply_exclusions(&mut self, exclusions: Exclusions, cx: &mut Context<Self>) {
-        let active = (!exclusions.is_empty()).then(|| Rc::new(exclusions));
-        if active.as_deref() == self.exclusions.as_deref() {
+    /// Hides what the exclusions leave out everywhere and leaves it out of
+    /// all sizes. That goes through the whole tree: a thread works it out,
+    /// the window shows what it showed until then (see `count_exclusions`).
+    pub(super) fn apply_exclusions(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
+        // Lists among them: the files on them may have changed.
+        if leaving.lists.is_empty() && self.leaving == leaving {
             return;
         }
-        self.exclusions = active;
-        if let Some(tree) = &self.tree {
-            tree.set_exclusions(self.exclusions.as_deref());
+        self.leaving = leaving;
+        self.count_exclusions(cx);
+    }
+
+    /// Has a thread work out what the exclusions asked for leave out, for
+    /// this window's lens: one at a time – asked for meanwhile, the newest
+    /// once it is done. Meanwhile the tree takes in nothing (see
+    /// `Index::pause`): what is worked out still fits it then.
+    pub(super) fn count_exclusions(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &mut self.exclusions_job {
+            job.again = true;
+            return;
         }
-        self.pull_tree_changes(cx);
+        let Some(tree) = self.tree.clone() else { return };
+        let leaving = self.leaving.clone();
+        let paused = self.index.read(cx).pause();
+        let (handle, key) = (tree.handle(), tree.key());
+        let work = cx.background_executor().spawn(async move {
+            let whole = handle.whole();
+            let exclusions = leaving.resolve(&whole.view(handle.lens()));
+            let counted = whole.count_without(Some(&exclusions));
+            (exclusions, counted)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let (exclusions, counted) = work.await;
+            this.update(cx, |this, cx| this.counted_exclusions(key, exclusions, counted, cx)).ok();
+        });
+        self.exclusions_job = Some(seeking::ExclusionsJob { again: false, refilter: false, _paused: paused, _task: task });
+    }
+
+    /// What a thread worked out for the exclusions: into the window's lens,
+    /// if it still fits the tree – else (an own change came between, a new
+    /// tree) worked out once more.
+    fn counted_exclusions(&mut self, key: (usize, LensId), exclusions: Exclusions, counted: platzwart_core::Counted, cx: &mut Context<Self>) {
+        let Some(seeking::ExclusionsJob { again, refilter, .. }) = self.exclusions_job.take() else { return };
+        let Some(tree) = self.tree.clone() else { return };
+        let taken = tree.key() == key && tree.take_counted(counted);
+        if taken {
+            self.exclusions = (!exclusions.is_empty()).then(|| Rc::new(exclusions));
+            self.pull_tree_changes(cx);
+        }
+        if refilter {
+            self.refresh_filters(cx);
+        } else if again || !taken {
+            self.count_exclusions(cx);
+        }
+        cx.notify();
     }
 
     /// The exclusions changed (also many times a second while the size
-    /// slider is dragged). Applying them recounts the whole tree, so updates
-    /// come at most every three times their own cost; in between the slider
-    /// moves freely, and the last change is always applied.
+    /// slider is dragged): applied at once – or, while a thread works out
+    /// those before, once it is done, with the newest; in between the
+    /// slider moves freely.
     pub(super) fn exclusions_changed(&mut self, cx: &mut Context<Self>) {
-        if self.exclusions_pending.is_some() {
-            return; // Already waiting; it reads the newest values then.
-        }
-        let wait = self.exclusions_cost.map_or(Duration::ZERO, |(at, cost)| (cost * 3).saturating_sub(at.elapsed()));
-        if wait.is_zero() {
-            self.apply_exclusions_now(cx);
+        if let Some(job) = &mut self.exclusions_job {
+            job.refilter = true;
             return;
         }
-        self.exclusions_pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            this.update(cx, |this, cx| {
-                this.exclusions_pending = None;
-                this.apply_exclusions_now(cx);
-            })
-            .ok();
-        }));
-    }
-
-    pub(super) fn apply_exclusions_now(&mut self, cx: &mut Context<Self>) {
-        let started = std::time::Instant::now();
         self.refresh_filters(cx);
-        self.exclusions_cost = Some((std::time::Instant::now(), started.elapsed()));
     }
 
     /// Everything that filters what is shown, applied anew: the exclusions
     /// (the editor's), then the search (the search field's).
     pub(super) fn refresh_filters(&mut self, cx: &mut Context<Self>) {
-        let (options, exclusions) = self.search_options(cx);
-        self.apply_exclusions(exclusions.clone(), cx);
-        self.run_query(options, &exclusions, cx);
+        let (options, leaving) = self.search_options(cx);
+        self.apply_exclusions(leaving.clone(), cx);
+        self.run_query(options, &leaving, cx);
     }
 
     /// "Flat" goes on for a search – matches are expected as one list – and
@@ -87,7 +108,7 @@ impl Platzwart {
 
     /// Searches for `options` (no search: ends the one there is), leaving
     /// out what `exclusions` leave out.
-    fn run_query(&mut self, options: SearchOptions, exclusions: &Exclusions, cx: &mut Context<Self>) {
+    fn run_query(&mut self, options: SearchOptions, exclusions: &Leaving, cx: &mut Context<Self>) {
         self.pending_search = None;
         let Some(tree) = self.tree.clone() else { return };
         // `&1` in the search: only the files on those lists.
