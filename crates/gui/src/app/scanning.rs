@@ -196,7 +196,9 @@ impl Platzwart {
     /// the folders whose entries changed are only listed again – the rows
     /// that were there stay, nothing flickers –, folders something went
     /// into are read again whole, and what came is selected once it is
-    /// there. (F5 still reads a folder anew.)
+    /// there. (F5 still reads a folder anew.) What went and what came are
+    /// taken as told: the thread that did the change looked on disk (see
+    /// [`OwnChange::on_disk`]), the window does not.
     pub(super) fn show_change(&mut self, change: OwnChange, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         // All looked up before any is renamed (a ↔ b).
@@ -210,7 +212,7 @@ impl Platzwart {
         // Looked up in one go, those in one folder together (thousands
         // deleted from a big folder); what lies in another one gone goes
         // with it.
-        let gone: Vec<PathBuf> = change.gone.iter().filter(|path| std::fs::symlink_metadata(path).is_err()).cloned().collect();
+        let gone = &change.gone;
         let outer: Vec<PathBuf> = {
             let all: std::collections::HashSet<&std::path::Path> = gone.iter().map(PathBuf::as_path).collect();
             gone.iter().filter(|path| !path.ancestors().skip(1).any(|above| all.contains(above))).cloned().collect()
@@ -235,7 +237,7 @@ impl Platzwart {
             index.rescan(&tree, &into);
             index.relist(&tree, &dirs);
         });
-        let select: Vec<PathBuf> = change.select.into_iter().filter(|path| std::fs::symlink_metadata(path).is_ok()).collect();
+        let select = change.select;
         self.pending_select = (!select.is_empty()).then(|| (select, std::time::Instant::now()));
         self.pull_tree_changes(cx);
     }

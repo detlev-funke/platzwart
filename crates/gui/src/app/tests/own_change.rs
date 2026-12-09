@@ -293,6 +293,19 @@ fn renamed_in_place(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What went and what came are taken as told – the thread that did the
+/// change looked on disk ([`OwnChange::on_disk`]): the window does not.
+#[gpui_kit::test]
+fn what_went_is_taken_as_told(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "change-told", &[], &["a.txt", "b.txt"]);
+    let cx = &mut cx;
+    // Still on disk – told it went, it leaves the tree all the same.
+    app.update(cx, |app, cx| app.show_change(OwnChange { gone: vec![root.join("a.txt")], ..Default::default() }, cx));
+    assert!(!known(&app, cx, &root.join("a.txt")), "taken as told, not looked at");
+    assert!(known(&app, cx, &root.join("b.txt")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Many gone at once – a folder and what was in it among them: looked up
 /// in one go, each taken out of the tree once, the size above them down
 /// by what went (not twice by what was in the folder).

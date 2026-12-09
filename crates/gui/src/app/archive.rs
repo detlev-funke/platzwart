@@ -44,17 +44,24 @@ impl Platzwart {
         let progress = Arc::new(ArchiveProgress::new());
         let output = spec.output.clone();
         let work = cx.background_executor().spawn({
-            let progress = progress.clone();
+            let (progress, output) = (progress.clone(), output.clone());
             async move {
                 let encryption = encryption.zip(crate::crypto::gpg());
-                archive_dialog::pack(&spec, exclusions, encryption, &progress)
+                let (result, sealed) = archive_dialog::pack(&spec, exclusions, encryption, &progress);
+                // Whether the archive is there to be selected: looked at here.
+                let made = match &sealed {
+                    Some(Ok(sealed)) => sealed.clone(),
+                    _ => output,
+                };
+                let there = std::fs::symlink_metadata(&made).is_ok();
+                (result, sealed, there)
             }
         });
         let task = cx.spawn({
             let output = output.clone();
             async move |this, cx| {
-                let (result, sealed) = work.await;
-                this.update(cx, |this, cx| this.finish_archive(&output, result, sealed, cx)).ok();
+                let (result, sealed, there) = work.await;
+                this.update(cx, |this, cx| this.finish_archive(&output, result, sealed, there, cx)).ok();
             }
         });
         self.archive_jobs.push(ArchiveJob { output, extracting: None, progress, _task: task });
@@ -155,11 +162,13 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// `there`: the archive made is there (looked at on the thread).
     pub(super) fn finish_archive(
         &mut self,
         output: &std::path::Path,
         result: Result<platzwart_archive::Summary, platzwart_archive::ArchiveError>,
         sealed: Option<Result<PathBuf, String>>,
+        there: bool,
         cx: &mut Context<Self>,
     ) {
         self.archive_jobs.retain(|job| job.output != output);
@@ -206,7 +215,8 @@ impl Platzwart {
             _ => output.to_path_buf(),
         };
         let dirs = output.parent().map(std::path::Path::to_path_buf).into_iter().collect();
-        self.show_change(OwnChange { dirs, select: vec![made], ..OwnChange::default() }, cx);
+        let select = if there { vec![made] } else { Vec::new() };
+        self.show_change(OwnChange { dirs, select, ..OwnChange::default() }, cx);
         cx.notify();
     }
 
@@ -227,24 +237,30 @@ impl Platzwart {
                     let plain = crate::crypto::decrypted_path(&sealed);
                     let work = cx.background_executor().spawn({
                         let (sealed, plain) = (sealed.clone(), plain.clone());
-                        async move { gpg.decrypt(&sealed, &plain, &password) }
+                        async move {
+                            let result = gpg.decrypt(&sealed, &plain, &password);
+                            // What was written of it goes again.
+                            if result.is_err() {
+                                let _ = std::fs::remove_file(&plain);
+                            }
+                            result
+                        }
                     });
                     this.message = Some(tr!("Decrypting …").into());
                     cx.spawn(async move |this, cx| {
                         let result = work.await;
                         this.update(cx, |this, cx| {
                             let shown = plain.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let decrypted = result.is_ok();
                             this.message = Some(match result {
                                 Ok(()) => tr!("Decrypted: {name}", name = shown),
-                                Err(err) => {
-                                    let _ = std::fs::remove_file(&plain);
-                                    tr!("Not decrypted: {error}", error = err)
-                                }
+                                Err(err) => tr!("Not decrypted: {error}", error = err),
                             }
                             .into());
                             // The decrypted file comes into its folder's list, selected.
                             let dirs = plain.parent().map(std::path::Path::to_path_buf).into_iter().collect();
-                            this.show_change(OwnChange { dirs, select: vec![plain.clone()], ..OwnChange::default() }, cx);
+                            let select = if decrypted { vec![plain.clone()] } else { Vec::new() };
+                            this.show_change(OwnChange { dirs, select, ..OwnChange::default() }, cx);
                             cx.notify();
                         })
                         .ok();

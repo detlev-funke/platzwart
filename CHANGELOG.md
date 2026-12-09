@@ -306,6 +306,11 @@ in the file properties of `platzwart.exe`.
   so is what is to be selected after copying – looked for each few tenths
   of a second until it is there. One by one, thousands in a big folder
   went through it once each.
+- **After copying, moving, undoing: the disk asked on the thread:**
+  Whether what went is gone and what came is there is looked at on the
+  thread that did it, no longer in the window afterwards – each entry,
+  perhaps on the network. A file left half decrypted is removed there,
+  too.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

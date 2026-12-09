@@ -47,6 +47,18 @@ impl OwnChange {
             ..Self::default()
         }
     }
+
+    /// Kept as it is on disk now: what went and is not there, what came
+    /// and is there – an operation that partly failed or was cancelled
+    /// tells all it was to do. Each one is looked at (perhaps on the
+    /// network): on the thread that did the change, so the window, which
+    /// takes it as it is (`Platzwart::show_change`), does not.
+    pub fn on_disk(mut self) -> Self {
+        let there = |path: &PathBuf| std::fs::symlink_metadata(path).is_ok();
+        self.gone.retain(|path| !there(path));
+        self.select.retain(there);
+        self
+    }
 }
 
 /// A folder's own entries: name → (a folder?, size, last written).
@@ -189,5 +201,19 @@ mod tests {
         assert_eq!(change.renamed, [(p("C:/a/x.txt"), p("C:/a/y.txt"))]);
         assert_eq!(change.dirs, [p("C:/a"), p("C:/b"), p("C:/b/neu")]);
         assert_eq!(change.select, [p("C:/a/y.txt"), p("C:/b/neu/z.txt")]);
+    }
+
+    /// What did not go, and what did not come, is left out.
+    #[test]
+    fn as_it_is_on_disk() {
+        let dir = std::env::temp_dir().join(format!("platzwart-on-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("da.txt"), "").unwrap();
+        let (there, not) = (dir.join("da.txt"), dir.join("weg.txt"));
+        let change = OwnChange { gone: vec![there.clone(), not.clone()], select: vec![there.clone(), not.clone()], ..OwnChange::default() }.on_disk();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(change.gone, [not]);
+        assert_eq!(change.select, [there]);
     }
 }

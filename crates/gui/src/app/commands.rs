@@ -199,7 +199,8 @@ impl Platzwart {
                     Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
                     None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
                 };
-                (result, crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) }, results, copies)
+                let change = crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) }.on_disk();
+                (result, change, results, copies)
             }
         });
         cx.spawn(async move |this, cx| {
@@ -261,7 +262,7 @@ impl Platzwart {
                 let fresh: Vec<PathBuf> = names.iter().map(|name| dest_path.join(name)).filter(|path| !path.exists()).collect();
                 let before = crate::own_change::Entries::of(&dest_path);
                 let result = platzwart_shell::paste_from_clipboard(&dest_path);
-                let change = crate::own_change::since(&dest_path, &before, &names);
+                let change = crate::own_change::since(&dest_path, &before, &names).on_disk();
                 (result, fresh.into_iter().filter(|path| path.exists()).collect::<Vec<_>>(), change)
             }
         });

@@ -168,7 +168,11 @@ impl Platzwart {
         };
         self.history.undoing = true;
         let work = cx.background_executor().spawn(async move {
-            let reversed = undo::reverse(&entry);
+            // What went and what came looked at on disk here, too.
+            let reversed = undo::reverse(&entry).map(|mut reversed| {
+                reversed.change = std::mem::take(&mut reversed.change).on_disk();
+                reversed
+            });
             (entry, reversed)
         });
         cx.spawn_in(window, async move |this, cx| {
