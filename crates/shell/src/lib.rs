@@ -99,6 +99,8 @@ mod icon_theme;
 #[cfg(any(test, target_os = "linux"))]
 mod thumbnails;
 #[cfg(any(test, target_os = "linux"))]
+mod drag_picture;
+#[cfg(any(test, target_os = "linux"))]
 mod smb;
 #[cfg(any(test, target_os = "linux"))]
 mod wsd;

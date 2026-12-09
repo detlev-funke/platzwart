@@ -3,7 +3,9 @@
 //! selection, follows the pointer – asked every few milliseconds, as the
 //! window dragged from holds the pointer's grab – and tells the window
 //! under it what comes; on the drop it hands over the files as
-//! `text/uri-list` (and the paths as text).
+//! `text/uri-list` (and the paths as text). Beside the pointer goes a
+//! picture of the files (see [`crate::drag_picture`]), in a window of its
+//! own that never takes the pointer.
 //!
 //! Under Wayland gpui does this itself (`external_drag_payload`); this is
 //! only for an X11 session.
@@ -16,18 +18,24 @@ use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode,
-    SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
+    Atom, AtomEnum, ClientMessageEvent, ClipOrdering, Colormap, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
+    CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder, KeyButMask, PropMode, Rectangle, SelectionNotifyEvent,
+    SelectionRequestEvent, StackMode, VisualClass, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::freedesktop;
 use crate::xdnd::{self, Action, Drag, Message, Screen, Target};
+use crate::{drag_picture, freedesktop};
 
 /// How often the pointer is asked where it is.
 const TICK: Duration = Duration::from_millis(10);
+/// How far right of and below the pointer the picture of the files is.
+const BESIDE: i32 = 16;
+/// How large the files' icons are in it.
+const ICONS: u32 = 64;
 /// How long a target may take to answer a position, once the button is let go.
 const LAST_ANSWER: Duration = Duration::from_secs(1);
 /// How long the files are held out for the target after the drop.
@@ -55,15 +63,25 @@ struct Atoms {
     utf8_string: Atom,
     text_utf8: Atom,
     property: Atom,
+    window_type: Atom,
+    window_type_dnd: Atom,
     messages: xdnd::Atoms,
 }
 
 /// The X server as the drag sees it.
 struct X {
     conn: RustConnection,
+    screen: usize,
     root: Window,
     window: Window,
     atoms: Atoms,
+}
+
+/// The window with the picture of the files, and what it needs.
+struct Picture {
+    window: Window,
+    colormap: Colormap,
+    shown: bool,
 }
 
 impl X {
@@ -98,6 +116,8 @@ impl X {
             "UTF8_STRING",
             "text/plain;charset=utf-8",
             "PLATZWART_DRAG",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_DND",
             "XdndEnter",
             "XdndPosition",
             "XdndLeave",
@@ -121,6 +141,8 @@ impl X {
             utf8_string,
             text_utf8,
             property,
+            window_type,
+            window_type_dnd,
             enter,
             position,
             leave,
@@ -133,9 +155,89 @@ impl X {
             unreachable!("an atom for each name")
         };
         let messages = xdnd::Atoms { enter, position, leave, drop, copy, move_, link };
-        let atoms =
-            Atoms { selection, aware, proxy, type_list, status, finished, targets, timestamp, uri_list, utf8_string, text_utf8, property, messages };
-        Ok(Self { conn, root, window, atoms })
+        let atoms = Atoms {
+            selection,
+            aware,
+            proxy,
+            type_list,
+            status,
+            finished,
+            targets,
+            timestamp,
+            uri_list,
+            utf8_string,
+            text_utf8,
+            property,
+            window_type,
+            window_type_dnd,
+            messages,
+        };
+        Ok(Self { conn, screen, root, window, atoms })
+    }
+
+    /// The window with the picture of `paths` (not shown yet): of depth 32,
+    /// see-through where a compositor draws the screen, else cut to the
+    /// shape of the icons. `None` where the server has no such depth or
+    /// there is no icon.
+    fn picture(&self, paths: &[PathBuf]) -> io::Result<Option<Picture>> {
+        let icons: Vec<crate::Icon> = paths.iter().take(3).filter_map(|path| super::thumbnail(path, ICONS, false)).collect();
+        let Some(picture) = drag_picture::picture(&icons, paths.len()) else { return Ok(None) };
+        let conn = &self.conn;
+        let setup = conn.setup();
+        let depths = setup.roots.get(self.screen).map(|screen| screen.allowed_depths.as_slice()).unwrap_or_default();
+        let visual = depths.iter().filter(|depth| depth.depth == 32).flat_map(|depth| &depth.visuals).find(|v| v.class == VisualClass::TRUE_COLOR);
+        let Some(visual) = visual.map(|v| v.visual_id) else { return Ok(None) };
+        let compositor = conn.intern_atom(false, format!("_NET_WM_CM_S{}", self.screen).as_bytes()).map_err(x11)?.reply().map_err(x11)?.atom;
+        let composited = conn.get_selection_owner(compositor).map_err(x11)?.reply().map_err(x11)?.owner != x11rb::NONE;
+        let mut picture = if composited { picture } else { picture.opaque() };
+        let shape: Option<Vec<Rectangle>> = (!composited).then(|| {
+            let runs = picture.opaque_runs().into_iter();
+            runs.map(|(x, y, width)| Rectangle { x: x as i16, y: y as i16, width, height: 1 }).collect()
+        });
+        if setup.image_byte_order == ImageOrder::MSB_FIRST {
+            picture.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.reverse());
+        }
+        let (width, height) = (picture.width, picture.height);
+        let colormap = conn.generate_id().map_err(x11)?;
+        conn.create_colormap(ColormapAlloc::NONE, colormap, self.root, visual).map_err(x11)?;
+        let pixmap = conn.generate_id().map_err(x11)?;
+        conn.create_pixmap(32, pixmap, self.root, width, height).map_err(x11)?;
+        let gc = conn.generate_id().map_err(x11)?;
+        conn.create_gc(gc, pixmap, &CreateGCAux::new()).map_err(x11)?;
+        conn.put_image(ImageFormat::Z_PIXMAP, pixmap, gc, width, height, 0, 0, 0, 32, &picture.bgra).map_err(x11)?;
+        conn.free_gc(gc).map_err(x11)?;
+        let window = conn.generate_id().map_err(x11)?;
+        // The picture is the window's background: the server draws it.
+        let aux = CreateWindowAux::new().background_pixmap(pixmap).border_pixel(0).colormap(colormap).override_redirect(1).save_under(1);
+        conn.create_window(32, window, self.root, 0, 0, width, height, 0, WindowClass::INPUT_OUTPUT, visual, &aux).map_err(x11)?;
+        conn.free_pixmap(pixmap).map_err(x11)?;
+        conn.change_property32(PropMode::REPLACE, window, self.atoms.window_type, AtomEnum::ATOM, &[self.atoms.window_type_dnd]).map_err(x11)?;
+        // It never takes the pointer, so it is never the target; a server
+        // without the shape extension still has the picture's distance.
+        let _ = conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, &[]);
+        if let Some(shape) = shape {
+            let _ = conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::YX_SORTED, window, 0, 0, &shape);
+        }
+        Ok(Some(Picture { window, colormap, shown: false }))
+    }
+
+    /// Puts the picture beside the pointer at `x`, `y`.
+    fn move_picture(&self, picture: &mut Picture, x: i16, y: i16) -> io::Result<()> {
+        let at = ConfigureWindowAux::new().x(i32::from(x) + BESIDE).y(i32::from(y) + BESIDE).stack_mode(StackMode::ABOVE);
+        self.conn.configure_window(picture.window, &at).map_err(x11)?;
+        if !picture.shown {
+            self.conn.map_window(picture.window).map_err(x11)?;
+            picture.shown = true;
+        }
+        Ok(())
+    }
+
+    fn drop_picture(&self, picture: Option<Picture>) -> io::Result<()> {
+        if let Some(picture) = picture {
+            self.conn.destroy_window(picture.window).map_err(x11)?;
+            self.conn.free_colormap(picture.colormap).map_err(x11)?;
+        }
+        Ok(())
     }
 
     /// The X server's time now: a property changed on our window carries it.
@@ -228,6 +330,8 @@ fn drag(paths: &[PathBuf]) -> io::Result<bool> {
         return Err(io::Error::other("the X server did not hand over the drag's selection"));
     }
     let escape = x.escape_keys()?;
+    // Without a picture, the drag goes on all the same.
+    let mut picture = x.picture(&paths).unwrap_or(None);
     let began = Instant::now();
     // The X server's time, counted on from the start (it counts milliseconds).
     let now = || start.wrapping_add(began.elapsed().as_millis() as u32);
@@ -245,6 +349,7 @@ fn drag(paths: &[PathBuf]) -> io::Result<bool> {
             if let Some(message) = drag.cancel() {
                 x.send(&message, &types)?;
             }
+            x.drop_picture(picture)?;
             x.conn.flush().map_err(x11)?;
             return Ok(false);
         }
@@ -253,6 +358,9 @@ fn drag(paths: &[PathBuf]) -> io::Result<bool> {
         }
         let (px, py, mask) = (pointer.root_x, pointer.root_y, pointer.mask);
         if last.is_none_or(|(lx, ly, _)| (lx, ly) != (px, py)) {
+            if let Some(picture) = &mut picture {
+                x.move_picture(picture, px, py)?;
+            }
             target = xdnd::target_at(&x, x.root, px, py);
         }
         if last != Some((px, py, mask)) {
@@ -270,7 +378,9 @@ fn drag(paths: &[PathBuf]) -> io::Result<bool> {
         std::thread::sleep(TICK);
     }
 
-    // Let go: the answer to the last position first, then drop or leave.
+    // Let go: the picture goes, the answer to the last position comes
+    // first, then drop or leave.
+    x.drop_picture(picture)?;
     let until = Instant::now() + LAST_ANSWER;
     while drag.waiting() && Instant::now() < until {
         for message in answers(&x, &mut drag, &offer, start)? {
