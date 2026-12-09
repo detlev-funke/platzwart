@@ -141,7 +141,7 @@ impl Index {
     /// it.
     pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
         if let Some(follow) = &mut self.follow {
-            follow.show(lens, dirs, &self.tree.read());
+            follow.show(lens, dirs, &self.tree);
         }
     }
 
@@ -316,7 +316,7 @@ impl Index {
         }
         let Some(mut tree) = shared.try_write() else { return };
         if let Some(follow) = &mut self.follow {
-            let dirs = follow.take(&mut tree);
+            let dirs = follow.take(&mut tree, &shared);
             // Only these folders' own entries: what lies below known folders
             // stays, so it works for folders of any size and while the scan
             // still runs.

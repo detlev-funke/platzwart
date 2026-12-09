@@ -26,7 +26,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use platzwart_core::watch::{Change, Watcher};
-use platzwart_core::{DirState, FsTree, LensId, NodeId};
+use platzwart_core::{DirState, FsTree, LensId, NodeId, SharedFsTree};
 
 /// Changes taken per tick; more wait for the next one.
 const CHANGES_PER_TICK: usize = 5_000;
@@ -134,20 +134,26 @@ impl Follow {
     /// The window with `lens` shows `dirs`. A folder opened where its drive
     /// is not watched whole is compared with the disk, with everything
     /// below it (in `tree`).
-    pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>, tree: &FsTree) {
+    pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>, tree: &SharedFsTree) {
         if self.shown.get(&lens) == Some(&dirs) {
             return;
         }
-        let opened: Vec<&PathBuf> = dirs
+        let opened: Vec<PathBuf> = dirs
             .iter()
             .filter(|dir| !self.shown_dirs.contains(*dir))
             .filter(|dir| self.checked.iter().any(|root| dir.starts_with(root)) && !self.whole.iter().any(|root| dir.starts_with(root)))
+            .cloned()
             .collect();
         if !opened.is_empty() {
-            let mut folders: Vec<(NodeId, i64)> = opened.iter().filter_map(|dir| tree.find_path(dir)).flat_map(|id| tree.listed_folders_below(id)).collect();
-            // The nearest are compared first (taken from the end).
-            folders.reverse();
-            self.opened = Some(Sweep::start(folders));
+            // Gathered on the sweep's thread: below the top of a drive, very
+            // many.
+            self.opened = Some(Sweep::start(tree, move |tree| {
+                let mut folders: Vec<(NodeId, i64)> =
+                    opened.iter().filter_map(|dir| tree.find_path(dir)).flat_map(|id| tree.listed_folders_below(id)).collect();
+                // The nearest are compared first (taken from the end).
+                folders.reverse();
+                folders
+            }));
         }
         self.shown.insert(lens, dirs);
         self.watch();
@@ -171,11 +177,12 @@ impl Follow {
         self.watcher.set(&dirs);
     }
 
-    /// Puts what happened into `tree`; returns the folders to list again.
-    pub fn take(&mut self, tree: &mut FsTree) -> Vec<NodeId> {
+    /// Puts what happened into `tree` – `shared` holds it, held here to be
+    /// changed –; returns the folders to list again.
+    pub fn take(&mut self, tree: &mut FsTree, shared: &SharedFsTree) -> Vec<NodeId> {
         let now = Instant::now();
         for change in self.watcher.changes(CHANGES_PER_TICK) {
-            self.take_in(change, tree, now);
+            self.take_in(change, shared, now);
         }
         self.compare(tree, now);
         let ready = |due: &Due| now.duration_since(due.last) >= CALM || now.duration_since(due.first) >= AT_LATEST;
@@ -283,9 +290,11 @@ impl Follow {
         }
     }
 
-    fn take_in(&mut self, change: Change, tree: &FsTree, now: Instant) {
+    fn take_in(&mut self, change: Change, shared: &SharedFsTree, now: Instant) {
         match change {
-            Change::Lost => self.lost = Some(Sweep::start(tree.listed_folders())),
+            // All the folders read: gathered on the sweep's thread, once
+            // the tree is let go.
+            Change::Lost => self.lost = Some(Sweep::start(shared, FsTree::listed_folders)),
             Change::Modified { path, .. } | Change::Removed(path) | Change::Created(path) | Change::Unknown(path)
                 if self.ignored(&path) => {}
             Change::Renamed { to, .. } if self.ignored(&to) => {}
@@ -340,6 +349,8 @@ impl Follow {
 
 /// The folders read, compared with the disk on a thread of its own.
 struct Sweep {
+    /// The folders to compare, gathered from the tree on the thread.
+    gathered: Option<Receiver<Vec<(NodeId, i64)>>>,
     /// Still to hand over, with their time as known.
     left: Vec<(NodeId, i64)>,
     /// To the thread: folders and their times as known.
@@ -351,11 +362,21 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// Compares `folders` (with their times as known), from the last on.
-    fn start(folders: Vec<(NodeId, i64)>) -> Self {
+    /// Compares the folders `gather` finds in `tree` (with their times as
+    /// known), from the last on. They are gathered on the sweep's thread
+    /// – all of them, or all below a big folder, are very many –, which
+    /// reads the tree once the window lets it go.
+    fn start(tree: &SharedFsTree, gather: impl FnOnce(&FsTree) -> Vec<(NodeId, i64)> + Send + 'static) -> Self {
         let (to, jobs) = channel::<Vec<(PathBuf, i64)>>();
         let (found, from) = channel();
+        let (gathered_to, gathered) = channel();
+        let tree = tree.clone();
         let spawned = std::thread::Builder::new().name("platzwart-sweep".into()).spawn(move || {
+            let folders = gather(&tree.read());
+            drop(tree);
+            if gathered_to.send(folders).is_err() {
+                return;
+            }
             for batch in jobs {
                 let changed: Vec<(PathBuf, Option<i64>)> = batch
                     .into_iter()
@@ -368,13 +389,23 @@ impl Sweep {
                 }
             }
         });
-        Self { left: if spawned.is_ok() { folders } else { Vec::new() }, to: spawned.ok().map(|_| to), from, out: 0 }
+        Self { gathered: spawned.is_ok().then_some(gathered), left: Vec::new(), to: spawned.ok().map(|_| to), from, out: 0 }
     }
 
     /// Hands over the next folders `followed` (two batches at most are on
     /// their way), takes back those that changed; `true` once all are
     /// compared.
     fn step(&mut self, tree: &FsTree, followed: impl Fn(&Path) -> bool) -> (Vec<(PathBuf, Option<i64>)>, bool) {
+        if let Some(gathered) = &self.gathered {
+            match gathered.try_recv() {
+                Ok(folders) => {
+                    self.left = folders;
+                    self.gathered = None;
+                }
+                Err(TryRecvError::Empty) => return (Vec::new(), false),
+                Err(TryRecvError::Disconnected) => return (Vec::new(), true),
+            }
+        }
         if self.out < 2
             && let Some(to) = &self.to
         {
@@ -426,7 +457,7 @@ fn time_on_disk(dir: &Path) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{Change, Follow};
-    use platzwart_core::{FsTree, NodeId};
+    use platzwart_core::{FsTree, NodeId, SharedFsTree};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -449,10 +480,10 @@ mod tests {
     }
 
     /// Takes until some folders are to be listed again.
-    fn listed_again(follow: &mut Follow, tree: &mut FsTree) -> Vec<NodeId> {
+    fn listed_again(follow: &mut Follow, tree: &SharedFsTree) -> Vec<NodeId> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let dirs = follow.take(tree);
+            let dirs = follow.take(&mut tree.write(), tree);
             if !dirs.is_empty() {
                 return dirs;
             }
@@ -463,12 +494,12 @@ mod tests {
 
     /// Takes until the folder opened is compared, all of it; nothing may be
     /// listed again meanwhile.
-    fn compared_unchanged(follow: &mut Follow, tree: &mut FsTree) {
+    fn compared_unchanged(follow: &mut Follow, tree: &SharedFsTree) {
         while follow.opened.is_some() {
-            assert!(follow.take(tree).is_empty(), "nothing changed since");
+            assert!(follow.take(&mut tree.write(), tree).is_empty(), "nothing changed since");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(follow.take(tree).is_empty());
+        assert!(follow.take(&mut tree.write(), tree).is_empty());
         assert!(follow.due.is_empty());
     }
 
@@ -477,15 +508,17 @@ mod tests {
     /// (On a drive watched whole, opening a folder compares nothing.)
     #[test]
     fn after_changes_were_lost_the_folders_are_compared() {
-        let (root, mut tree, [a, b, c]) = changed_meanwhile("lost");
+        let (root, tree, [a, b, c]) = changed_meanwhile("lost");
+        let tree = SharedFsTree::new(tree);
         let mut follow = Follow::new().expect("a watcher");
         follow.follow_whole(vec![root.clone()], Vec::new(), Vec::new());
         follow.show(1, vec![root.join("a")], &tree);
         assert!(follow.opened.is_none(), "watched whole: nothing to compare");
         follow.last_flush = Instant::now() - Duration::from_secs(60);
         follow.take_in(Change::Lost, &tree, Instant::now());
-        let mut dirs = listed_again(&mut follow, &mut tree);
-        dirs.retain(|&d| d != tree.find_path(&root).unwrap());
+        let mut dirs = listed_again(&mut follow, &tree);
+        let top = tree.read().find_path(&root).unwrap();
+        dirs.retain(|&d| d != top);
         dirs.sort_unstable();
         let mut changed = [b, c];
         changed.sort_unstable();
@@ -499,24 +532,30 @@ mod tests {
     /// disk, so opened again it is not listed again.
     #[test]
     fn a_folder_opened_is_compared_with_what_is_below_it() {
-        let (root, mut tree, [_, b, c]) = changed_meanwhile("opened");
+        let (root, tree, [_, b, c]) = changed_meanwhile("opened");
+        let tree = SharedFsTree::new(tree);
         let mut follow = Follow::new().expect("a watcher");
         follow.follow_whole(Vec::new(), vec![root.clone()], Vec::new());
         follow.last_flush = Instant::now() - Duration::from_secs(60);
-        assert!(follow.take(&mut tree).is_empty());
+        assert!(follow.take(&mut tree.write(), &tree).is_empty());
         assert!(follow.opened.is_none(), "nothing until a folder is opened");
 
+        // Opened while the window holds the tree to change it: what is
+        // below is gathered on the sweep's thread once it is let go.
+        let held = tree.write();
         follow.show(1, vec![root.join("a")], &tree);
-        assert_eq!(listed_again(&mut follow, &mut tree), [b], "below the folder opened, what changed");
-        compared_unchanged(&mut follow, &mut tree);
+        assert!(follow.opened.as_ref().is_some_and(|sweep| sweep.gathered.is_some()), "gathered on its thread");
+        drop(held);
+        assert_eq!(listed_again(&mut follow, &tree), [b], "below the folder opened, what changed");
+        compared_unchanged(&mut follow, &tree);
 
         follow.show(1, vec![root.join("c")], &tree);
-        assert_eq!(listed_again(&mut follow, &mut tree), [c]);
-        compared_unchanged(&mut follow, &mut tree);
+        assert_eq!(listed_again(&mut follow, &tree), [c]);
+        compared_unchanged(&mut follow, &tree);
 
         follow.show(1, vec![root.join("a")], &tree);
         assert!(follow.opened.is_some(), "opened again: compared again");
-        compared_unchanged(&mut follow, &mut tree);
+        compared_unchanged(&mut follow, &tree);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -529,12 +568,13 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/x.txt"), "xyz").unwrap();
         std::fs::write(root.join("a/y.txt"), "12").unwrap();
-        let mut tree = platzwart_core::scan(&root).unwrap();
+        let shared = SharedFsTree::new(platzwart_core::scan(&root).unwrap());
         let _ = std::fs::remove_dir_all(&root);
         let mut follow = Follow::new().expect("a watcher");
         follow.removed = vec![root.join("a/b"), root.join("a/b/x.txt")];
         follow.urgent = true;
-        follow.take(&mut tree);
+        follow.take(&mut shared.write(), &shared);
+        let tree = shared.read();
         let a = tree.find_path(&root.join("a")).unwrap();
         assert_eq!((tree.node(a).size, tree.node(a).files), (2, 1));
         assert_eq!(tree.node(tree.find_path(&root).unwrap()).size, 2);

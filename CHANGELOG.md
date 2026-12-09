@@ -322,6 +322,12 @@ in the file properties of `platzwart.exe`.
   each entry is in the list is noted when the list is made (for a long
   one on its thread); the arrows, Shift+click, the band and Ctrl+Space
   look it up there instead of searching the whole list at every step.
+- **Comparing with the disk: the folders gathered on its thread:** Where
+  a drive is not watched whole (USB sticks, Linux), opening a folder
+  compares everything below it with the disk, and after changes were
+  lost all folders read. Which folders those are is now gathered by the
+  thread that compares them, not in the window before it starts – below
+  the top of a drive, very many.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
