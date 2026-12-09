@@ -34,7 +34,7 @@
 //! read, one level at a time ("shallow"). Until then such a folder is
 //! pending, but nobody waits for it: the folder above it can be complete.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
@@ -379,6 +379,11 @@ pub struct FsTree {
     /// should one move to a new row before (its folder listed again with
     /// something new), its listing goes along (see `move_row`).
     relisting: Vec<(DirToken, NodeId)>,
+    /// What changed in which entries there are, with the `structure` it
+    /// made (see [`FsTree::changes_since`]); the oldest are forgotten.
+    changes: VecDeque<(u64, Change)>,
+    /// `changes` holds all there were after this `structure`.
+    changes_from: u64,
 }
 
 /// How many moves [`FsTree::moved`] remembers at most; older ones are
@@ -390,6 +395,27 @@ const MOVES_KEPT: usize = 1 << 18;
 /// and at most this many.
 const SPARE_MIN: usize = 16;
 const SPARE_MAX: usize = 4096;
+
+/// How many changes [`FsTree::changes_since`] remembers at most.
+const CHANGES_KEPT: usize = 8192;
+
+/// What changed in which entries there are: what a search keeps up to
+/// date with (see [`FsTree::changes_since`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Entries of this folder came, went, or moved to new rows.
+    Entries(NodeId),
+    /// This entry got a new name.
+    Renamed(NodeId),
+}
+
+/// How far someone has seen the changes of a tree, as a window sees it
+/// (see [`TreeView::changes_since`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeMark {
+    structure: u64,
+    lens: u64,
+}
 
 /// How many listings to come [`FsTree::relist_token`] keeps track of; the
 /// oldest are forgotten (a listing comes right after it was asked for).
@@ -424,6 +450,8 @@ impl FsTree {
             structure: 0,
             moved: HashMap::new(),
             relisting: Vec::new(),
+            changes: VecDeque::new(),
+            changes_from: 0,
         };
         tree.push(NO_NODE, "", NodeKind::Dir, 0, 0);
         let first = tree.rows.len() as NodeId;
@@ -540,6 +568,7 @@ impl FsTree {
         if changed {
             self.version += 1;
             self.structure += 1;
+            self.note(Change::Entries(parent));
         }
         let children: HashMap<String, NodeId> = self.live_children(parent).map(|c| (name_key(self.name(c)), c)).collect();
         names.iter().filter_map(|n| children.get(&name_key(n)).copied()).collect()
@@ -757,6 +786,7 @@ impl FsTree {
         }
         self.version += 1;
         self.structure += 1;
+        self.note(Change::Entries(id));
     }
 
     /// The exclusions of the window with `lens`: what they leave out is
@@ -898,6 +928,7 @@ impl FsTree {
         }
         self.version += 1;
         self.structure += 1;
+        self.note(Change::Entries(self.rows[id as usize].parent));
     }
 
     /// A file changed outside the app: its new sizes and time. The totals
@@ -985,6 +1016,7 @@ impl FsTree {
         self.point_token(token, id);
         self.version += 1;
         self.structure += 1;
+        self.note(Change::Entries(id));
         Some(token)
     }
 
@@ -1115,6 +1147,8 @@ impl FsTree {
                 // folder that changed once is likely to change again.
                 if self.moved.len() > MOVES_KEPT {
                     self.moved.clear();
+                    // Who kept entries from before cannot follow them now.
+                    self.forget_changes();
                 }
                 let spare = (listing.entries.len() / 4).clamp(SPARE_MIN, SPARE_MAX);
                 grow(&mut self.rows, listing.entries.len() + spare);
@@ -1201,6 +1235,36 @@ impl FsTree {
         self.note_errors(id, listing.errors);
         self.version += 1;
         self.structure += 1;
+        self.note(Change::Entries(id));
+    }
+
+    /// Keeps `change` for [`FsTree::changes_since`] – right after the
+    /// `structure` it made.
+    fn note(&mut self, change: Change) {
+        self.changes.push_back((self.structure, change));
+        if self.changes.len() > CHANGES_KEPT
+            && let Some((at, _)) = self.changes.pop_front()
+        {
+            self.changes_from = at;
+        }
+    }
+
+    /// From now on nobody can say what changed before.
+    fn forget_changes(&mut self) {
+        self.changes.clear();
+        self.changes_from = self.structure;
+    }
+
+    /// What changed in which entries there are since `structure` (a
+    /// [`FsTree::structure_version`] seen before), oldest first. `None` if
+    /// that is too long ago to tell – then look at it all anew.
+    pub fn changes_since(&self, structure: u64) -> Option<Vec<Change>> {
+        if structure < self.changes_from {
+            return None;
+        }
+        // Kept in the order they came: the newer ones are at the back.
+        let newer = self.changes.partition_point(|&(at, _)| at <= structure);
+        Some(self.changes.range(newer..).map(|&(_, change)| change).collect())
     }
 
     /// Where `id` went when its folder was listed again with something new
@@ -1225,6 +1289,7 @@ impl FsTree {
         row.name_len = len as u16;
         self.version += 1;
         self.structure += 1;
+        self.note(Change::Renamed(id));
     }
 
     /// The tree as the window with `lens` sees it.
@@ -1609,6 +1674,21 @@ impl<'a> TreeView<'a> {
 
     fn own_changes(&self) -> u64 {
         self.tree.lenses.get(self.lens).map_or(0, |l| l.changes)
+    }
+
+    /// How far the changes have been seen now (see [`Self::changes_since`]).
+    pub fn change_mark(&self) -> ChangeMark {
+        ChangeMark { structure: self.tree.structure, lens: self.own_changes() }
+    }
+
+    /// What changed in which entries there are since `mark` (see
+    /// [`FsTree::changes_since`]); `None` if that cannot be told – too long
+    /// ago, or this view's exclusions changed: then look at it all anew.
+    pub fn changes_since(&self, mark: ChangeMark) -> Option<Vec<Change>> {
+        if mark.lens != self.own_changes() {
+            return None;
+        }
+        self.tree.changes_since(mark.structure)
     }
 
     /// See [`FsTree::is_complete`].

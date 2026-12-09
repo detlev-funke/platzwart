@@ -126,6 +126,11 @@ in the file properties of `platzwart.exe`.
   sorting, counting – can run beside the window instead of in it. While
   such a thread reads, what scans and other programs changed waits a
   moment; the window never waits for it.
+- **A search by name follows changes without searching everything again:**
+  the index notes which folders' entries came, went or were renamed, and
+  a search looks at just those – instead of the whole drive each time
+  something changed on it. Only after very many changes at once, or
+  other exclusions, does it search all of it again.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

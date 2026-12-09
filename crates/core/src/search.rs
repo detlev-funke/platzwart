@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use regex::{Regex, RegexBuilder, bytes};
 
 use crate::content_cache::{Cached, ContentCache};
-use crate::tree::{NodeId, NodeKind, TreeView};
+use crate::tree::{Change, NodeId, NodeKind, TreeView};
 
 /// What the user asked for.
 #[derive(Clone, Debug, Default)]
@@ -457,6 +457,103 @@ pub fn find_by_name(
     hits
 }
 
+/// [`find_by_name`] kept up to date: `hits` were found below `under`
+/// before `changes` (see [`TreeView::changes_since`]); what the changes did
+/// to them is put right without looking at the rest of the tree. The same
+/// matches as finding them anew, sorted by node.
+pub fn update_by_name(
+    tree: &TreeView,
+    under: NodeId,
+    query: &Query,
+    exclusions: &Exclusions,
+    hits: &[NodeId],
+    changes: &[Change],
+) -> Vec<NodeId> {
+    use std::collections::HashSet;
+    // Moved to a new row with its folder listed again: what lies below it follows.
+    let under = tree.moved(under).unwrap_or(under);
+    let below_under = |id: NodeId| id != under && tree.ancestors_and_self(id).any(|a| a == under);
+    // Folders whose entries changed, entries renamed (still there, below
+    // `under`).
+    let mut changed: HashSet<NodeId> = HashSet::new();
+    let mut renamed: HashSet<NodeId> = HashSet::new();
+    for &change in changes {
+        // Where it is now: it may have moved since, with its folder.
+        match change {
+            Change::Entries(dir) => {
+                let dir = tree.moved(dir).unwrap_or(dir);
+                if dir == under || below_under(dir) {
+                    changed.insert(dir);
+                }
+            }
+            Change::Renamed(id) => {
+                let id = tree.moved(id).unwrap_or(id);
+                if below_under(id) {
+                    renamed.insert(id);
+                }
+            }
+        }
+    }
+    let renamed_dirs: HashSet<NodeId> = renamed.iter().copied().filter(|&r| tree.node(r).is_dir()).collect();
+    // What is still there and not looked at again below. (Entries move to
+    // new rows only with their folder listed again: they are looked at
+    // with it.)
+    let mut found: Vec<NodeId> = hits
+        .iter()
+        .copied()
+        .filter(|&h| {
+            let node = tree.node(h);
+            !changed.contains(&node.parent)
+                && !renamed.contains(&h)
+                && tree.ancestors_and_self(h).all(|a| {
+                    let a_node = tree.node(a);
+                    !a_node.removed && !a_node.hidden && (a == h || !renamed_dirs.contains(&a))
+                })
+        })
+        .collect();
+
+    // Whether the way from `under` down to `id` is free of exclusions, and
+    // whether the folder filter lets through what lies in `id`.
+    let reachable = |id: NodeId| {
+        tree.ancestors_and_self(id).take_while(|&a| a != under).all(|a| {
+            let node = tree.node(a);
+            !node.removed && !node.hidden && !exclusions.excludes_node(a, tree.name(a), node.is_dir(), node.size)
+        })
+    };
+    let inside = |dir: NodeId| query.folders.is_empty() || tree.ancestors_and_self(dir).any(|a| query.opens(tree.name(a)));
+    let matches = |id: NodeId, inside: bool| {
+        let node = tree.node(id);
+        let name = tree.name(id);
+        let wanted = if query.has_terms() { query.matches_name(name) } else { !node.is_dir() };
+        inside && wanted && query.type_ok(name, node.is_dir()) && !exclusions.excludes_node(id, name, node.is_dir(), node.size)
+    };
+    // The entries of each folder that changed, looked at again.
+    for &dir in &changed {
+        if tree.node(dir).removed || !reachable(dir) {
+            continue;
+        }
+        let inside = inside(dir);
+        found.extend(tree.live_children(dir).filter(|&c| matches(c, inside)));
+    }
+    // Each entry renamed – a folder with all it holds: its name may let the
+    // folder filter or the exclusions through differently now.
+    for &id in &renamed {
+        let parent = tree.node(id).parent;
+        if changed.contains(&parent) || !reachable(id) {
+            continue; // Looked at with its folder, or not there to find.
+        }
+        if matches(id, inside(parent)) {
+            found.push(id);
+        }
+        if tree.node(id).is_dir() {
+            found.extend(find_by_name(tree, id, query, exclusions, usize::MAX));
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 /// Files below `under`, with their paths, minus exclusions. Input for
 /// [`search_contents`] and for archiving.
 pub fn files_below(tree: &TreeView, under: NodeId, exclusions: &Exclusions) -> Vec<(NodeId, PathBuf)> {
@@ -667,6 +764,139 @@ mod tests {
         let mut options = SearchOptions { terms: terms.iter().map(|t| t.to_string()).collect(), ..Default::default() };
         f(&mut options);
         Query::new(&options).unwrap().unwrap()
+    }
+
+    /// Kept up to date, the matches are always what finding them anew gives:
+    /// after entries came and went, moved to new rows, were renamed (a
+    /// folder too, whose name the folder filter and the exclusions look
+    /// at), were deleted, and after a folder was read anew.
+    #[test]
+    fn matches_follow_the_changes() {
+        use crate::tree::FsTree;
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!("platzwart-update-by-name-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["docs", "src/lib", "fotos", "alt"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["docs/a.txt", "docs/b.pdf", "src/main.rs", "src/lib/util.rs", "src/lib/a.rs", "fotos/x.jpg", "alt/alt.txt"] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        let mut tree = scan(&root).unwrap();
+        let top = tree.find_path(&root).unwrap();
+        let at = |tree: &FsTree, path: &str| tree.find_path(&root.join(path)).unwrap();
+        // Reads these folders (`""`: the top) again – or anew – and takes it in.
+        let take = |tree: &mut FsTree, paths: &[&str], anew: bool| {
+            let dirs: Vec<NodeId> = paths.iter().map(|p| if p.is_empty() { top } else { tree.find_path(&root.join(p)).unwrap() }).collect();
+            let scanner = if anew { crate::scan::rescan(tree, &dirs) } else { crate::scan::relist(tree, &dirs) };
+            let mut scanner = scanner.expect("something to read");
+            while !scanner.drain_into(tree, Duration::from_millis(50)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let no_lib = Exclusions { folders: vec!["lib".into()], ..Default::default() };
+        // Below the top, and below "docs" – which moves to a new row once
+        // the top is listed again with something new.
+        let docs = at(&tree, "docs");
+        let searches = [
+            ("a", top, query(&["a"], |_| {}), Exclusions::default()),
+            ("PDFs", top, query(&[], |o| o.extensions = vec!["pdf".into()]), Exclusions::default()),
+            ("in src", top, query(&[], |o| o.folders = vec!["src".into()]), Exclusions::default()),
+            ("a, no lib", top, query(&["a"], |_| {}), no_lib),
+            ("a in docs", docs, query(&["a"], |_| {}), Exclusions::default()),
+        ];
+        let anew = |tree: &FsTree, (_, under, query, exclusions): &(&str, NodeId, Query, Exclusions)| {
+            let under = tree.moved(*under).unwrap_or(*under);
+            let mut hits = find_by_name(&tree.view(crate::ALL), under, query, exclusions, usize::MAX);
+            hits.sort_unstable();
+            hits
+        };
+        let mut kept: Vec<Vec<NodeId>> = searches.iter().map(|s| anew(&tree, s)).collect();
+        let mut mark = tree.view(crate::ALL).change_mark();
+        let mut check = |tree: &FsTree, step: &str| {
+            let view = tree.view(crate::ALL);
+            let changes = view.changes_since(mark).expect("the changes are known");
+            assert!(!changes.is_empty(), "{step}: something changed");
+            for (search, hits) in searches.iter().zip(&mut kept) {
+                let updated = update_by_name(&view, search.1, &search.2, &search.3, hits, &changes);
+                let names = |hits: &[NodeId]| hits.iter().map(|&h| view.path(h)).collect::<Vec<_>>();
+                assert_eq!(names(&updated), names(&anew(tree, search)), "{step}, search {}", search.0);
+                *hits = updated;
+            }
+            mark = view.change_mark();
+        };
+
+        // New entries, one dir with something new: a new block of rows, the
+        // others move there.
+        fs::write(root.join("docs/neu_a.txt"), "x").unwrap();
+        fs::write(root.join("docs/c.pdf"), "x").unwrap();
+        take(&mut tree, &["docs"], false);
+        check(&tree, "came");
+        fs::remove_file(root.join("docs/a.txt")).unwrap();
+        take(&mut tree, &["docs"], false);
+        check(&tree, "went");
+        // Spelled differently on disk: renamed in the tree.
+        fs::rename(root.join("docs/b.pdf"), root.join("docs/B.pdf")).unwrap();
+        take(&mut tree, &["docs"], false);
+        check(&tree, "spelling");
+        // A folder renamed: what lies in "src" or "lib" is not any more.
+        let src = at(&tree, "src");
+        tree.rename(src, "quelle");
+        check(&tree, "folder renamed");
+        tree.rename(src, "src");
+        let lib = tree.find_path(&root.join("src/lib")).unwrap();
+        tree.rename(lib, "bib");
+        check(&tree, "excluded folder renamed");
+        tree.rename(lib, "lib");
+        check(&tree, "renamed back");
+        // Deleted, and a folder read anew.
+        tree.remove(at(&tree, "fotos"));
+        check(&tree, "folder deleted");
+        fs::write(root.join("src/lib/b.rs"), "x").unwrap();
+        take(&mut tree, &["src"], true);
+        check(&tree, "read anew");
+        // A new folder with content, and many new entries at once.
+        fs::create_dir_all(root.join("neu/src")).unwrap();
+        fs::write(root.join("neu/src/a.pdf"), "x").unwrap();
+        for i in 0..40 {
+            fs::write(root.join(format!("alt/datei{i}.txt")), "x").unwrap();
+        }
+        take(&mut tree, &["", "alt"], false);
+        check(&tree, "new folder, many entries");
+        // A folder changed, then moved along with the folder above it.
+        fs::write(root.join("docs/da.pdf"), "x").unwrap();
+        take(&mut tree, &["docs"], false);
+        fs::create_dir_all(root.join("noch_neu")).unwrap();
+        for i in 0..40 {
+            fs::create_dir_all(root.join(format!("ordner{i}"))).unwrap();
+        }
+        take(&mut tree, &[""], false);
+        assert!(tree.moved(docs).is_some(), "docs moved to a new row");
+        check(&tree, "changed, then moved");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What changed is known for a while; too long ago, or with other
+    /// exclusions, it is not – then the matches are found anew.
+    #[test]
+    fn changes_known_for_a_while() {
+        use crate::tree::{Change, FsTree};
+        let mut tree = FsTree::new([(std::path::Path::new("C:\\"), "C:")]);
+        let mark = tree.view(crate::ALL).change_mark();
+        assert_eq!(tree.view(crate::ALL).changes_since(mark), Some(Vec::new()));
+        tree.rename(1, "D:");
+        assert_eq!(tree.view(crate::ALL).changes_since(mark), Some(vec![Change::Renamed(1)]));
+        let later = tree.view(crate::ALL).change_mark();
+        for _ in 0..10_000 {
+            tree.rename(1, "E:");
+        }
+        assert_eq!(tree.view(crate::ALL).changes_since(mark), None, "too long ago");
+        assert_eq!(tree.view(crate::ALL).changes_since(later), None, "too long ago");
+        let now = tree.view(crate::ALL).change_mark();
+        assert_eq!(tree.view(crate::ALL).changes_since(now), Some(Vec::new()));
+        tree.set_exclusions(1, Some(&Exclusions { folders: vec!["tmp".into()], ..Default::default() }));
+        assert_eq!(tree.view(1).changes_since(now), None, "other exclusions");
     }
 
     #[test]
