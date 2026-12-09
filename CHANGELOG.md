@@ -47,6 +47,13 @@ in the file properties of `platzwart.exe`.
   Files panel's empty area, are downloaded there – folders with all they
   hold, a selection as a whole. A plain press on a selected row now keeps
   the selection so it can be dragged; letting go selects the row alone.
+- **Copy and paste between the remote panel and the Files panel:** Ctrl+C
+  in the remote list puts the selection's paths on the clipboard; Ctrl+V
+  in the Files panel then downloads those entries into the folder there
+  (as long as nothing else was copied since). Ctrl+V in the remote list,
+  or "Paste" below its rows, uploads the files copied locally. Ctrl+X
+  there copies too – nothing is taken off the host, nor off the drive when
+  local files cut are pasted on the host.
 
 ### Changed
 

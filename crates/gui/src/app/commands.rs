@@ -61,11 +61,15 @@ impl Platzwart {
             Command::Paste => {
                 // Into the folder itself, or into the folder a file sits in.
                 let dest = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
+                // Copied in a remote panel: downloaded here.
+                let dest_path = tree.borrow().path(dest);
+                if crate::remote_panel::paste_remote(dest_path.clone(), cx) {
+                    return cx.notify();
+                }
                 match platzwart_shell::files_from_clipboard() {
                     Some(files) => {
                         let op = if files.cut { FileOp::Move } else { FileOp::Copy };
                         // Copied while something was hidden: only what was shown.
-                        let dest_path = tree.borrow().path(dest);
                         let shown = self.clip.as_ref().filter(|clip| clip.is_on(&files.paths)).map(|clip| clip.pairs(&dest_path));
                         self.transfer(op, files.paths, shown, dest, files.cut, cx);
                     }

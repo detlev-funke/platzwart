@@ -486,6 +486,33 @@ impl RemotePanel {
         self.watch_progress(cx);
     }
 
+    /// Ctrl+C (and Ctrl+X: nothing leaves the host): the selection's
+    /// paths on the clipboard as text, and remembered – pasted into a local
+    /// folder they are downloaded there (see [`paste_remote`]).
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let entries = self.selection();
+        if entries.is_empty() {
+            return;
+        }
+        let text = entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>().join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.status = Some(trn!(entries.len(), "{n} item copied – paste with Ctrl+V", "{n} items copied – paste with Ctrl+V"));
+        cx.set_global(RemoteClip { panel: cx.entity().downgrade(), entries, text });
+        cx.notify();
+    }
+
+    /// Ctrl+V: the local files on the clipboard (copied or cut – nothing
+    /// local goes) uploaded into the folder shown.
+    fn paste_here(&mut self, cx: &mut Context<Self>) {
+        match clipboard_files() {
+            Some(paths) if !paths.is_empty() => self.upload(paths, cx),
+            _ => {
+                self.status = Some(tr!("No files on the clipboard").into());
+                cx.notify();
+            }
+        }
+    }
+
     /// Uploads local files and folders into the folder shown.
     pub fn upload(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else { return };
@@ -807,9 +834,12 @@ impl RemotePanel {
         }
         let ready = matches!(self.state, State::Ready) && self.busy.is_none();
         let item = |label: &'static str, icon: IconName| PopupMenuItem::new(label).icon(Icon::new(icon)).disabled(!ready);
-        let (new, refresh, path) = (this.clone(), this.clone(), self.path.clone());
+        let (new, refresh, paste, path) = (this.clone(), this.clone(), this.clone(), self.path.clone());
         menu.item(item(tr!("New folder"), IconName::Plus).on_click(move |_, window, cx| {
             new.update(cx, |this, cx| this.new_folder(window, cx));
+        }))
+        .item(item(tr!("Paste"), IconName::ClipboardPaste).on_click(move |_, _, cx| {
+            paste.update(cx, |this, cx| this.paste_here(cx));
         }))
         .item(item(tr!("Read again"), IconName::RefreshCw).on_click(move |_, _, cx| {
             refresh.update(cx, |this, cx| this.refresh(cx));
@@ -1067,6 +1097,46 @@ impl DragRemote {
         let entries = self.entries.clone();
         self.panel.update(cx, |panel, cx| panel.download_into(entries, folder, cx)).ok();
     }
+}
+
+/// Entries of a host copied with Ctrl+C in its panel, with the text put
+/// on the clipboard for them.
+struct RemoteClip {
+    panel: WeakEntity<RemotePanel>,
+    entries: Vec<Entry>,
+    text: String,
+}
+
+impl Global for RemoteClip {}
+
+/// Ctrl+V into the local `folder`: the host's entries copied last are
+/// downloaded there – as long as the clipboard still holds what Ctrl+C
+/// put on it (else something else was copied since). Whether it did.
+pub fn paste_remote(folder: PathBuf, cx: &mut App) -> bool {
+    let Some(clip) = cx.try_global::<RemoteClip>() else { return false };
+    if cx.read_from_clipboard().and_then(|item| item.text()).as_deref() != Some(clip.text.as_str()) {
+        return false;
+    }
+    let (panel, entries) = (clip.panel.clone(), clip.entries.clone());
+    panel.update(cx, |panel, cx| panel.download_into(entries, folder, cx)).is_ok()
+}
+
+/// The local files on the clipboard. (Tests: [`CLIPBOARD_FILES`], never
+/// the system's.)
+#[cfg(not(test))]
+fn clipboard_files() -> Option<Vec<PathBuf>> {
+    platzwart_shell::files_from_clipboard().map(|files| files.paths)
+}
+
+#[cfg(test)]
+fn clipboard_files() -> Option<Vec<PathBuf>> {
+    CLIPBOARD_FILES.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The local files on the clipboard, for tests.
+    pub(crate) static CLIPBOARD_FILES: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A name being edited in place: the entry, its text field.
@@ -1679,6 +1749,70 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         assert_eq!(selected(cx), ["b.txt"]);
         assert!(!band(cx));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Ctrl+C (and Ctrl+X) puts the selection's paths on the clipboard and
+    /// remembers the entries: pasted into a local folder they are
+    /// downloaded there – not once something else was copied. Ctrl+V and
+    /// "Paste" below the rows upload the local files on the clipboard
+    /// (here the tests' own, never the system's).
+    #[gpui_kit::test]
+    fn copy_and_paste(cx: &mut TestAppContext) {
+        use super::{CLIPBOARD_FILES, paste_remote};
+        use gpui_kit::test::TestQueryExt as _;
+        use gpui_kit::{ClipboardItem, MouseButton, point, px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "clip");
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(800.), px(500.)));
+        let clipboard = |cx: &mut VisualTestContext| cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        let status = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.status.clone().unwrap_or_default());
+        panel.update_in(cx, |p, window, cx| p.focus.focus(window, cx));
+
+        // Ctrl+C: the paths; pasted into a local folder: downloaded there.
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("/docs\n/liesmich.txt"));
+        let local = dir.join("lokal");
+        std::fs::create_dir(&local).unwrap();
+        assert!(cx.update(|_, cx| paste_remote(local.clone(), cx)));
+        assert!(ready(&panel, cx));
+        assert_eq!(std::fs::read_to_string(local.join("liesmich.txt")).unwrap(), "Hallo");
+        assert!(local.join("docs").is_dir());
+
+        // Something else copied since: nothing from the host.
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("anderes".into())));
+        assert!(!cx.update(|_, cx| paste_remote(dir.join("nirgends"), cx)));
+        // Ctrl+X copies too: nothing leaves the host.
+        cx.simulate_keystrokes("ctrl-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("/docs\n/liesmich.txt"));
+        assert!(root.join("liesmich.txt").is_file());
+
+        // Ctrl+V: local files uploaded; none on the clipboard: said so.
+        let upload = dir.join("hoch.txt");
+        std::fs::write(&upload, "rauf").unwrap();
+        CLIPBOARD_FILES.set(Some(vec![upload]));
+        cx.simulate_keystrokes("ctrl-v");
+        assert!(ready(&panel, cx));
+        assert_eq!(std::fs::read_to_string(root.join("hoch.txt")).unwrap(), "rauf");
+        CLIPBOARD_FILES.set(None);
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(status(cx), tr!("No files on the clipboard"));
+
+        // "Paste" below the rows.
+        let other = dir.join("zwei.txt");
+        std::fs::write(&other, "zwei").unwrap();
+        CLIPBOARD_FILES.set(Some(vec![other]));
+        let below = point(px(400.), px(400.));
+        cx.simulate_mouse_down(below, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(below, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let item = cx.update(|window, _| window.try_find_by_label(tr!("Paste"))).expect("“Paste” in the menu");
+        cx.simulate_click(item.bounds().center(), Modifiers::none());
+        assert!(ready(&panel, cx));
+        assert_eq!(std::fs::read_to_string(root.join("zwei.txt")).unwrap(), "zwei");
+        CLIPBOARD_FILES.set(None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

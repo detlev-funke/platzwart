@@ -2,8 +2,9 @@
 //! Home and End move the selection (with Shift from the anchor, with Ctrl
 //! the cursor alone; Ctrl+Space puts the entry there in or out), Enter
 //! opens, Backspace goes up, Ctrl+A selects all, Del deletes (after
-//! asking), F2 renames in place, Escape lets go of the selection (or of the
-//! search hits), and letters jump to a name.
+//! asking), F2 renames in place, Ctrl+C copies (to download with a paste
+//! in the Files panel), Ctrl+V uploads the local files copied, Escape lets
+//! go of the selection (or of the search hits), and letters jump to a name.
 
 use std::time::Instant;
 
@@ -79,6 +80,10 @@ impl RemotePanel {
                 // Nothing on the host goes to a Recycle Bin: both ask, and
                 // delete for good.
                 Command::Trash | Command::Delete => self.delete(window, cx),
+                // Copied to be downloaded by a paste in the Files panel;
+                // pasted here: local files uploaded.
+                Command::Copy | Command::Cut => self.copy_selection(cx),
+                Command::Paste => self.paste_here(cx),
                 _ => return false,
             }
             return true;
