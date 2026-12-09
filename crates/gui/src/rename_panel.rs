@@ -66,6 +66,12 @@ pub struct RenamePanel {
     prefix: String,
     plan: Result<Vec<Planned>, RuleError>,
     stage: Stage,
+    /// A thread planning anew (it looks on disk for every new name);
+    /// meanwhile the plan as it was. A newer one replaces it.
+    planning: Option<Task<()>>,
+    /// A thread renaming, or planning right before it: what is asked
+    /// meanwhile waits for it.
+    busy: Option<Task<()>>,
     focus: FocusHandle,
     table: Entity<TableState<Preview>>,
     _subscriptions: Vec<Subscription>,
@@ -98,6 +104,8 @@ impl RenamePanel {
             prefix: String::new(),
             plan: Ok(Vec::new()),
             stage: Stage::Preview,
+            planning: None,
+            busy: None,
             focus: cx.focus_handle(),
             table,
             _subscriptions: subscriptions,
@@ -156,12 +164,35 @@ impl RenamePanel {
         }
     }
 
-    /// The rule or the entries changed: back to the preview, recomputed.
+    /// The rule or the entries changed: back to the preview, planned anew
+    /// on a thread – it looks on disk for every new name, perhaps on the
+    /// network; meanwhile the plan as it was.
     fn replan(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Preview) {
+            self.set_stage(Stage::Preview, cx);
+        }
         let options = Options { rule: self.rule(cx), with_path: self.with_path };
-        self.plan = rename::plan(&self.entries, &options);
-        self.prefix = rename::common_prefix(&rename::texts(&self.entries, self.with_path), self.case_sensitive);
-        self.set_stage(Stage::Preview, cx);
+        let (entries, case_sensitive) = (self.entries.clone(), self.case_sensitive);
+        let work = cx.background_executor().spawn(async move {
+            let prefix = rename::common_prefix(&rename::texts(&entries, options.with_path), case_sensitive);
+            (rename::plan(&entries, &options), prefix)
+        });
+        self.planning = Some(cx.spawn(async move |this, cx| {
+            let (plan, prefix) = work.await;
+            this.update(cx, |this, cx| {
+                this.planning = None;
+                this.plan = plan;
+                this.prefix = prefix;
+                this.set_stage(Stage::Preview, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether a thread plans or renames now (tests).
+    #[cfg(test)]
+    fn working(&self) -> bool {
+        self.planning.is_some() || self.busy.is_some()
     }
 
     /// Into a step: the table shows its rows.
@@ -188,51 +219,87 @@ impl RenamePanel {
     }
 
     /// Plans again from what is on disk now – a name may have been taken
-    /// since the rule was typed. `true` if no row is red (taken, twice or
-    /// not valid); else the preview shows them, and "Apply" stays off.
-    fn recheck(&mut self, cx: &mut Context<Self>) -> bool {
+    /// since the rule was typed –, on a thread. Then, if no row is red
+    /// (taken, twice or not valid), `then`; else the preview shows them,
+    /// and "Apply" stays off.
+    fn recheck(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
         let options = Options { rule: self.rule(cx), with_path: self.with_path };
-        self.plan = rename::plan(&self.entries, &options);
-        let clear = matches!(&self.plan, Ok(plan) if !plan.iter().any(|p| matches!(p.status, Status::Conflict | Status::Invalid)));
-        if !clear {
-            self.set_stage(Stage::Preview, cx);
-        }
-        clear
+        let entries = self.entries.clone();
+        // A plan still being made is older.
+        self.planning = None;
+        let work = cx.background_executor().spawn(async move { rename::plan(&entries, &options) });
+        self.busy = Some(cx.spawn(async move |this, cx| {
+            let plan = work.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.plan = plan;
+                let clear = matches!(&this.plan, Ok(plan) if !plan.iter().any(|p| matches!(p.status, Status::Conflict | Status::Invalid)));
+                if clear {
+                    then(this, cx);
+                } else {
+                    this.set_stage(Stage::Preview, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// "Apply …": into the last step, if every new name is still free.
     fn enter_apply(&mut self, cx: &mut Context<Self>) {
-        if self.recheck(cx) {
-            self.set_stage(Stage::Apply, cx);
+        if self.busy.is_none() {
+            self.recheck(cx, |this, cx| this.set_stage(Stage::Apply, cx));
         }
     }
 
+    /// "Rename now": if every new name is still free, renamed on a thread
+    /// (many, perhaps on the network, take a while).
     fn apply(&mut self, cx: &mut Context<Self>) {
-        if !self.recheck(cx) {
+        if self.busy.is_some() {
             return;
         }
-        let Ok(plan) = &self.plan else { return };
-        let applied = rename::apply(plan);
-        cx.emit(RenameEvent::Applied(applied.clone()));
-        self.set_stage(Stage::Done(applied), cx);
+        self.recheck(cx, |this, cx| {
+            let Ok(plan) = this.plan.clone() else { return };
+            let work = cx.background_executor().spawn(async move { rename::apply(&plan) });
+            this.busy = Some(cx.spawn(async move |this, cx| {
+                let applied = work.await;
+                this.update(cx, |this, cx| {
+                    this.busy = None;
+                    cx.emit(RenameEvent::Applied(applied.clone()));
+                    this.set_stage(Stage::Done(applied), cx);
+                })
+                .ok();
+            }));
+        });
     }
 
     /// The entries whose new name was taken go there anyway, under a free
-    /// name with a number; for undo, as a renaming of their own.
+    /// name with a number (on a thread); for undo, as a renaming of their own.
     fn place_numbered(&mut self, cx: &mut Context<Self>) {
-        let Stage::Done(applied) = &mut self.stage else { return };
-        let placed = rename::place_numbered(&applied.taken);
-        applied.taken.retain(|(from, _)| !placed.iter().any(|(moved, _)| moved == from));
-        applied.moved.extend(placed.iter().cloned());
-        if !placed.is_empty() {
-            cx.emit(RenameEvent::Applied(Applied { moved: placed, ..Default::default() }));
+        let Stage::Done(applied) = &self.stage else { return };
+        if self.busy.is_some() {
+            return;
         }
-        let rows = self.preview_rows();
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().set_rows(rows);
-            cx.notify();
-        });
-        cx.notify();
+        let taken = applied.taken.clone();
+        let work = cx.background_executor().spawn(async move { rename::place_numbered(&taken) });
+        self.busy = Some(cx.spawn(async move |this, cx| {
+            let placed = work.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if !placed.is_empty() {
+                    cx.emit(RenameEvent::Applied(Applied { moved: placed.clone(), ..Default::default() }));
+                }
+                let Stage::Done(applied) = &mut this.stage else { return };
+                applied.taken.retain(|(from, _)| !placed.iter().any(|(moved, _)| moved == from));
+                applied.moved.extend(placed);
+                let rows = this.preview_rows();
+                this.table.update(cx, |table, cx| {
+                    table.delegate_mut().set_rows(rows);
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// After renaming: go on with the new names.
@@ -543,7 +610,7 @@ impl Render for RenamePanel {
                 let apply = Button::new("rename-to-apply")
                     .primary()
                     .label(tr!("Apply …"))
-                    .disabled(renamed == 0 || problems > 0)
+                    .disabled(renamed == 0 || problems > 0 || self.busy.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.enter_apply(cx)));
                 (summary, color, vec![apply.into_any_element()])
             }
@@ -558,7 +625,11 @@ impl Render for RenamePanel {
                     tr!("Renames {renamed} entries. Undo with Ctrl+Z.", renamed = renamed)
                 };
                 let back = Button::new("rename-back").label(tr!("Back")).on_click(cx.listener(|this, _, _, cx| this.set_stage(Stage::Preview, cx)));
-                let now = Button::new("rename-now").primary().label(tr!("Rename now")).on_click(cx.listener(|this, _, _, cx| this.apply(cx)));
+                let now = Button::new("rename-now")
+                    .primary()
+                    .label(tr!("Rename now"))
+                    .disabled(self.busy.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx)));
                 (summary, theme.foreground, vec![back.into_any_element(), now.into_any_element()])
             }
             Stage::Done(applied) => {
@@ -797,21 +868,36 @@ mod tests {
                 (matches!(p.stage, Stage::Apply), status)
             })
         };
+        // Planned on a thread: not yet, then.
+        assert!(panel.read_with(cx, |p, _| p.working()));
+        assert_eq!(state(cx), (false, None), "the plan as it was meanwhile (none yet)");
+        cx.run_until_parked();
         assert_eq!(state(cx), (false, Some(Status::Rename)), "neu.md is free while typing");
 
         std::fs::write(dir.join("neu.md"), "fremd").unwrap();
         panel.update(cx, |panel, cx| panel.enter_apply(cx));
+        cx.run_until_parked();
         assert_eq!(state(cx), (false, Some(Status::Conflict)), "taken meanwhile: red, still the preview");
 
         std::fs::remove_file(dir.join("neu.md")).unwrap();
         panel.update(cx, |panel, cx| panel.enter_apply(cx));
+        cx.run_until_parked();
         assert_eq!(state(cx), (true, Some(Status::Rename)), "free again: on to Apply");
 
         std::fs::write(dir.join("neu.md"), "fremd").unwrap();
         panel.update(cx, |panel, cx| panel.apply(cx));
+        cx.run_until_parked();
         assert_eq!(state(cx), (false, Some(Status::Conflict)), "taken right before renaming");
         assert_eq!(std::fs::read_to_string(dir.join("neu.md")).unwrap(), "fremd", "nothing replaced");
         assert!(dir.join("alt.md").exists(), "nothing renamed");
+
+        // Free: renamed on a thread – the window does not wait for it.
+        std::fs::remove_file(dir.join("neu.md")).unwrap();
+        panel.update(cx, |panel, cx| panel.apply(cx));
+        assert!(dir.join("alt.md").exists() && panel.read_with(cx, |p, _| p.working()), "not yet");
+        cx.run_until_parked();
+        assert!(dir.join("neu.md").exists() && !dir.join("alt.md").exists(), "renamed");
+        assert!(panel.read_with(cx, |p, _| matches!(&p.stage, Stage::Done(applied) if applied.moved.len() == 1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

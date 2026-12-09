@@ -23,12 +23,19 @@ impl Platzwart {
                 Some(active) => {
                     let hits: std::collections::HashSet<NodeId> = active.hits.iter().copied().collect();
                     let mut expanded = Vec::new();
+                    let mut folders = std::collections::HashSet::new();
                     for &target in targets {
                         if hits.contains(&target) || !tree.node(target).is_dir() {
                             expanded.push(target);
                         } else {
-                            expanded.extend(active.hits.iter().copied().filter(|&h| tree.ancestors_and_self(h).skip(1).any(|a| a == target)));
+                            folders.insert(target);
                         }
+                    }
+                    // Each match's way up looked at once – not once for
+                    // each folder (the panel follows every few tenths of a
+                    // second while the matches come).
+                    if !folders.is_empty() {
+                        expanded.extend(active.hits.iter().copied().filter(|&h| tree.ancestors_and_self(h).skip(1).any(|a| folders.contains(&a))));
                     }
                     expanded.sort_unstable();
                     expanded.dedup();

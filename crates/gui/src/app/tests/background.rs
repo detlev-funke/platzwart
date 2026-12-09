@@ -142,6 +142,38 @@ fn hits(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
+/// While searching, the rename panel takes for a folder selected the
+/// matches in it (at any depth), for a file the file.
+#[gpui_kit::test]
+fn the_folders_selected_stand_for_their_matches(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "rename-matches", &["a.txt", "b.md"]);
+    for file in ["x/c.txt", "x/tief/d.txt", "x/e.md", "y/f.txt"] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), file).unwrap();
+    }
+    app.update(&mut cx, |app, cx| {
+        let top = app.tree.clone().unwrap().whole().find_path(&root).unwrap();
+        app.rescan(&[top], cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !known(&app, &mut cx, &root.join("y/f.txt")) || !known(&app, &mut cx, &root.join("x/tief/d.txt")) {
+        assert!(Instant::now() < deadline, "scanned");
+        std::thread::sleep(Duration::from_millis(20));
+        tick(&mut cx);
+    }
+    search_for(&app, &mut cx, ".txt");
+    cx.run_until_parked();
+    assert_eq!(hits(&app, &mut cx), ["a.txt", "c.txt", "d.txt", "f.txt"]);
+    let at = |app: &Platzwart, path: &str| app.tree.clone().unwrap().whole().find_path(&root.join(path)).unwrap();
+    let paths = app.read_with(&cx, |app, cx| {
+        let mut paths = app.rename_paths(&[at(app, "x"), at(app, "b.md")], cx);
+        paths.sort();
+        paths
+    });
+    assert_eq!(paths, [root.join("b.md"), root.join("x").join("c.txt"), root.join("x").join("tief").join("d.txt")]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A search finds its matches on a thread: right after it is asked for,
 /// the window says it is searching and still shows what it showed; then
 /// the matches come, and the list is built once for them.

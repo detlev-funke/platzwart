@@ -240,6 +240,13 @@ in the file properties of `platzwart.exe`.
   of a second – are worked out once for each list, selection and state
   of the tree as well, no longer by going through the whole list each
   time.
+- **"Rename many" beside the window:** The preview – which looks on disk
+  for every new name, whether it is taken – is made on a thread at each
+  keystroke; meanwhile it shows the one before. "Apply …" and "Rename
+  now" check again and rename on a thread too, as does "Place with a
+  number"; the buttons wait meanwhile. While searching, a folder
+  selected stands for its matches – those were looked for once for each
+  folder selected, now once in all.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
