@@ -333,6 +333,10 @@ in the file properties of `platzwart.exe`.
   and which can be watched is asked on a thread – a network drive that is
   not there can take seconds to answer –, and only once, not twice; the
   scan starts once they answered.
+- **System icons fetched beside the window:** The icons by file type and
+  the folder icon are fetched on a thread the first time, like the icons
+  of single files already were (the shell may load icon handlers);
+  meanwhile the symbol shows.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

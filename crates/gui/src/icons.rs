@@ -1,7 +1,9 @@
 //! System file icons (Windows shell; on Linux the icon theme), cached.
-//! Icons by extension are cheap and fetched on first use; icons that belong
-//! to one file (exe, lnk, ico, drives …) are fetched in the background. Where no system icon is available the
-//! views fall back to Lucide symbols.
+//! Each is fetched on a thread the first time it is wanted – by extension,
+//! the folder's, or one that belongs to one file (exe, lnk, ico, drives …):
+//! the shell may load icon handlers, a file's own is read from disk.
+//! Meanwhile, and where no system icon is available, the views show
+//! Lucide symbols.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -17,12 +19,22 @@ use crate::model;
 
 pub type SharedIcons = Rc<RefCell<IconCache>>;
 
+/// What an icon is kept by.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    /// A file's or a drive's own.
+    Path(PathBuf),
+    /// Every file's with this extension.
+    Extension(String),
+    /// A folder's, open or not.
+    Folder(bool),
+}
+
 #[derive(Default)]
 pub struct IconCache {
-    by_extension: HashMap<String, Option<Arc<RenderImage>>>,
-    by_path: HashMap<PathBuf, Option<Arc<RenderImage>>>,
-    folder: [Option<Option<Arc<RenderImage>>>; 2],
-    pending: HashSet<PathBuf>,
+    known: HashMap<Key, Option<Arc<RenderImage>>>,
+    /// Being fetched.
+    pending: HashSet<Key>,
 }
 
 pub fn to_image(icon: platzwart_shell::Icon) -> Arc<RenderImage> {
@@ -40,47 +52,47 @@ impl IconCache {
         Rc::new(RefCell::new(Self::default()))
     }
 
-    pub fn folder(&mut self, open: bool) -> Option<Arc<RenderImage>> {
-        self.folder[open as usize]
-            .get_or_insert_with(|| platzwart_shell::folder_icon(IconSize::Small, open).map(to_image))
-            .clone()
-    }
-
-    fn extension(&mut self, ext: &str) -> Option<Arc<RenderImage>> {
-        self.by_extension
-            .entry(ext.to_string())
-            .or_insert_with(|| platzwart_shell::icon_for_extension(ext, IconSize::Small).map(to_image))
-            .clone()
-    }
-
-    /// A path's own icon if already known; otherwise starts fetching it and
-    /// returns `None` for now (`refresh` is notified when it arrives).
-    pub fn path_icon<T: 'static>(
-        this: &SharedIcons,
-        path: &Path,
-        cx: &mut Context<T>,
-    ) -> Option<Arc<RenderImage>> {
+    /// The icon kept by `key` if known; otherwise it is fetched on a
+    /// thread and `None` given for now – the view asking is drawn again
+    /// when it comes.
+    fn icon<T: 'static>(this: &SharedIcons, key: Key, cx: &mut Context<T>) -> Option<Arc<RenderImage>> {
         let mut cache = this.borrow_mut();
-        if let Some(icon) = cache.by_path.get(path) {
+        if let Some(icon) = cache.known.get(&key) {
             return icon.clone();
         }
-        if cache.pending.insert(path.to_path_buf()) {
-            let (cache, path) = (this.clone(), path.to_path_buf());
+        if cache.pending.insert(key.clone()) {
+            let cache = this.clone();
             let fetch = cx.background_executor().spawn({
-                let path = path.clone();
-                async move { platzwart_shell::icon_for_path(&path, IconSize::Small) }
+                let key = key.clone();
+                async move {
+                    match &key {
+                        Key::Path(path) => platzwart_shell::icon_for_path(path, IconSize::Small),
+                        Key::Extension(ext) => platzwart_shell::icon_for_extension(ext, IconSize::Small),
+                        Key::Folder(open) => platzwart_shell::folder_icon(IconSize::Small, *open),
+                    }
+                }
             });
             let task: Task<()> = cx.spawn(async move |view, cx| {
                 let icon = fetch.await.map(to_image);
                 let mut c = cache.borrow_mut();
-                c.pending.remove(&path);
-                c.by_path.insert(path, icon);
+                c.pending.remove(&key);
+                c.known.insert(key, icon);
                 drop(c);
                 view.update(cx, |_, cx| cx.notify()).ok();
             });
             task.detach();
         }
         None
+    }
+
+    /// A path's own icon if already known; otherwise starts fetching it and
+    /// returns `None` for now (the view is notified when it arrives).
+    pub fn path_icon<T: 'static>(
+        this: &SharedIcons,
+        path: &Path,
+        cx: &mut Context<T>,
+    ) -> Option<Arc<RenderImage>> {
+        Self::icon(this, Key::Path(path.to_path_buf()), cx)
     }
 
     /// The system icon for a tree entry, if there is one (yet).
@@ -101,19 +113,16 @@ impl IconCache {
             return Self::path_icon(this, &tree.path(id), cx);
         }
         match node.kind {
-            NodeKind::Dir => this.borrow_mut().folder(expanded),
+            NodeKind::Dir => Self::icon(this, Key::Folder(expanded), cx),
             NodeKind::Link => None,
             NodeKind::File => {
                 let name = tree.name(id);
                 let path = tree.path(id);
+                let by_extension = |cx: &mut Context<T>| Self::icon(this, Key::Extension(model::extension(name).unwrap_or_default()), cx);
                 if platzwart_shell::needs_own_icon(&path) {
-                    Self::path_icon(this, &path, cx).or_else(|| {
-                        let ext = model::extension(name).unwrap_or_default();
-                        this.borrow_mut().extension(&ext)
-                    })
+                    Self::path_icon(this, &path, cx).or_else(|| by_extension(cx))
                 } else {
-                    let ext = model::extension(name).unwrap_or_default();
-                    this.borrow_mut().extension(&ext)
+                    by_extension(cx)
                 }
             }
         }
@@ -134,3 +143,26 @@ pub fn icon_element(
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::{IconCache, Key};
+    use gpui_kit::AppContext as _;
+
+    struct Asking;
+
+    /// An icon by extension and the folder's are fetched on a thread, like
+    /// a file's own: none at first, then kept.
+    #[gpui_kit::test]
+    fn icons_are_fetched_on_a_thread(cx: &mut gpui_kit::TestAppContext) {
+        let icons = IconCache::shared();
+        let cx = cx.add_empty_window();
+        let view = cx.update(|_, cx| cx.new(|_| Asking));
+        for key in [Key::Extension("txt".into()), Key::Folder(false)] {
+            let first = view.update(cx, |_, cx| IconCache::icon(&icons, key.clone(), cx));
+            assert!(first.is_none() && icons.borrow().pending.contains(&key), "not yet: {key:?} fetched on a thread");
+            cx.run_until_parked();
+            assert!(icons.borrow().known.contains_key(&key) && icons.borrow().pending.is_empty(), "then kept: {key:?}");
+        }
+    }
+}
