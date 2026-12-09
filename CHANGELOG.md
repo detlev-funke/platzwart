@@ -311,6 +311,9 @@ in the file properties of `platzwart.exe`.
   thread that did it, no longer in the window afterwards – each entry,
   perhaps on the network. A file left half decrypted is removed there,
   too.
+- **What a photo tells: its date looked at beside the window:** When the
+  photo shown in full screen was last written – what it tells is kept
+  by it – is looked at on a thread; the info shows a moment later.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

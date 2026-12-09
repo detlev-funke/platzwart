@@ -257,6 +257,8 @@ pub struct PreviewPanel {
     wheel_rest: f32,
     /// The file shown's modification time (what photos tell is kept by it).
     shown_modified: Option<(PathBuf, i64)>,
+    /// Looking on a thread when this file was last written.
+    looking_up: Option<(PathBuf, Task<()>)>,
     _task: Option<Task<()>>,
     _watch: Option<Task<()>>,
 }
@@ -288,6 +290,7 @@ impl PreviewPanel {
             exif_hover: false,
             wheel_rest: 0.,
             shown_modified: None,
+            looking_up: None,
             _task: None,
             _watch: None,
         }
@@ -480,6 +483,31 @@ impl PreviewPanel {
             .into_any_element()
     }
 
+    /// Looks on a thread when `path` was last written (once while it is
+    /// looked for) – what a photo tells is kept by it –, then draws again.
+    fn look_up_modified(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.looking_up.as_ref().is_some_and(|(at, _)| *at == path) {
+            return;
+        }
+        let stat = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { modified_of(&path) }
+        });
+        let task = cx.spawn({
+            let path = path.clone();
+            async move |this, cx| {
+                let modified = stat.await;
+                this.update(cx, |this, cx| {
+                    this.looking_up = None;
+                    this.shown_modified = Some((path, modified));
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.looking_up = Some((path, task));
+    }
+
     /// In full screen at the top right: what the photo shown tells.
     fn render_exif(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pinned = self.fullscreen && self.show_exif;
@@ -488,9 +516,10 @@ impl PreviewPanel {
         let modified = match &self.shown_modified {
             Some((at, modified)) if *at == path => *modified,
             _ => {
-                let modified = modified_of(&path);
-                self.shown_modified = Some((path.clone(), modified));
-                modified
+                // Looked at beside the window (perhaps on the network);
+                // shown once it is.
+                self.look_up_modified(path, cx);
+                return None;
             }
         };
         let photo = crate::photos::get(&path, modified, cx);
@@ -1745,6 +1774,30 @@ mod fullscreen_tests {
         assert_eq!(zoom_offset(px(0.), px(0.), px(400.), px(1000.)), px(0.), "left edge: the picture's left edge");
         assert_eq!(zoom_offset(px(400.), px(0.), px(400.), px(1000.)), px(-600.), "right edge: its right edge");
         assert_eq!(zoom_offset(px(300.), px(100.), px(400.), px(1000.)), px(-300.), "the middle: the middle");
+    }
+
+    /// When a photo was last written – what it tells is kept by it – is
+    /// looked at on a thread: the info shows once it is known.
+    #[gpui_kit::test]
+    fn the_photo_date_is_looked_at_on_a_thread(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-photo-date-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("foto.jpg");
+        std::fs::write(&photo, platzwart_core::photo::sample_jpeg("2022:08:01 07:15:00", "Testkamera")).unwrap();
+        // Not drawn by itself: only what the test asks for runs.
+        let cx = cx.add_empty_window();
+        let panel = cx.update(|_, cx| gpui_kit::AppContext::new(cx, PreviewPanel::new));
+        panel.update(cx, |p, cx| {
+            p.show(Some(photo.clone()), false, cx);
+            (p.fullscreen, p.show_exif) = (true, true);
+        });
+        assert!(panel.update(cx, |p, cx| p.render_exif(cx).is_none()), "not yet: looked at on a thread");
+        assert_eq!(panel.read_with(cx, |p, _| p.shown_modified.clone()), None);
+        cx.run_until_parked();
+        assert_eq!(panel.read_with(cx, |p, _| p.shown_modified.clone()), Some((photo.clone(), super::modified_of(&photo))));
+        assert!(panel.update(cx, |p, cx| p.render_exif(cx).is_some()), "then shown");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// [F] puts the preview over the whole window; in it the arrows ask for
