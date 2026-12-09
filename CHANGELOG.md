@@ -12,6 +12,13 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Linux: thumbnails of videos and documents** no file manager has made
+  yet are made now, as the desktops make them: by the thumbnailer service
+  (tumbler, Xfce's) where it is there, else by the thumbnailers the
+  desktop has installed (ffmpegthumbnailer, Evince, LibreOffice … – those
+  GNOME runs). They go into the shared thumbnail cache, so the file
+  managers have them too, and the next start finds them at once. A file
+  nothing can be made for is not tried again while Platzwart runs.
 - **Logging in to computers in the network.** A share – or a computer's
   list of shares – that wants a user name and password asks for one, as
   Explorer does: `DOMAIN\user` too, and "Remember" keeps it where the

@@ -34,7 +34,7 @@ fn home() -> Option<PathBuf> {
 
 /// `$XDG_DATA_HOME` (else `~/.local/share`), then `$XDG_DATA_DIRS` (else
 /// `/usr/local/share` and `/usr/share`): the user's own first.
-fn data_dirs() -> Vec<PathBuf> {
+pub(super) fn data_dirs() -> Vec<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let user = env("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home().map(|home| home.join(".local/share")));
     let system = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -120,6 +120,13 @@ pub(crate) fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
 
 pub(crate) fn icon_for_path(path: &Path, size: IconSize) -> Option<Icon> {
     icon_at(path, pixels(size))
+}
+
+/// The type of the file at `path` by its name (shared-mime-info).
+pub(super) fn mime_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let (_, ext) = name.rsplit_once('.')?;
+    desktop().globs.of_extension(ext).map(str::to_owned)
 }
 
 /// The icon of the file or folder at `path` at `size` pixels: a drive's by

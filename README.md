@@ -170,8 +170,7 @@ packaging        packaging for Windows, macOS and Linux
 
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
-- Linux: thumbnails of videos and documents no file manager has made one
-  for, preview handlers; without X11 or XWayland the file clipboard
+- Linux: preview handlers; without X11 or XWayland the file clipboard
   reaches only Platzwart itself
 
 ## License

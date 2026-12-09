@@ -334,7 +334,7 @@ fn failure(program: &str, output: &Output) -> io::Error {
 
 /// Runs `program` without input, at most `timeout` long (then it is
 /// killed), and returns what it printed.
-fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
+pub(super) fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     let program = command.get_program().to_string_lossy().into_owned();
     let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let pid = child.id();

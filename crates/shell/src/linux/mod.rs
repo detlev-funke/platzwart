@@ -11,6 +11,7 @@ mod desktop;
 mod drag;
 mod icons;
 mod network;
+mod thumbnailer;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,11 +32,20 @@ pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 
 /// A picture of the file: the one the desktop's file manager cached
 /// (videos, PDFs …), else for an image the image itself
-/// ([`crate::thumbnails`]); else, unless `only_thumbnail`, its icon at
-/// that size.
+/// ([`crate::thumbnails`]), else one made now by the desktop's
+/// thumbnailers (see `thumbnailer.rs`, which can take seconds); else,
+/// unless `only_thumbnail`, its icon at that size.
 pub(crate) fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<crate::Icon> {
-    crate::thumbnails::thumbnail(crate::thumbnails::cache_dir().as_deref(), path, size)
+    let cache = crate::thumbnails::cache_dir();
+    crate::thumbnails::thumbnail(cache.as_deref(), path, size)
+        .or_else(|| thumbnailer::make(cache.as_deref()?, path, size))
         .or_else(|| (!only_thumbnail).then(|| icons::icon_at(path, size)).flatten())
+}
+
+/// A picture of the file there is already – cached, or the image itself –
+/// else its icon: never waits for one to be made.
+pub(crate) fn picture_at_hand(path: &Path, size: u32) -> Option<crate::Icon> {
+    crate::thumbnails::thumbnail(crate::thumbnails::cache_dir().as_deref(), path, size).or_else(|| icons::icon_at(path, size))
 }
 
 /// No asking for administrator rights here (the app offers it on Windows

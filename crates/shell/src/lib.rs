@@ -53,8 +53,9 @@
 //! (`x-special/gnome-copied-files`, `text/uri-list`) – Wayland desktops hand
 //! it on through XWayland. Icons come from the user's icon theme, by the
 //! type shared-mime-info gives a name; [`thumbnail`]s from the desktop's
-//! thumbnail cache, or images themselves. [`drag_out`] speaks XDND in an
-//! X11 session. The network: computers announcing SMB through Avahi, and
+//! thumbnail cache, or images themselves, else made by the thumbnailer
+//! service (tumbler) or the desktop's thumbnailers and put into the cache.
+//! [`drag_out`] speaks XDND in an X11 session. The network: computers announcing SMB through Avahi, and
 //! Windows PCs through WS-Discovery; their shares through GVfs (`gio`) or
 //! `smbclient`; a share read where GVfs mounts it ([`mount_share`]).
 //! [`file_operation`] copies and moves itself, without dialogs: a name

@@ -180,7 +180,7 @@ impl X {
     /// shape of the icons. `None` where the server has no such depth or
     /// there is no icon.
     fn picture(&self, paths: &[PathBuf]) -> io::Result<Option<Picture>> {
-        let icons: Vec<crate::Icon> = paths.iter().take(3).filter_map(|path| super::thumbnail(path, ICONS, false)).collect();
+        let icons: Vec<crate::Icon> = paths.iter().take(3).filter_map(|path| super::picture_at_hand(path, ICONS)).collect();
         let Some(picture) = drag_picture::picture(&icons, paths.len()) else { return Ok(None) };
         let conn = &self.conn;
         let setup = conn.setup();
