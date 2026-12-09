@@ -146,6 +146,13 @@ in the file properties of `platzwart.exe`.
   another place now. A flat list of all files no longer walks the drive
   in the window either. Selected entries stay selected when the matches
   change, as long as they are still among them.
+- **"Details" counts beside the window, and only when it is shown:** Its
+  figures (files, sizes, types, the largest files) are counted on a
+  thread – while the old ones show dimmed – and not at all while the
+  panel is closed or behind another tab. Counting all of C: took about
+  an eighth of a second in the window, every second while a scan ran.
+  The tables it offers ("All files", a type's files) are gathered on a
+  thread too.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

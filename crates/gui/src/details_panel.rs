@@ -58,10 +58,29 @@ pub struct DetailsPanel {
     nodes: Vec<NodeId>,
     folder: NodeId,
     stats: Stats,
+    /// What `stats` are of: the entries, the folder, the tree's version.
     key: Option<(Vec<NodeId>, NodeId, u64)>,
     counted_at: Option<Instant>,
     /// While searching: only these count.
     matches: Option<Matches>,
+    /// To be counted anew – once the panel is drawn (closed, it never is).
+    wanted: bool,
+    /// A count running on a thread.
+    counting: Option<Counting>,
+    /// How many counts were started (tests).
+    #[cfg(test)]
+    counts: usize,
+}
+
+/// A count running on a thread: of what, from which tree.
+struct Counting {
+    nodes: Vec<NodeId>,
+    folder: NodeId,
+    matches: Option<usize>,
+    version: u64,
+    /// Asked for again meanwhile, from a newer tree: counted anew after.
+    again: bool,
+    _task: Task<()>,
 }
 
 impl DetailsPanel {
@@ -76,6 +95,10 @@ impl DetailsPanel {
             key: None,
             counted_at: None,
             matches: None,
+            wanted: false,
+            counting: None,
+            #[cfg(test)]
+            counts: 0,
         }
     }
 
@@ -83,11 +106,13 @@ impl DetailsPanel {
         self.tree = Some(tree);
         self.icons = Some(icons);
         self.key = None;
+        self.counting = None;
         cx.notify();
     }
 
     /// Describe `nodes`, or `folder` if nothing is selected. Cheap to call
-    /// often: it only recounts when the selection or the tree changed.
+    /// often: it only recounts when the selection or the tree changed –
+    /// and only once the panel is drawn, on a thread.
     pub fn show(&mut self, nodes: Vec<NodeId>, folder: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let version = tree.borrow().version();
@@ -99,26 +124,77 @@ impl DetailsPanel {
                 return;
             }
         }
+        // Being counted already, from this tree.
+        if self.counting.as_ref().is_some_and(|c| c.nodes == nodes && c.folder == folder && c.version == version) {
+            return;
+        }
         self.nodes = nodes;
         self.folder = folder;
-        self.recount(cx);
+        self.want_count(cx);
     }
 
     /// While searching: count only the matches (`None`: everything).
     pub fn set_matches(&mut self, matches: Option<Matches>, cx: &mut Context<Self>) {
         self.matches = matches;
         if self.tree.is_some() && self.key.is_some() {
-            self.recount(cx);
+            self.want_count(cx);
         }
     }
 
-    fn recount(&mut self, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree.clone() else { return };
-        let tree = tree.borrow();
-        self.stats = count(&tree, &self.subject(), self.matches.as_ref());
-        self.counted_at = Some(Instant::now());
-        self.key = Some((self.nodes.clone(), self.folder, tree.version()));
+    fn want_count(&mut self, cx: &mut Context<Self>) {
+        self.wanted = true;
         cx.notify();
+    }
+
+    /// Counts on a thread what is described now; a count of something
+    /// else that still runs is dropped, one of the same waited for.
+    fn count_now(&mut self, cx: &mut Context<Self>) {
+        let matches_key = self.matches.as_ref().map(Matches::key);
+        if let Some(counting) = &mut self.counting
+            && counting.nodes == self.nodes
+            && counting.folder == self.folder
+            && counting.matches == matches_key
+        {
+            // The same from a newer tree: after this one (dropped for each
+            // newer one, none would be done while a scan runs).
+            counting.again = true;
+            return;
+        }
+        let Some(tree) = self.tree.clone() else { return };
+        let (handle, version) = (tree.handle(), tree.borrow().version());
+        #[cfg(test)]
+        {
+            self.counts += 1;
+        }
+        let (nodes, folder, subject) = (self.nodes.clone(), self.folder, self.subject());
+        let matches = self.matches.clone();
+        let work = cx.background_executor().spawn(async move {
+            let tree = handle.view();
+            (count(&tree, &subject, matches.as_ref()), tree.version())
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let (stats, version) = work.await;
+            this.update(cx, |this, cx| this.counted(stats, version, cx)).ok();
+        });
+        self.counting = Some(Counting { nodes, folder, matches: matches_key, version, again: false, _task: task });
+    }
+
+    fn counted(&mut self, stats: Stats, version: u64, cx: &mut Context<Self>) {
+        let Some(counting) = self.counting.take() else { return };
+        self.stats = stats;
+        self.counted_at = Some(Instant::now());
+        self.key = Some((counting.nodes, counting.folder, version));
+        // Something else was asked for meanwhile: that next.
+        if counting.again || counting.matches != self.matches.as_ref().map(Matches::key) || self.key.as_ref().is_some_and(|(n, f, _)| *n != self.nodes || *f != self.folder) {
+            self.wanted = true;
+        }
+        cx.notify();
+    }
+
+    /// Whether the figures shown are of something else (it is being counted).
+    fn outdated(&self) -> bool {
+        !self.key.as_ref().is_some_and(|(n, f, _)| *n == self.nodes && *f == self.folder)
+            || self.counting.as_ref().is_some_and(|c| c.matches != self.matches.as_ref().map(Matches::key))
     }
 
     /// What the statistics are about: the selection, or the folder.
@@ -130,26 +206,36 @@ impl DetailsPanel {
     fn show_type(&mut self, ext: String, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let listed: Vec<String> = self.stats.by_type.iter().map(|(e, _, _)| e.clone()).filter(|e| e != "…").collect();
-        let tree = tree.borrow();
-        let nodes = files_below(&tree, &self.subject(), self.matches.as_ref(), |name| {
-            let file_ext = model::extension(name).unwrap_or_default();
-            if ext == "…" { !listed.contains(&file_ext) } else { file_ext == ext }
-        });
         let what = match ext.as_str() {
             "" => tr!("Files without an extension").to_string(),
             "…" => tr!("Files of other types").to_string(),
             _ => tr!(".{ext} files", ext = ext),
         };
-        let title = tr!("{what} in {place}", what = what, place = self.subject_name(&tree));
-        cx.emit(DetailsEvent::ShowFiles { title, nodes });
+        let title = tr!("{what} in {place}", what = what, place = self.subject_name(&tree.borrow()));
+        let keep = move |name: &str| {
+            let file_ext = model::extension(name).unwrap_or_default();
+            if ext == "…" { !listed.contains(&file_ext) } else { file_ext == ext }
+        };
+        self.show_files_where(title, keep, cx);
     }
 
     fn show_all_files(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let tree = tree.borrow();
-        let nodes = files_below(&tree, &self.subject(), self.matches.as_ref(), |_| true);
-        let title = tr!("{what} in {place}", what = tr!("All files"), place = self.subject_name(&tree));
-        cx.emit(DetailsEvent::ShowFiles { title, nodes });
+        let title = tr!("{what} in {place}", what = tr!("All files"), place = self.subject_name(&tree.borrow()));
+        self.show_files_where(title, |_| true, cx);
+    }
+
+    /// The files described whose name passes `keep` as a table – found on
+    /// a thread.
+    fn show_files_where(&mut self, title: String, keep: impl Fn(&str) -> bool + Send + 'static, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let (handle, subject, matches) = (tree.handle(), self.subject(), self.matches.clone());
+        let work = cx.background_executor().spawn(async move { files_below(&handle.view(), &subject, matches.as_ref(), keep) });
+        cx.spawn(async move |this, cx| {
+            let nodes = work.await;
+            this.update(cx, |_, cx| cx.emit(DetailsEvent::ShowFiles { title, nodes })).ok();
+        })
+        .detach();
     }
 
     /// What the statistics are about, to follow "in": the quoted name, or
@@ -300,9 +386,8 @@ impl DetailsPanel {
             .p_3()
             .child(heading)
             .children(restricted)
-            .child(facts)
-            .children(types)
-            .children(largest)
+            // Still of something else, while that is counted: dimmed.
+            .child(v_flex().gap_4().when(self.outdated(), |this| this.opacity(0.5)).child(facts).children(types).children(largest))
             .when(s.truncated, |this| {
                 this.child(div().text_xs().text_color(muted).child(tr!("Very many entries – statistics truncated.")))
             })
@@ -409,6 +494,10 @@ impl Focusable for DetailsPanel {
 
 impl Render for DetailsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn: the panel is open, and what it describes is counted now.
+        if std::mem::take(&mut self.wanted) {
+            self.count_now(cx);
+        }
         let body = match self.tree.clone() {
             Some(tree) => self.render_body(&tree.borrow(), cx),
             None => div().into_any_element(),
@@ -507,5 +596,83 @@ mod key_tests {
         assert_eq!(asked.get(), 2);
         cx.simulate_keystrokes("ctrl-f g");
         assert_eq!(asked.get(), 2, "other keys not");
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::DetailsPanel;
+    use crate::model::SharedTree;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use platzwart_core::NodeId;
+
+    /// A folder with three files below it, scanned.
+    fn tree(name: &str) -> (SharedTree, NodeId) {
+        let root = std::env::temp_dir().join(format!("platzwart-details-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for file in ["a.txt", "b.txt", "sub/c.txt"] {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let top = tree.find_path(&root).unwrap();
+        (SharedTree::new(tree, platzwart_core::ALL), top)
+    }
+
+    /// Describes `top` (no icons: nothing asked of the system).
+    fn describe(details: &Entity<DetailsPanel>, cx: &mut VisualTestContext, tree: &SharedTree, top: NodeId) {
+        details.update(cx, |d, cx| {
+            d.tree = Some(tree.clone());
+            d.show(Vec::new(), top, cx);
+        });
+    }
+
+    fn drawn(cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    /// Counted on a thread, and only once the panel is drawn – closed, it
+    /// counts nothing.
+    #[gpui_kit::test]
+    fn counts_on_a_thread_once_drawn(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tree, top) = tree("drawn");
+        // Closed: in no window, never drawn.
+        let closed = cx.new(DetailsPanel::new);
+        {
+            let empty = cx.add_empty_window();
+            describe(&closed, empty, &tree, top);
+            drawn(empty);
+            assert_eq!(closed.read_with(empty, |d, _| (d.counts, d.key.is_some())), (0, false), "a closed panel counts nothing");
+        }
+        // Open: counted as it is drawn – on a thread, so not at once.
+        let (open, cx) = cx.add_window_view(|_, cx| DetailsPanel::new(cx));
+        describe(&open, cx, &tree, top);
+        assert_eq!(open.read_with(cx, |d, _| (d.counts, d.key.is_some())), (1, false), "counting, not counted at once");
+        cx.run_until_parked();
+        assert_eq!(open.read_with(cx, |d, _| (d.counts, d.stats.files, d.stats.dirs)), (1, 3, 1));
+        // Asked for again: counted when drawn.
+        open.update(cx, |d, cx| d.want_count(cx));
+        drawn(cx);
+        assert_eq!(open.read_with(cx, |d, _| d.counts), 2, "counted when drawn");
+    }
+
+    /// Asked for the same again while it is counted (the tree changed), the
+    /// count is not dropped – while a scan runs none would ever be done –,
+    /// but counted anew after.
+    #[gpui_kit::test]
+    fn the_same_count_is_waited_for(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tree, top) = tree("again");
+        let (open, cx) = cx.add_window_view(|_, cx| DetailsPanel::new(cx));
+        // Drawn: being counted. Then the same again.
+        describe(&open, cx, &tree, top);
+        open.update(cx, |d, cx| d.count_now(cx));
+        assert_eq!(open.read_with(cx, |d, _| d.counts), 1, "the second waits");
+        drawn(cx);
+        drawn(cx);
+        assert_eq!(open.read_with(cx, |d, _| (d.counts, d.stats.files)), (2, 3), "then counted anew");
     }
 }
