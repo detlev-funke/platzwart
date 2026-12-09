@@ -156,13 +156,35 @@ impl Platzwart {
         editing || (window.focused(cx).is_some() && !in_lists)
     }
 
-    /// Undoes the last file operation.
+    /// Undoes the last file operation – on a thread: it puts back or takes
+    /// away what was done, perhaps thousands of entries. One at a time.
     pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.undoing {
+            return;
+        }
         let Some((label, entry)) = self.history.pop() else {
             self.message = Some(tr!("Nothing to undo").into());
             return cx.notify();
         };
-        match undo::reverse(&entry) {
+        self.history.undoing = true;
+        let work = cx.background_executor().spawn(async move {
+            let reversed = undo::reverse(&entry);
+            (entry, reversed)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (entry, reversed) = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.history.undoing = false;
+                this.undone(label, entry, reversed, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// An undo is done: shown, and what is left of it kept.
+    fn undone(&mut self, label: String, entry: undo::Entry, reversed: Result<undo::Reversed, String>, window: &mut Window, cx: &mut Context<Self>) {
+        match reversed {
             Ok(reversed) => {
                 self.message = Some(tr!("Undone: {action}", action = label).into());
                 self.show_change(reversed.change, cx);
@@ -193,15 +215,19 @@ impl Platzwart {
     pub(super) fn move_back(&mut self, label: String, pairs: Vec<(PathBuf, PathBuf)>, cx: &mut Context<Self>) {
         use platzwart_shell::{FileOp, OpUi};
         let ui = if cfg!(test) { OpUi::Silent } else { OpUi::Explorer };
-        // Only what is there: the shell does nothing at all if one is not.
-        let there: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(at, _)| std::fs::symlink_metadata(at).is_ok()).cloned().collect();
-        let work = cx.background_executor().spawn(async move { platzwart_shell::file_operation_each(FileOp::Move, &there, ui) });
+        // On the thread, looking on disk too: each one, before and after.
+        let work = cx.background_executor().spawn(async move {
+            // Only what is there: the shell does nothing at all if one is not.
+            let there: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(at, _)| std::fs::symlink_metadata(at).is_ok()).cloned().collect();
+            let result = platzwart_shell::file_operation_each(FileOp::Move, &there, ui);
+            // Gone: no longer where it was moved, and back where it was.
+            let gone = |at: &PathBuf, to: &PathBuf| std::fs::symlink_metadata(at).is_err() && std::fs::symlink_metadata(to).is_ok();
+            let (back, left): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(at, to)| gone(at, to));
+            (result, back, left)
+        });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (result, back, left) = work.await;
             this.update(cx, |this, cx| {
-                // Gone: no longer where it was moved, and back where it was.
-                let gone = |at: &PathBuf, to: &PathBuf| std::fs::symlink_metadata(at).is_err() && std::fs::symlink_metadata(to).is_ok();
-                let (back, left): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(at, to)| gone(at, to));
                 this.show_change(OwnChange::moved(&back, &[]), cx);
                 if !left.is_empty() {
                     let error = match result {
@@ -231,13 +257,19 @@ impl Platzwart {
             })
             .collect();
         let place = move |window: &mut Window, cx: &mut App| {
-            let placed = platzwart_core::rename::place_numbered(&taken);
-            weak.update(cx, |this, cx| {
-                this.show_change(OwnChange::moved(&placed, &[]), cx);
-                this.message = Some(trn!(placed.len(), "{n} entry placed with a number", "{n} entries placed with a number").into());
-                cx.notify();
+            // On a thread: it moves them, looking for free names on disk.
+            let (taken, weak) = (taken.clone(), weak.clone());
+            let work = cx.background_executor().spawn(async move { platzwart_core::rename::place_numbered(&taken) });
+            cx.spawn(async move |cx| {
+                let placed = work.await;
+                weak.update(cx, |this, cx| {
+                    this.show_change(OwnChange::moved(&placed, &[]), cx);
+                    this.message = Some(trn!(placed.len(), "{n} entry placed with a number", "{n} entries placed with a number").into());
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
+            .detach();
             window.close_dialog(cx);
         };
         let choices = Choices::new(vec![Choice::cancel(tr!("Leave them")), Choice::new(tr!("Place with a number"), Kind::Plain, place)], 1, cx);

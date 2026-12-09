@@ -254,6 +254,11 @@ in the file properties of `platzwart.exe`.
   number"; the buttons wait meanwhile. While searching, a folder
   selected stands for its matches – those were looked for once for each
   folder selected, now once in all.
+- **Undo beside the window:** Ctrl+Z puts back or takes away what was
+  done on a thread – a copy of thousands of files went to the Recycle
+  Bin in the window –, one undo at a time. Moving back to another drive
+  looks on disk for each entry on its thread too, and "Place with a
+  number" after an undo moves them there.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

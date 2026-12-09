@@ -27,6 +27,8 @@ pub enum Entry {
 #[derive(Default)]
 pub struct History {
     done: Vec<(String, Entry)>,
+    /// An undo is being done (on a thread): the next waits for it.
+    pub undoing: bool,
 }
 
 impl History {

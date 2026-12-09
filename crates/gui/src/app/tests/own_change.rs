@@ -318,6 +318,8 @@ fn an_undo_that_fails_stays(cx: &mut TestAppContext) {
     let pairs = vec![(root.join("a.txt"), root.join("Unter/a.txt")), (root.join("b.txt"), root.join("Unter/b.txt"))];
     app.update(cx, |app, _| app.history.push("Move".into(), crate::undo::moved(pairs)));
     app.update_in(cx, |app, window, cx| app.undo_last(window, cx));
+    assert!(!root.join("b.txt").exists(), "undone on a thread: not yet");
+    cx.run_until_parked();
     assert!(root.join("b.txt").is_file());
     let message = app.read_with(cx, |app, _| app.message.as_ref().map(|m| m.to_string())).unwrap_or_default();
     assert!(message.contains("a.txt"), "{message}");
