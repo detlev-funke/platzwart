@@ -263,11 +263,12 @@ pub fn xdg_user_dirs(text: &str, home: &Path) -> Vec<(String, PathBuf)> {
 /// nothing is counted twice. Network and optical drives are left out, and
 /// every volume is scanned under one name only.
 pub fn scan_roots() -> (Vec<ScanRoot>, Vec<PathBuf>) {
-    let roots = drives()
-        .into_iter()
-        .filter(DriveInfo::scanned)
-        .map(|d| ScanRoot { path: d.root, label: d.label })
-        .collect();
+    scan_roots_of(&drives())
+}
+
+/// [`scan_roots`] of `drives` asked for already.
+pub fn scan_roots_of(drives: &[DriveInfo]) -> (Vec<ScanRoot>, Vec<PathBuf>) {
+    let roots = drives.iter().filter(|d| d.scanned()).map(|d| ScanRoot { path: d.root.clone(), label: d.label.clone() }).collect();
     (roots, platform::excluded())
 }
 

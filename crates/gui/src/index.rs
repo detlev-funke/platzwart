@@ -51,6 +51,8 @@ pub struct Index {
     /// A thread taking note of the file lists in the tree read.
     learning: Option<Task<()>>,
     _ticker: Task<()>,
+    /// Asking the drives before the scan of all of them.
+    asking: Option<Task<()>>,
 }
 
 /// While it lives, what scans and other programs bring waits (see
@@ -113,6 +115,7 @@ impl Index {
             network: Network::new(),
             follow: Follow::new(),
             _ticker: ticker,
+            asking: None,
         };
         // Tests give a tree of their own (see `replace`).
         if !cfg!(test) {
@@ -188,15 +191,32 @@ impl Index {
 
     /// Reads all drives anew, into a new tree.
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
+        self.start_scan_with(Drives::ask, cx);
+    }
+
+    /// What the drives are is asked on a thread (`ask`) – each one, a
+    /// network drive that is not there perhaps for seconds –; the scan
+    /// starts once they answered, the tree there was stays meanwhile.
+    fn start_scan_with(&mut self, ask: impl FnOnce() -> Drives + Send + 'static, cx: &mut Context<Self>) {
         if let Some(scanner) = self.main_scan.take() {
             scanner.cancel();
         }
-        self.drives = browse::drives();
-        let (roots, excluded) = browse::scan_roots();
+        let asked = cx.background_executor().spawn(async move { ask() });
+        self.asking = Some(cx.spawn(async move |this, cx| {
+            let drives = asked.await;
+            this.update(cx, |index, cx| {
+                index.asking = None;
+                index.scan(drives, cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the drives as they answered, into a new tree.
+    fn scan(&mut self, drives: Drives, cx: &mut Context<Self>) {
+        let Drives { all, roots, excluded, on_demand, whole, checked } = drives;
+        self.drives = all;
         self.scanned_drives = roots.len();
-        // Network drives and the network: read when opened.
-        let on_demand = browse::on_demand_roots(&self.drives);
-        let (whole, checked): (Vec<PathBuf>, Vec<PathBuf>) = roots.iter().map(|root| root.path.clone()).partition(|root| browse::watch_whole(root));
         let (tree, scanner) = scan::start_with(roots, on_demand, excluded.clone());
         self.replace(tree, cx);
         self.main_scan = Some(scanner);
@@ -222,6 +242,7 @@ impl Index {
     }
 
     pub fn cancel_scan(&mut self) {
+        self.asking = None;
         if let Some(scanner) = self.main_scan.take() {
             scanner.cancel();
             self.scan_time = Some(scanner.elapsed());
@@ -364,9 +385,9 @@ impl Index {
         self.drain(cx);
     }
 
-    /// Scans running (also of single folders).
+    /// Scans running (also of single folders; the drives asked before).
     pub fn busy(&self) -> bool {
-        self.main_scan.is_some() || !self.rescans.is_empty() || self.network.busy()
+        self.main_scan.is_some() || self.asking.is_some() || !self.rescans.is_empty() || self.network.busy()
     }
 
     /// How long the scan of all drives has been running, while it does.
@@ -386,5 +407,64 @@ impl Index {
 
     pub fn drives(&self) -> &[DriveInfo] {
         &self.drives
+    }
+}
+
+/// What the drives told: all of them, those scanned (and what the scan
+/// leaves out), those read when opened (network drives, the network), and
+/// of those scanned which are watched whole and which compared.
+struct Drives {
+    all: Vec<DriveInfo>,
+    roots: Vec<scan::ScanRoot>,
+    excluded: Vec<PathBuf>,
+    on_demand: Vec<scan::OnDemandRoot>,
+    whole: Vec<PathBuf>,
+    checked: Vec<PathBuf>,
+}
+
+impl Drives {
+    /// Asks the system, each drive once.
+    fn ask() -> Self {
+        let all = browse::drives();
+        let (roots, excluded) = browse::scan_roots_of(&all);
+        let on_demand = browse::on_demand_roots(&all);
+        let (whole, checked) = roots.iter().map(|root| root.path.clone()).partition(|root| browse::watch_whole(root));
+        Self { all, roots, excluded, on_demand, whole, checked }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drives, Index};
+    use platzwart_core::scan::ScanRoot;
+
+    /// What the drives are is asked on a thread: the scan of all drives
+    /// starts once they answered, the tree there was stays meanwhile.
+    #[gpui_kit::test]
+    fn the_drives_are_asked_on_a_thread(cx: &mut gpui_kit::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("platzwart-drives-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let index = cx.update(Index::shared);
+        let before = index.read_with(cx, |index, _| index.tree.key());
+        let ask = {
+            let root = root.clone();
+            move || Drives {
+                all: Vec::new(),
+                roots: vec![ScanRoot { path: root, label: "Test".into() }],
+                excluded: Vec::new(),
+                on_demand: Vec::new(),
+                whole: Vec::new(),
+                checked: Vec::new(),
+            }
+        };
+        index.update(cx, |index, cx| index.start_scan_with(ask, cx));
+        assert_eq!(index.read_with(cx, |index, _| index.tree.key()), before, "not yet: asked on a thread");
+        assert!(index.read_with(cx, |index, _| index.busy()), "busy meanwhile");
+        cx.run_until_parked();
+        assert_ne!(index.read_with(cx, |index, _| index.tree.key()), before, "then a new tree");
+        assert_eq!(index.read_with(cx, |index, _| index.scanned_drives()), 1);
+        index.update(cx, |index, _| index.cancel_scan());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

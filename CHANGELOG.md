@@ -328,6 +328,11 @@ in the file properties of `platzwart.exe`.
   lost all folders read. Which folders those are is now gathered by the
   thread that compares them, not in the window before it starts – below
   the top of a drive, very many.
+- **The drives asked beside the window:** At the start and when all
+  drives are read anew (F5 on "This PC"), what drives there are, how big
+  and which can be watched is asked on a thread – a network drive that is
+  not there can take seconds to answer –, and only once, not twice; the
+  scan starts once they answered.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
