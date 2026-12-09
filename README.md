@@ -120,6 +120,9 @@ cargo run --release --manifest-path tools/make-icon/Cargo.toml   # re-render the
 cargo run --manifest-path tools/notices/Cargo.toml   # update THIRD-PARTY-NOTICES.txt
 ```
 
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs clippy and the
+tests on Windows and Linux for every push to `main` and every pull request.
+
 ## Versions and releases
 
 A version is named by the date and time it is made, as `YYYY.MMDD.HHMM`

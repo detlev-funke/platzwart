@@ -92,6 +92,8 @@ in the file properties of `platzwart.exe`.
   Fedora 40 and later). The window carries the id `platzwart`, so the
   desktop shows it with its icon and the menu entry. The third-party
   notices now list the crates of the Linux build too.
+- **Checks on every push:** A workflow runs clippy and all tests on
+  Windows and Linux for each push to `main` and each pull request.
 
 ### Changed
 
