@@ -287,6 +287,10 @@ in the file properties of `platzwart.exe`.
   would go – while searching or with exclusions: only what is shown – is
   gone through on a thread (a big folder holds very many); the question
   comes once that is done.
+- **What goes into an archive counted beside the window:** The dialog
+  for packing opens at once; the files that go in (without what the
+  exclusions leave out) are counted on a thread, and the line saying how
+  many shows once they are.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

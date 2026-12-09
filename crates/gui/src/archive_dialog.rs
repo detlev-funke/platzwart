@@ -190,7 +190,9 @@ pub struct ArchiveForm {
     tree: SharedTree,
     nodes: Vec<NodeId>,
     /// Files and bytes that go into the archive with the exclusions.
-    totals: (u64, u64),
+    totals: Option<(u64, u64)>,
+    /// The thread counting them.
+    _counting: Option<Task<()>>,
 }
 
 impl ArchiveForm {
@@ -236,9 +238,10 @@ impl ArchiveForm {
             error: None,
             tree,
             nodes,
-            totals: (0, 0),
+            totals: None,
+            _counting: None,
         };
-        form.recount();
+        form.recount(cx);
         form.reload_keys(cx);
         form
     }
@@ -352,25 +355,36 @@ impl ArchiveForm {
     }
 
     /// Counts what the archive will hold: the selection without what the
-    /// exclusions leave out (as far as it is scanned).
-    fn recount(&mut self) {
-        let matcher = self.exclusions.matcher();
-        let tree = self.tree.borrow();
-        let (mut files, mut bytes) = (0u64, 0u64);
-        let mut stack = self.nodes.clone();
-        while let Some(id) = stack.pop() {
-            let node = tree.node(id);
-            if node.removed || matcher.excludes(tree.name(id), node.is_dir(), node.size) {
-                continue;
+    /// exclusions leave out (as far as it is scanned) – on a thread, it goes
+    /// through all of it; told once counted.
+    fn recount(&mut self, cx: &mut Context<Self>) {
+        let (matcher, tree, nodes) = (self.exclusions.matcher(), self.tree.handle(), self.nodes.clone());
+        let work = cx.background_executor().spawn(async move {
+            let tree = tree.view();
+            let (mut files, mut bytes) = (0u64, 0u64);
+            let mut stack = nodes;
+            while let Some(id) = stack.pop() {
+                let node = tree.node(id);
+                if node.removed || matcher.excludes(tree.name(id), node.is_dir(), node.size) {
+                    continue;
+                }
+                if node.is_dir() {
+                    stack.extend(node.children());
+                } else {
+                    files += 1;
+                    bytes += node.size;
+                }
             }
-            if node.is_dir() {
-                stack.extend(node.children());
-            } else {
-                files += 1;
-                bytes += node.size;
-            }
-        }
-        self.totals = (files, bytes);
+            (files, bytes)
+        });
+        self._counting = Some(cx.spawn(async move |this, cx| {
+            let totals = work.await;
+            this.update(cx, |this, cx| {
+                this.totals = Some(totals);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
@@ -391,12 +405,14 @@ impl Render for ArchiveForm {
         v_flex()
             .gap_3()
             .child(div().text_sm().child(summary))
-            .child(div().text_sm().text_color(theme.primary).child(trn!(
-                self.totals.0,
-                "Goes into the archive: {n} file, {size}",
-                "Goes into the archive: {n} files, {size}",
-                size = format::bytes(self.totals.1),
-            )))
+            .children(self.totals.map(|(files, bytes)| {
+                div().text_sm().text_color(theme.primary).child(trn!(
+                    files,
+                    "Goes into the archive: {n} file, {size}",
+                    "Goes into the archive: {n} files, {size}",
+                    size = format::bytes(bytes),
+                ))
+            }))
             .child(v_flex().gap_1().child(label(tr!("Format"))).child(h_flex().gap_1().children(FORMATS.iter().map(|&(format, name)| {
                 Button::new(name)
                     .small()
@@ -635,6 +651,30 @@ mod tests {
     use platzwart_archive::{ArchiveSpec, Format, Progress};
     use platzwart_core::FsTree;
     use platzwart_core::search::Exclusions;
+
+    /// What goes into the archive is counted on a thread – it goes through
+    /// all that is selected –, shown once counted.
+    #[gpui_kit::test]
+    fn what_goes_in_is_counted_on_a_thread(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-archive-count-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ordner")).unwrap();
+        std::fs::write(dir.join("a.txt"), "Hallo").unwrap();
+        std::fs::write(dir.join("ordner").join("b.txt"), "abc").unwrap();
+        let scanned = platzwart_core::scan(&dir).unwrap();
+        let nodes = vec![scanned.find_path(&dir.join("a.txt")).unwrap(), scanned.find_path(&dir.join("ordner")).unwrap()];
+        let tree = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
+        let cx = cx.add_empty_window();
+        let entries = vec![dir.join("a.txt"), dir.join("ordner")];
+        let form = cx.update(|window, cx| {
+            cx.new(|cx| ArchiveForm::new(entries, 8, &Exclusions::default(), tree.clone(), nodes, window, cx))
+        });
+        assert_eq!(form.read_with(cx, |f, _| f.totals), None, "not yet");
+        cx.run_until_parked();
+        assert_eq!(form.read_with(cx, |f, _| f.totals), Some((2, 8)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Passwords must match and be long enough; keys must be chosen.
     #[gpui_kit::test]
