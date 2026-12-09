@@ -314,6 +314,10 @@ in the file properties of `platzwart.exe`.
 - **What a photo tells: its date looked at beside the window:** When the
   photo shown in full screen was last written – what it tells is kept
   by it – is looked at on a thread; the info shows a moment later.
+- **Fitting a column to a long list beside the window:** A double-click
+  on the border after a title measures every text of the column; from
+  2,000 rows that is done on a thread (with a text system of its own),
+  and the column fits once it is.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

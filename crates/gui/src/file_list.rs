@@ -125,6 +125,10 @@ struct SortOrder {
 /// How a folder without a sort order of its own is sorted.
 const DEFAULT_SORT: SortOrder = SortOrder { col: Col::Name, descending: false };
 
+/// From how many rows a column's texts are measured on a thread (see
+/// `fit_column`).
+const FIT_THREAD_FROM: usize = 2_000;
+
 /// Marking a range by dragging from outside the names.
 struct Marquee {
     /// The row it started on; `None`: the empty area below the last row.
@@ -199,6 +203,15 @@ pub struct FileList {
     view_of: Option<PathBuf>,
     /// How wide texts are drawn here (fitting a column to its content).
     measure: column_fit::Measure,
+    /// From how many rows a column is measured on a thread: shaping each
+    /// text holds the window a while (100,000 rows: seconds).
+    fit_thread_from: usize,
+    /// Measuring a column on a thread; what it found, for `fit_column`.
+    fitting: Option<Task<()>>,
+    fitted: Option<(Col, Pixels)>,
+    /// How often a thread measured (tests).
+    #[cfg(test)]
+    fits_on_thread: usize,
     hidden_cols: HashSet<Col>,
     /// The order of the columns in a folder and in a flat list; moving a
     /// column title changes it.
@@ -283,6 +296,11 @@ impl FileList {
             tiles: false,
             view_of: None,
             measure: column_fit::Measure::default(),
+            fit_thread_from: FIT_THREAD_FROM,
+            fitting: None,
+            fitted: None,
+            #[cfg(test)]
+            fits_on_thread: 0,
             hidden_cols: HIDDEN_AT_FIRST.iter().copied().collect(),
             folder_order: FOLDER_COLUMNS.to_vec(),
             flat_order: FLAT_COLUMNS.to_vec(),
@@ -965,6 +983,61 @@ impl FileList {
         ix
     }
 
+    /// What [`Self::fit_column`] measures of `col`: each entry's cell, as
+    /// `render_td` draws it.
+    fn cells_to_fit(&self, tree: &TreeView, col: Col, shape: &column_fit::Shape, cx: &mut Context<TableState<Self>>) -> Vec<column_fit::FitCell> {
+        use column_fit::{FitCell, FitText};
+        let rem = |rems: f32| shape.rems(rems);
+        let entries = self.rows.iter().filter_map(|row| match row {
+            Row::Entry(node) => Some(*node),
+            Row::Group { .. } => None,
+        });
+        let cells = entries.map(|node_id| {
+            let node = tree.node(node_id);
+            let text = self.text(tree, node_id, col);
+            match col {
+                Col::Name => {
+                    let suffix = match node.kind {
+                        NodeKind::Link => " ↗",
+                        _ if node.has_errors => " ⚠",
+                        _ => "",
+                    };
+                    // The icon, the name, the mark of a repository, the lists
+                    // it is on; indented under a date group.
+                    // The system's icon is 16 pixels, a symbol instead of it 0.875 rem.
+                    let icon = match self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node_id, false, cx)) {
+                        Some(_) => px(16.),
+                        None => rem(0.875),
+                    };
+                    let mut cell = FitCell::text(format!("{text}{suffix}"), false);
+                    cell.fixed = icon + rem(0.375);
+                    if node.repository {
+                        cell.fixed += rem(0.375) + rem(0.75);
+                    }
+                    let lists = if node.is_dir() { Vec::new() } else { crate::marks::lists_known(&tree.path(node_id)) };
+                    if !lists.is_empty() {
+                        cell.fixed += rem(0.375) + rem(0.125) * (lists.len() - 1) as f32;
+                        let badge = |text: String| FitText { text, size: Some(0.75), italic: false, add: rem(0.5), least: px(14.) };
+                        cell.texts.extend(lists.into_iter().map(badge));
+                    }
+                    if self.grouped {
+                        cell.fixed += px(14.);
+                    }
+                    cell
+                }
+                Col::Share => {
+                    let mut cell = FitCell::text(text, false);
+                    cell.fixed = px(50.) + rem(0.5);
+                    cell
+                }
+                Col::Size | Col::OnDisk | Col::Files => FitCell::text(text, node.is_dir() && !node.is_complete()),
+                Col::Modified => FitCell::text(text, node.is_dir()),
+                Col::Folder | Col::Type | Col::Created | Col::Taken | Col::Camera | Col::Dimensions => FitCell::text(text, false),
+            }
+        });
+        cells.collect()
+    }
+
     fn text(&self, tree: &TreeView, node: NodeId, col: Col) -> String {
         let n = tree.node(node);
         match col {
@@ -1457,64 +1530,54 @@ impl TableDelegate for FileList {
 
     /// Double-click on the border after a title: as wide as the widest of
     /// the column's cells – everything in it, not only the rows in view –
-    /// and its title, each as `render_td` and `render_th` draw them.
+    /// and its title, each as `render_td` and `render_th` draw them. Very
+    /// many rows are measured on a thread: the column fits once they are.
     fn fit_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
         let col = self.col_at(col_ix);
+        // What the thread found (below), handed to the table.
+        if let Some((fitted, width)) = self.fitted.take()
+            && fitted == col
+        {
+            return Some(width);
+        }
         let tree = self.tree.clone()?;
-        let tree = tree.borrow();
-        let measure = &self.measure;
-        let rem = |rems: f32| measure.rems(rems, window);
-        let cells = self.rows.iter().filter_map(|row| match row {
-            Row::Entry(node) => Some(*node),
-            Row::Group { .. } => None,
-        });
-        let cells = cells.map(|node_id| {
-            let node = tree.node(node_id);
-            let text = self.text(&tree, node_id, col);
-            match col {
-                Col::Name => {
-                    let suffix = match node.kind {
-                        NodeKind::Link => " ↗",
-                        _ if node.has_errors => " ⚠",
-                        _ => "",
-                    };
-                    // The icon, the name, the mark of a repository, the lists
-                    // it is on; indented under a date group.
-                    // The system's icon is 16 pixels, a symbol instead of it 0.875 rem.
-                    let icon = match self.icons.as_ref().and_then(|i| IconCache::for_node(i, &tree, node_id, false, cx)) {
-                        Some(_) => px(16.),
-                        None => rem(0.875),
-                    };
-                    let mut width = icon + rem(0.375) + measure.text(&format!("{text}{suffix}"), window);
-                    if node.repository {
-                        width += rem(0.375) + rem(0.75);
-                    }
-                    let lists = if node.is_dir() { Vec::new() } else { crate::marks::lists_known(&tree.path(node_id)) };
-                    if !lists.is_empty() {
-                        width += rem(0.375) + rem(0.125) * (lists.len() - 1) as f32;
-                        for list in &lists {
-                            width += (measure.styled(list, Some(0.75), false, window) + rem(0.5)).max(px(14.));
-                        }
-                    }
-                    if self.grouped {
-                        width += px(14.);
-                    }
-                    width
-                }
-                Col::Share => px(50.) + rem(0.5) + measure.text(&text, window),
-                Col::Size | Col::OnDisk | Col::Files => measure.styled(&text, None, node.is_dir() && !node.is_complete(), window),
-                Col::Modified => measure.styled(&text, None, node.is_dir(), window),
-                Col::Folder | Col::Type | Col::Created | Col::Taken | Col::Camera | Col::Dimensions => measure.text(&text, window),
-            }
-        });
-        let mut title = measure.text(col.title(), window);
+        let shape = self.measure.shape(window);
+        let cells = self.cells_to_fit(&tree.borrow(), col, &shape, cx);
+        let mut title = self.measure.text(col.title(), window);
         if self.value_filters.contains_key(&col) {
-            title += rem(0.25) + rem(0.75);
+            title += shape.rems(0.25) + shape.rems(0.75);
         }
         if col == self.sort.col {
-            title += measure.sort_arrow(window);
+            title += self.measure.sort_arrow(window);
         }
-        widest(cells.chain([title]))
+        if cells.len() < self.fit_thread_from {
+            let texts = window.text_system();
+            return widest(cells.iter().map(|cell| cell.width(&shape, texts)).chain([title]));
+        }
+        let text_system = cx.text_system().clone();
+        let work = cx.background_executor().spawn(async move {
+            let texts = WindowTextSystem::new(text_system);
+            widest(cells.iter().map(|cell| cell.width(&shape, &texts)).chain([title]))
+        });
+        self.fitting = Some(cx.spawn_in(window, async move |table, cx| {
+            let width = work.await;
+            table
+                .update_in(cx, |table, window, cx| {
+                    let list = table.delegate_mut();
+                    list.fitting = None;
+                    #[cfg(test)]
+                    {
+                        list.fits_on_thread += 1;
+                    }
+                    // Where the column is now (moved meanwhile?).
+                    let (Some(width), Some(col_ix)) = (width, list.columns().iter().position(|&c| c == col)) else { return };
+                    list.fitted = Some((col, width));
+                    table.fit_col(col_ix, window, cx);
+                    table.delegate_mut().fitted = None;
+                })
+                .ok();
+        }));
+        None
     }
 
     fn render_header(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
@@ -2286,7 +2349,10 @@ mod menu_tests {
             t.refresh(cx);
         });
         cx.run_until_parked();
+        // Very many rows (here: from one on) are measured on a thread.
+        table.update(cx, |t, _| t.delegate_mut().fit_thread_from = 1);
         let narrow = fit(cx);
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().fits_on_thread), 1, "on a thread");
         assert!(narrow < before, "narrower for short names: {narrow:?}");
         let room = border(cx) - cx.debug_bounds("name-0").unwrap().right();
         assert!((room - px(8.)).abs() <= px(1.), "the name still fits, just so: {room:?}");
