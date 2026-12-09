@@ -230,9 +230,9 @@ impl Platzwart {
     /// The views restricted to the matches: the folder tree, the treemap,
     /// the details and the lists – each list built once.
     fn show_matches(&mut self, hits: HashSet<NodeId>, visible: HashSet<NodeId>, matched: HashMap<NodeId, Matched>, cx: &mut Context<Self>) {
-        let (visible, matched) = (Rc::new(visible), Rc::new(matched));
+        let (visible, matched) = (Arc::new(visible), Arc::new(matched));
         self.folders.update(cx, |f, cx| f.set_filter(Some(visible.clone()), Some(matched.clone()), cx));
-        let matches = crate::model::Matches { hits: Rc::new(hits), matched: matched.clone() };
+        let matches = crate::model::Matches { hits: Arc::new(hits), matched: matched.clone() };
         self.treemap.update(cx, |t, cx| t.set_matches(Some(matches.clone()), cx));
         self.details.update(cx, |d, cx| d.set_matches(Some(matches), cx));
         let active = self.active;

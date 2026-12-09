@@ -432,8 +432,8 @@ impl Render for DetailsPanel {
 mod tests {
     use super::{count, files_below};
     use crate::model::Matches;
+    use std::sync::Arc;
     use platzwart_core::search::{self, Exclusions, Query, SearchOptions};
-    use std::rc::Rc;
 
     /// While searching, the figures and the split by type are of the
     /// matches only, and a type's table lists only matching files.
@@ -457,7 +457,7 @@ mod tests {
         let options = SearchOptions { extensions: search::type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let query = Query::new(&options).unwrap().unwrap();
         let hits = search::find_by_name(&tree.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
-        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&tree.view(platzwart_core::ALL), &hits)) };
+        let matches = Matches { hits: Arc::new(hits.iter().copied().collect()), matched: Arc::new(search::matched_below(&tree.view(platzwart_core::ALL), &hits)) };
         let found = count(&tree.view(platzwart_core::ALL), &[top], Some(&matches));
         assert_eq!((found.files, found.size), (3, 180));
         let on_disk = |path: &str| tree.node(tree.find_path(&root.join(path)).unwrap()).allocated;

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -77,14 +78,45 @@ const FLAT_COLUMNS: &[Col] = &[
 /// Columns that can be switched on, but are off until then.
 const HIDDEN_AT_FIRST: &[Col] = &[Col::Created, Col::Taken, Col::Camera, Col::Dimensions];
 
+mod build;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListMode {
     Folder(NodeId),
-    /// Search hits as one list.
-    Flat(Vec<NodeId>),
+    /// One list, without folders.
+    Flat(Flat),
 }
 
-#[derive(Clone, Copy)]
+/// What a flat list holds – worked out as the list is built (on a thread,
+/// if it is long).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Flat {
+    /// Every file below this folder (below the virtual root: on every drive).
+    Below(NodeId),
+    /// These (a search's matches) – those below the folder.
+    Given(Arc<Vec<NodeId>>, NodeId),
+}
+
+impl ListMode {
+    /// `entries` as one list.
+    #[cfg(test)]
+    pub fn flat(entries: Vec<NodeId>) -> Self {
+        ListMode::Flat(Flat::Given(Arc::new(entries), 0))
+    }
+
+    /// The same place shown – a folder, every file below one, matches
+    /// below one –, if maybe from other matches.
+    pub fn same_place(&self, other: &ListMode) -> bool {
+        match (self, other) {
+            (ListMode::Folder(a), ListMode::Folder(b)) => a == b,
+            (ListMode::Flat(Flat::Below(a)), ListMode::Flat(Flat::Below(b))) => a == b,
+            (ListMode::Flat(Flat::Given(_, a)), ListMode::Flat(Flat::Given(_, b))) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SortOrder {
     col: Col,
     descending: bool,
@@ -116,10 +148,10 @@ pub struct FileList {
     tree: Option<SharedTree>,
     mode: ListMode,
     /// While searching: only hits and folders containing hits.
-    filter: Option<Rc<HashSet<NodeId>>>,
+    filter: Option<Arc<HashSet<NodeId>>>,
     /// While searching: what of the matches lies below each folder – the
     /// "Files", "Size" and "Share" columns count only that then.
-    matched: Option<Rc<HashMap<NodeId, Matched>>>,
+    matched: Option<Arc<HashMap<NodeId, Matched>>>,
     /// All entries in display order (also those in collapsed groups).
     entries: Vec<NodeId>,
     rows: Vec<Row>,
@@ -167,6 +199,17 @@ pub struct FileList {
     /// The rubber band drawn while marking: where it started, where the
     /// pointer is (window coordinates).
     band: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Builds long lists on a thread (none: every list here).
+    builder: Option<build::Builder>,
+    /// A list being built on a thread.
+    building: Option<build::Building>,
+    /// Counts the builds on threads (to tell which came back).
+    builds: u64,
+    /// From how many entries on a list is built on a thread.
+    thread_from: usize,
+    /// What the rows shown were built from, and how long that took.
+    made_from: Option<build::Recipe>,
+    cost: Duration,
 }
 
 impl FileList {
@@ -206,6 +249,12 @@ impl FileList {
             press_handled: false,
             marquee: None,
             band: None,
+            builder: None,
+            building: None,
+            builds: 0,
+            thread_from: build::THREAD_FROM,
+            made_from: None,
+            cost: Duration::ZERO,
         }
     }
 
@@ -251,7 +300,9 @@ impl FileList {
     /// Switch mode. The caller must `refresh` the table, since the columns
     /// differ between folder and flat view.
     pub fn set_mode(&mut self, mode: ListMode) {
-        if mode != self.mode {
+        // Elsewhere: nothing selected. The same place with other matches:
+        // what is still there stays selected.
+        if !mode.same_place(&self.mode) {
             self.clear_selection();
         }
         self.mode = mode;
@@ -261,12 +312,12 @@ impl FileList {
 
     /// What a folder shows of its entries while searching (`None`: all).
     /// Takes effect with the next [`Self::rebuild`].
-    pub fn set_filter(&mut self, filter: Option<Rc<HashSet<NodeId>>>) {
+    pub fn set_filter(&mut self, filter: Option<Arc<HashSet<NodeId>>>) {
         self.filter = filter;
     }
 
     /// The matches below each folder while searching (`None`: all files count).
-    pub fn set_matched(&mut self, matched: Option<Rc<HashMap<NodeId, Matched>>>) {
+    pub fn set_matched(&mut self, matched: Option<Arc<HashMap<NodeId, Matched>>>) {
         self.matched = matched;
     }
 
@@ -287,11 +338,7 @@ impl FileList {
 
     /// The share of the parent's size, of what counts.
     fn share_of(&self, tree: &TreeView, id: NodeId) -> f64 {
-        if self.matched.is_none() {
-            return tree.share_of_parent(id);
-        }
-        let whole = tree.ancestors_and_self(id).nth(1).map_or(0, |parent| self.size_of(tree, parent));
-        if whole == 0 { 0.0 } else { self.size_of(tree, id) as f64 / whole as f64 }
+        share_counted(tree, id, self.matched.as_deref())
     }
 
     pub fn is_grouped(&self) -> bool {
@@ -412,84 +459,6 @@ impl FileList {
         match self.rows.get(row)? {
             Row::Entry(node) => Some(*node),
             Row::Group { .. } => None,
-        }
-    }
-
-    /// Re-read the rows from the (possibly grown) tree, sorted and grouped;
-    /// selected entries that are gone are dropped from the selection.
-    pub fn rebuild(&mut self) {
-        #[cfg(test)]
-        {
-            self.rebuilds += 1;
-        }
-        self.entries.clear();
-        self.rows.clear();
-        let Some(tree) = &self.tree else { return };
-        let tree = tree.borrow();
-        // Entries that moved when their folder was listed again (something
-        // new came): the list, its selection and cursor go with them.
-        let follow = |id: NodeId| tree.moved(id).unwrap_or(id);
-        if let ListMode::Folder(id) = &mut self.mode {
-            *id = follow(*id);
-        }
-        self.selection = self.selection.iter().map(|&n| follow(n)).collect();
-        self.cursor = self.cursor.map(follow);
-        self.anchor = self.anchor.map(follow);
-        match &self.mode {
-            ListMode::Folder(id) => {
-                let filter = self.filter.as_deref();
-                self.entries.extend(tree.live_children(*id).filter(|c| filter.is_none_or(|f| f.contains(c))))
-            }
-            ListMode::Flat(hits) => self.entries.extend(
-                hits.iter()
-                    .map(|&n| follow(n))
-                    .filter(|&n| !tree.ancestors_and_self(n).any(|a| tree.node(a).removed || tree.node(a).hidden)),
-            ),
-        }
-        self.unfiltered.clone_from(&self.entries);
-        if !self.value_filters.is_empty() {
-            let entries = std::mem::take(&mut self.entries);
-            self.entries = entries.into_iter().filter(|&n| self.passes_value_filters(&tree, n)).collect();
-        }
-        // Sorted by what photos tell: all of them are read (what is known sorts now).
-        if self.sort.col.is_photo() {
-            self.photo_generation = photos::generation();
-            for &node in &self.entries {
-                photos::want(&tree.path(node), tree.node(node).modified);
-            }
-        }
-        sort_rows(&tree, &mut self.entries, self.sort, self.matched.as_deref());
-
-        if self.grouped {
-            let today = chrono::Local::now().date_naive();
-            let groups: HashMap<NodeId, DateGroup> =
-                self.entries.iter().map(|&n| (n, DateGroup::of(model::recency(&tree, n), today))).collect();
-            // Stable: keeps the sort order inside each group.
-            self.entries.sort_by_key(|n| groups[n]);
-            if self.sort.col == Col::Modified && !self.sort.descending {
-                // Oldest first: groups in reverse, "Unknown" stays last.
-                self.entries.sort_by_key(|n| std::cmp::Reverse(groups[n] as u8 % DateGroup::Unknown as u8));
-            }
-            let mut start = 0;
-            while start < self.entries.len() {
-                let group = groups[&self.entries[start]];
-                let end = start + self.entries[start..].iter().take_while(|n| groups[n] == group).count();
-                let members = &self.entries[start..end];
-                let size = members.iter().map(|&n| self.size_of(&tree, n)).sum();
-                self.rows.push(Row::Group { group, count: members.len(), size });
-                if !self.collapsed.contains(&group) {
-                    self.rows.extend(members.iter().map(|&n| Row::Entry(n)));
-                }
-                start = end;
-            }
-        } else {
-            self.rows.extend(self.entries.iter().map(|&n| Row::Entry(n)));
-        }
-
-        let present: HashSet<NodeId> = self.entries.iter().copied().collect();
-        self.selection.retain(|n| present.contains(n));
-        if self.cursor.is_some_and(|c| !present.contains(&c)) {
-            self.cursor = None;
         }
     }
 
@@ -839,64 +808,9 @@ impl FileList {
         self.rebuild();
     }
 
-    /// The value a column filter compares: what the cell shows, coarsened
-    /// for sizes, dates and names so the values are worth choosing from.
+    /// See [`filter_value`].
     fn filter_value(&self, tree: &TreeView, node: NodeId, col: Col) -> String {
-        let n = tree.node(node);
-        match col {
-            Col::Name => tree
-                .display_name(node)
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default(),
-            Col::Folder => tree.path(n.parent).display().to_string(),
-            Col::Size => size_bucket(self.size_of(tree, node)),
-            Col::OnDisk => size_bucket(self.on_disk_of(tree, node)),
-            Col::Share => {
-                let share = self.share_of(tree, node);
-                match share {
-                    s if s >= 0.5 => "≥ 50 %",
-                    s if s >= 0.1 => "10 – 50 %",
-                    s if s >= 0.01 => "1 – 10 %",
-                    _ => "< 1 %",
-                }
-                .to_string()
-            }
-            Col::Type => model::type_name(tree, node),
-            Col::Modified => {
-                let today = chrono::Local::now().date_naive();
-                DateGroup::of(model::recency(tree, node), today).label().to_string()
-            }
-            Col::Created => {
-                let today = chrono::Local::now().date_naive();
-                DateGroup::of(n.created, today).label().to_string()
-            }
-            Col::Files if !n.is_dir() => tr!("File").to_string(),
-            Col::Files => count_bucket(self.files_of(tree, node)),
-            Col::Taken | Col::Camera | Col::Dimensions => {
-                let path = tree.path(node);
-                photos::want(&path, n.modified);
-                match photos::known(&path, n.modified) {
-                    None if platzwart_core::photo::is_photo(tree.name(node)) => "…".to_string(),
-                    None | Some(None) => "–".to_string(),
-                    Some(Some(photo)) => match col {
-                        Col::Taken => photo.taken.and_then(photos::timestamp).map_or_else(
-                            || "–".to_string(),
-                            |at| DateGroup::of(at, chrono::Local::now().date_naive()).label().to_string(),
-                        ),
-                        Col::Camera => photo.camera.clone().unwrap_or_else(|| "–".to_string()),
-                        _ => megapixel_bucket(&photo),
-                    },
-                }
-            }
-        }
-    }
-
-    fn passes_value_filters(&self, tree: &TreeView, node: NodeId) -> bool {
-        self.value_filters
-            .iter()
-            .all(|(&col, allowed)| allowed.contains(&self.filter_value(tree, node, col)))
+        filter_value(tree, node, col, self.matched.as_deref())
     }
 
     /// Counts the values of column `col` among `entries`, from `from` on,
@@ -1111,6 +1025,71 @@ fn on_disk_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId,
         Some(m) if node.is_dir() => m.get(&id).map_or(0, |m| m.allocated),
         _ => node.allocated,
     }
+}
+
+/// The value a column filter compares: what the cell shows, coarsened
+/// for sizes, dates and names so the values are worth choosing from. What
+/// photos tell only on the window's thread (see `photos`).
+fn filter_value(tree: &TreeView, node: NodeId, col: Col, matched: Option<&HashMap<NodeId, Matched>>) -> String {
+    let n = tree.node(node);
+    match col {
+        Col::Name => tree
+            .display_name(node)
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default(),
+        Col::Folder => tree.path(n.parent).display().to_string(),
+        Col::Size => size_bucket(size_counted(tree, node, matched)),
+        Col::OnDisk => size_bucket(on_disk_counted(tree, node, matched)),
+        Col::Share => {
+            let share = share_counted(tree, node, matched);
+            match share {
+                s if s >= 0.5 => "≥ 50 %",
+                s if s >= 0.1 => "10 – 50 %",
+                s if s >= 0.01 => "1 – 10 %",
+                _ => "< 1 %",
+            }
+            .to_string()
+        }
+        Col::Type => model::type_name(tree, node),
+        Col::Modified => {
+            let today = chrono::Local::now().date_naive();
+            DateGroup::of(model::recency(tree, node), today).label().to_string()
+        }
+        Col::Created => {
+            let today = chrono::Local::now().date_naive();
+            DateGroup::of(n.created, today).label().to_string()
+        }
+        Col::Files if !n.is_dir() => tr!("File").to_string(),
+        Col::Files => count_bucket(files_counted(tree, node, matched)),
+        Col::Taken | Col::Camera | Col::Dimensions => {
+            let path = tree.path(node);
+            photos::want(&path, n.modified);
+            match photos::known(&path, n.modified) {
+                None if platzwart_core::photo::is_photo(tree.name(node)) => "…".to_string(),
+                None | Some(None) => "–".to_string(),
+                Some(Some(photo)) => match col {
+                    Col::Taken => photo.taken.and_then(photos::timestamp).map_or_else(
+                        || "–".to_string(),
+                        |at| DateGroup::of(at, chrono::Local::now().date_naive()).label().to_string(),
+                    ),
+                    Col::Camera => photo.camera.clone().unwrap_or_else(|| "–".to_string()),
+                    _ => megapixel_bucket(&photo),
+                },
+            }
+        }
+    }
+}
+
+/// The share of the parent's size, of what counts: with `matched`, of
+/// the matches.
+fn share_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, Matched>>) -> f64 {
+    if matched.is_none() {
+        return tree.share_of_parent(id);
+    }
+    let whole = tree.ancestors_and_self(id).nth(1).map_or(0, |parent| size_counted(tree, parent, matched));
+    if whole == 0 { 0.0 } else { size_counted(tree, id, matched) as f64 / whole as f64 }
 }
 
 /// How long one step of counting a column's values may take.
@@ -1937,7 +1916,7 @@ mod tests {
         list.set_mode(ListMode::Folder(fotos));
         assert_eq!(view(&list), (true, true, Col::Size, false), "back: as chosen there");
 
-        list.set_mode(ListMode::Flat(vec![a]));
+        list.set_mode(ListMode::flat(vec![a]));
         assert_eq!(view(&list), (true, true, Col::Size, false), "a flat list starts from the folder's view");
         list.sort_by_title("Name");
         list.remember_sort();
@@ -2164,7 +2143,7 @@ mod menu_tests {
         // Only the short name left: narrower again.
         table.update(cx, |t, cx| {
             let a = tree.borrow().find_path(&Path::new(root).join("a.txt")).unwrap();
-            t.delegate_mut().set_mode(ListMode::Flat(vec![a]));
+            t.delegate_mut().set_mode(ListMode::flat(vec![a]));
             t.refresh(cx);
         });
         cx.run_until_parked();

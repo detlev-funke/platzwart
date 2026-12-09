@@ -1,7 +1,7 @@
 //! State shared by the views, drag payloads, and display helpers.
 
 use std::path::PathBuf;
-use std::sync::{RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, RwLockReadGuard, RwLockWriteGuard};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -85,8 +85,8 @@ impl TreeHandle {
 /// lies below each folder.
 #[derive(Clone)]
 pub struct Matches {
-    pub hits: Rc<std::collections::HashSet<NodeId>>,
-    pub matched: Rc<std::collections::HashMap<NodeId, platzwart_core::search::Matched>>,
+    pub hits: Arc<std::collections::HashSet<NodeId>>,
+    pub matched: Arc<std::collections::HashMap<NodeId, platzwart_core::search::Matched>>,
 }
 
 impl Matches {
@@ -96,7 +96,7 @@ impl Matches {
 
     /// Tells one search's matches from another's.
     pub fn key(&self) -> usize {
-        Rc::as_ptr(&self.matched) as usize
+        Arc::as_ptr(&self.matched) as usize
     }
 
     /// Whether `id` is a match or lies in a matching folder: it counts whole.

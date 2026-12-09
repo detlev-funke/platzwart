@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
@@ -297,10 +298,10 @@ pub struct FolderTree {
     /// their own place.
     subst_expanded: HashSet<(u8, NodeId)>,
     /// While searching: only folders on the way to a hit.
-    filter: Option<Rc<HashSet<NodeId>>>,
+    filter: Option<Arc<HashSet<NodeId>>>,
     /// While searching: what of the matches lies below each folder – the
     /// sizes shown are those then.
-    matched: Option<Rc<HashMap<NodeId, Matched>>>,
+    matched: Option<Arc<HashMap<NodeId, Matched>>>,
     rows: Vec<Row>,
     selected: Option<Selection>,
     menu_target: Option<Row>,
@@ -409,8 +410,8 @@ impl FolderTree {
     /// the size of the matches below it; or all, with their whole sizes.
     pub fn set_filter(
         &mut self,
-        filter: Option<Rc<HashSet<NodeId>>>,
-        matched: Option<Rc<HashMap<NodeId, Matched>>>,
+        filter: Option<Arc<HashSet<NodeId>>>,
+        matched: Option<Arc<HashMap<NodeId, Matched>>>,
         cx: &mut Context<Self>,
     ) {
         if let (Some(filter), Some(tree)) = (&filter, &self.tree) {
@@ -2063,7 +2064,7 @@ mod place_tests {
             let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
             let query = Query::new(&options).unwrap().unwrap();
             let hits = search::find_by_name(&data, top, &query, &Exclusions::default(), usize::MAX);
-            let matched = Rc::new(search::matched_below(&data, &hits));
+            let matched = std::sync::Arc::new(search::matched_below(&data, &hits));
             drop(data);
             t.set_filter(None, Some(matched), cx);
             t.set_order(by(SortBy::Size, true), cx);
@@ -2095,8 +2096,8 @@ mod place_tests {
         let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let query = Query::new(&options).unwrap().unwrap();
         let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
-        let visible = Rc::new(search::with_ancestors(&scanned.view(platzwart_core::ALL), &hits));
-        let matched = Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
+        let visible = std::sync::Arc::new(search::with_ancestors(&scanned.view(platzwart_core::ALL), &hits));
+        let matched = std::sync::Arc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
         let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
@@ -2143,7 +2144,7 @@ mod place_tests {
         let top = scanned.node(scanned.root()).first_child;
         let options = SearchOptions { extensions: type_group("code").unwrap().iter().map(|e| e.to_string()).collect(), ..Default::default() };
         let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &Query::new(&options).unwrap().unwrap(), &Exclusions::default(), usize::MAX);
-        let matched = Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
+        let matched = std::sync::Arc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits));
         let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));

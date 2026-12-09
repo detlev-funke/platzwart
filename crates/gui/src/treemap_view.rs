@@ -469,8 +469,8 @@ mod tests {
     use super::TreemapView;
     use crate::model::Matches;
     use gpui_kit::TestAppContext;
+    use std::sync::Arc;
     use platzwart_core::search::{self, Exclusions, Query, SearchOptions};
-    use std::rc::Rc;
 
     /// While searching the map draws only the matches (drawn in a window
     /// never shown), and everything again once the search ends.
@@ -489,7 +489,7 @@ mod tests {
         let top = scanned.node(scanned.root()).first_child;
         let query = Query::new(&SearchOptions { extensions: vec!["rs".into()], ..Default::default() }).unwrap().unwrap();
         let hits = search::find_by_name(&scanned.view(platzwart_core::ALL), top, &query, &Exclusions::default(), usize::MAX);
-        let matches = Matches { hits: Rc::new(hits.iter().copied().collect()), matched: Rc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits)) };
+        let matches = Matches { hits: Arc::new(hits.iter().copied().collect()), matched: Arc::new(search::matched_below(&scanned.view(platzwart_core::ALL), &hits)) };
         let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
 
         let (map, cx) = cx.add_window_view(|_, cx| TreemapView::new(cx));

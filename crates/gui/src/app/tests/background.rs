@@ -146,3 +146,62 @@ fn a_newer_search_replaces_one_running(cx: &mut TestAppContext) {
     assert_eq!(list(&app, &mut cx), (vec!["notiz.md".into()], 1), "only the newer one's matches were shown");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The active list's names in the order shown.
+fn order(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |app, cx| {
+        let tree = app.tree.clone().unwrap();
+        let tree = tree.borrow();
+        app.views[app.active].table.read(cx).delegate().entries().iter().map(|&n| tree.name(n).to_string()).collect()
+    })
+}
+
+/// Does `f` with the active list.
+fn with_list<R>(app: &Entity<Platzwart>, cx: &mut VisualTestContext, f: impl FnOnce(&mut crate::file_list::FileList) -> R) -> R {
+    app.update(cx, |app, cx| app.views[app.active].table.update(cx, |t, cx| {
+        let result = f(t.delegate_mut());
+        cx.notify();
+        result
+    }))
+}
+
+/// A long list is built on a thread (here: from three entries on). Shown
+/// flat, it is empty until it comes; sorted anew, it shows the old order
+/// until the new one comes.
+#[gpui_kit::test]
+fn a_long_list_is_built_on_a_thread(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "long", &["a.txt", "bb.txt", "ccc.txt"]);
+    with_list(&app, &mut cx, |list| list.build_on_threads_from(3));
+    count_from_zero(&app, &mut cx);
+    app.update(&mut cx, |app, cx| app.toggle_flat(cx));
+    assert_eq!(list(&app, &mut cx), (vec![], 1), "nothing yet: the folder's entries are not the flat list");
+    assert!(with_list(&app, &mut cx, |list| list.is_building()));
+    cx.run_until_parked();
+    assert_eq!(order(&app, &mut cx), ["a.txt", "bb.txt", "ccc.txt"], "every file below, by name");
+    assert!(!with_list(&app, &mut cx, |list| list.is_building()));
+    // Largest first (the contents are the names).
+    with_list(&app, &mut cx, |list| list.sort_by_title("Size"));
+    assert_eq!(order(&app, &mut cx), ["a.txt", "bb.txt", "ccc.txt"], "the old order meanwhile");
+    cx.run_until_parked();
+    assert_eq!(order(&app, &mut cx), ["ccc.txt", "bb.txt", "a.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Asked for again while it is built – the same list, from a changed tree
+/// –, a list is not dropped for the newer one (with a tree that keeps
+/// changing, none would ever be done): it is shown, then built anew.
+#[gpui_kit::test]
+fn a_list_being_built_is_built_again_after(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "again", &["a.txt", "bb.txt", "ccc.txt"]);
+    with_list(&app, &mut cx, |list| list.build_on_threads_from(3));
+    app.update(&mut cx, |app, cx| app.toggle_flat(cx));
+    cx.run_until_parked();
+    assert_eq!(with_list(&app, &mut cx, |list| list.thread_builds()), 1);
+    with_list(&app, &mut cx, |list| list.rebuild());
+    with_list(&app, &mut cx, |list| list.rebuild());
+    assert_eq!(with_list(&app, &mut cx, |list| list.thread_builds()), 2, "the second waits for the first");
+    cx.run_until_parked();
+    assert_eq!(with_list(&app, &mut cx, |list| list.thread_builds()), 3, "then built again");
+    assert_eq!(order(&app, &mut cx), ["a.txt", "bb.txt", "ccc.txt"]);
+    let _ = std::fs::remove_dir_all(&root);
+}

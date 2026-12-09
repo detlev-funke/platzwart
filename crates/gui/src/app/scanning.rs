@@ -160,7 +160,7 @@ impl Platzwart {
         // half, and never more often than ten times its own building time.
         let structure = tree.borrow().structure_version();
         if self.flat && self.search.is_none() && self.flat_built.as_ref().is_some_and(|built| built.stale(structure)) {
-            self.refresh_list(self.active, cx);
+            self.rebuild_list(self.active, cx);
         }
         // A search by name, too: what came is found, what went goes.
         self.follow_tree_in_search(&tree, cx);

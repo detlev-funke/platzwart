@@ -1377,7 +1377,7 @@ mod tests {
         cx.update(|_, cx| {
             table.update(cx, |t, cx| {
                 let apfel = t.delegate().entries()[0];
-                t.delegate_mut().set_mode(ListMode::Flat(vec![apfel]));
+                t.delegate_mut().set_mode(ListMode::flat(vec![apfel]));
                 t.delegate_mut().rebuild();
                 t.refresh(cx);
             })

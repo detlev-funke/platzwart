@@ -50,7 +50,7 @@ use crate::preview_panel::{PreviewEvent, PreviewPanel};
 use crate::remote_panel::RemotePanel;
 use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::handover::{self, Handover};
-use crate::file_list::{FileList, ListMode};
+use crate::file_list::{FileList, Flat, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};

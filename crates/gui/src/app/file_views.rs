@@ -13,7 +13,11 @@ impl Platzwart {
 
     /// Open another Files panel next to the others; it becomes active.
     pub(super) fn new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        let table = cx.new(|cx| TableState::new(FileList::new(), window, cx).row_selectable(false));
+        let table = cx.new(|cx| {
+            let mut list = FileList::new();
+            list.build_on_threads(cx);
+            TableState::new(list, window, cx).row_selectable(false)
+        });
         let panel = cx.new(|cx| FilesPanel::new(table.clone(), cx));
         let weak = cx.entity().downgrade();
         let panel_id = panel.entity_id();

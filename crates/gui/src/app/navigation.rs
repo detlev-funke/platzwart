@@ -634,7 +634,7 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         let Some(view) = self.views.get(ix) else { return };
         let started = std::time::Instant::now();
-        let mode = if self.flat { ListMode::Flat(self.flat_entries(&tree.borrow())) } else { ListMode::Folder(self.current) };
+        let mode = self.list_mode();
         view.table.update(cx, |t, cx| {
             let list = t.delegate_mut();
             let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
@@ -649,33 +649,25 @@ impl Platzwart {
             cx.notify();
         });
         if self.flat {
+            // A long list is built on a thread: what that took counts too.
             let structure = tree.borrow().structure_version();
-            self.flat_built = Some(Built::since(started, structure));
+            let mut built = Built::since(started, structure);
+            built.cost = built.cost.max(view.table.read(cx).delegate().build_cost());
+            self.flat_built = Some(built);
         }
     }
 
-    /// The entries of the flat list: the files below the folder shown, or
-    /// while searching the matches below it.
-    pub(super) fn flat_entries(&self, tree: &TreeView) -> Vec<NodeId> {
-        let current = self.current;
-        if let Some(active) = &self.search {
-            if current == tree.root() {
-                return active.hits.clone();
-            }
-            return active.hits.iter().copied().filter(|&n| tree.ancestors_and_self(n).any(|a| a == current)).collect();
+    /// What the active list shows: the folder (restricted to the matches
+    /// while searching), or – flat – the files below it (the matches below
+    /// it). Worked out as the list is built.
+    fn list_mode(&self) -> ListMode {
+        if !self.flat {
+            return ListMode::Folder(self.current);
         }
-        let mut files = Vec::new();
-        let mut stack = vec![current];
-        while let Some(id) = stack.pop() {
-            for child in tree.live_children(id) {
-                if tree.node(child).is_dir() {
-                    stack.push(child);
-                } else {
-                    files.push(child);
-                }
-            }
-        }
-        files
+        ListMode::Flat(match &self.search {
+            Some(active) => Flat::Given(Arc::new(active.hits.clone()), self.current),
+            None => Flat::Below(self.current),
+        })
     }
 
     pub(super) fn toggle_flat(&mut self, cx: &mut Context<Self>) {
