@@ -231,6 +231,7 @@ impl FileList {
         let Some(shared) = self.tree.clone() else {
             self.building = None;
             self.entries.clear();
+            self.listed += 1;
             self.rows.clear();
             return;
         };
@@ -278,12 +279,14 @@ impl FileList {
         if !self.made_from.as_ref().is_some_and(|made| made.mode.same_place(&recipe.mode)) {
             self.made_from = None;
             self.entries.clear();
+            self.listed += 1;
             self.unfiltered.clear();
             self.rows.clear();
             return;
         }
         let follow = |id: NodeId| tree.moved(id).unwrap_or(id);
         self.drag = None;
+        self.listed += 1;
         let entries = std::mem::take(&mut self.entries);
         self.entries = entries.into_iter().map(follow).filter(|&n| !tree.node(n).removed).collect();
         let rows = std::mem::take(&mut self.rows);
@@ -331,6 +334,7 @@ impl FileList {
         self.entries = made.entries;
         // In another order perhaps.
         self.drag = None;
+        self.listed += 1;
         self.unfiltered = made.unfiltered;
         self.rows = made.rows;
         if self.selection.iter().any(|n| !made.present.contains(n)) {

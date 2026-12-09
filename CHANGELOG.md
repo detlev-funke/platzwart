@@ -232,6 +232,11 @@ in the file properties of `platzwart.exe`.
   list selected, every selected row drawn put together the paths of all
   of them for dragging – each frame. What a drag takes is put together
   once for each selection now, the paths only once it is dragged.
+  The status bar's sizes (all entries, those selected) and the
+  selection in list order – asked for each frame and every few tenths
+  of a second – are worked out once for each list, selection and state
+  of the tree as well, no longer by going through the whole list each
+  time.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

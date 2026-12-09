@@ -48,23 +48,17 @@ impl Platzwart {
         if list.is_this_pc() {
             return trn!(self.drives.len(), "{n} drive", "{n} drives");
         }
-        let size_of = |nodes: &mut dyn Iterator<Item = NodeId>| nodes.map(|n| tree.node(n).size).sum::<u64>();
-        let selection = list.selection();
-        let items = trn!(
-            list.len(),
-            "{n} item ({size})",
-            "{n} items ({size})",
-            size = format::bytes(size_of(&mut list.entries().iter().copied()))
-        );
-        if selection.is_empty() {
+        let totals = list.totals(tree);
+        let items = trn!(list.len(), "{n} item ({size})", "{n} items ({size})", size = format::bytes(totals.size));
+        if totals.selected == 0 {
             items
         } else {
             trn!(
-                selection.len(),
+                totals.selected,
                 "{items} · {n} selected ({size})",
                 "{items} · {n} selected ({size})",
                 items = items,
-                size = format::bytes(size_of(&mut selection.iter().copied()))
+                size = format::bytes(totals.selected_size)
             )
         }
     }
@@ -400,8 +394,7 @@ impl Platzwart {
     /// selection, sorting, the view, more, and the details panel.
     pub(super) fn render_command_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
-        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
-        let first = selection.first().copied();
+        let first = self.table().and_then(|t| t.read(cx).delegate().selected().first().copied());
 
         let current = self.current;
         let in_folder = self.tree.as_ref().is_some_and(|t| current != t.borrow().root());

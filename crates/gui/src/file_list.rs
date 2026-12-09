@@ -134,6 +134,15 @@ struct Marquee {
     last: Option<NodeId>,
 }
 
+/// What the status bar tells of a list (see [`FileList::totals`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Totals {
+    /// The size of all entries.
+    pub size: u64,
+    pub selected: usize,
+    pub selected_size: u64,
+}
+
 /// The entries selected; counts its changes (every change goes through
 /// `DerefMut`).
 #[derive(Default)]
@@ -201,6 +210,16 @@ pub struct FileList {
     unfiltered: Vec<NodeId>,
     collapsed: HashSet<DateGroup>,
     selection: Selected,
+    /// Counts the changes of `entries` (see [`Self::selected`]).
+    listed: u64,
+    /// The selection in list order, and the changes of both then.
+    in_order: std::cell::RefCell<Option<((u64, u64), Arc<[NodeId]>)>>,
+    /// What [`Self::totals`] told, and the changes of the list, the
+    /// selection and the tree then.
+    totals: std::cell::RefCell<Option<((u64, u64, u64), Totals)>>,
+    /// How often those were worked out (tests).
+    #[cfg(test)]
+    totals_made: std::cell::Cell<usize>,
     /// Dragging the selection: what it drags, and the selection's changes
     /// and the tree's structure then (see [`Self::selection_drag`]).
     drag: Option<((u64, u64), DragEntries)>,
@@ -269,6 +288,11 @@ impl FileList {
             unfiltered: Vec::new(),
             collapsed: HashSet::new(),
             selection: Selected::default(),
+            listed: 0,
+            in_order: Default::default(),
+            totals: Default::default(),
+            #[cfg(test)]
+            totals_made: Default::default(),
             drag: None,
             #[cfg(test)]
             drags_made: 0,
@@ -502,7 +526,47 @@ impl FileList {
 
     /// Selected entries in display order.
     pub fn selection(&self) -> Vec<NodeId> {
-        self.entries.iter().copied().filter(|n| self.selection.contains(n)).collect()
+        self.selected().to_vec()
+    }
+
+    /// The entries selected, in list order: worked out once for each
+    /// selection and list – the window asks each frame and tick.
+    pub fn selected(&self) -> Arc<[NodeId]> {
+        let key = (self.selection.changes, self.listed);
+        let mut known = self.in_order.borrow_mut();
+        if let Some((made_for, nodes)) = &*known
+            && *made_for == key
+        {
+            return nodes.clone();
+        }
+        let nodes: Arc<[NodeId]> = self.entries.iter().copied().filter(|n| self.selection.contains(n)).collect();
+        *known = Some((key, nodes.clone()));
+        nodes
+    }
+
+    /// How big the entries are, all and those selected: worked out once
+    /// for each list, selection and state of the tree – the status bar
+    /// asks each frame.
+    pub fn totals(&self, tree: &TreeView) -> Totals {
+        let key = (self.selection.changes, self.listed, tree.version());
+        if let Some((made_for, totals)) = *self.totals.borrow()
+            && made_for == key
+        {
+            return totals;
+        }
+        let size = |nodes: &[NodeId]| nodes.iter().map(|&n| tree.node(n).size).sum::<u64>();
+        let selected = self.selected();
+        let totals = Totals { size: size(&self.entries), selected: selected.len(), selected_size: size(&selected) };
+        *self.totals.borrow_mut() = Some((key, totals));
+        #[cfg(test)]
+        self.totals_made.set(self.totals_made.get() + 1);
+        totals
+    }
+
+    /// How often [`Self::totals`] worked them out (tests).
+    #[cfg(test)]
+    pub fn totals_made(&self) -> usize {
+        self.totals_made.get()
     }
 
     /// What dragging the selection drags: made once for each selection –
@@ -2298,6 +2362,43 @@ mod drag_tests {
         });
         cx.run_until_parked();
         assert_eq!(made(cx), 3, "and another");
+    }
+
+    /// What the status bar tells – the size of all entries and of those
+    /// selected – and the selection in list order are worked out once for
+    /// each list and selection, not each time they are asked for.
+    #[test]
+    fn the_totals_are_worked_out_once() {
+        let dir = std::env::temp_dir().join(format!("platzwart-totals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "aa").unwrap();
+        std::fs::write(dir.join("b.txt"), "bbbb").unwrap();
+        let tree = platzwart_core::scan(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let folder = tree.node(tree.root()).first_child;
+        let shared = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let mut list = FileList::new();
+        list.set_tree(shared.clone());
+        list.set_mode(ListMode::Folder(folder));
+        list.rebuild();
+        let view = shared.borrow();
+        let all = list.totals(&view);
+        for _ in 0..3 {
+            assert_eq!(list.totals(&view), all);
+        }
+        assert_eq!(list.totals_made(), 1, "asked again and again");
+        let size = |n| view.node(n).size;
+        assert_eq!((all.size, all.selected, all.selected_size), (list.entries().iter().map(|&n| size(n)).sum(), 0, 0));
+        let b = list.entries().iter().copied().find(|&n| view.name(n) == "b.txt").unwrap();
+        list.select_only(b);
+        let one = list.totals(&view);
+        assert_eq!((one.size, one.selected, one.selected_size), (all.size, 1, size(b)));
+        assert_eq!(list.totals(&view), one);
+        assert_eq!(list.totals_made(), 2, "once for the new selection");
+        assert_eq!(*list.selected(), [b]);
+        list.select_all();
+        assert_eq!(list.selected().len(), 2);
     }
 }
 
