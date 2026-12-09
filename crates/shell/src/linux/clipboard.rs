@@ -5,9 +5,11 @@
 //! Wayland desktop the compositor hands it on to Wayland programs through
 //! XWayland, as it does for every X11 program.
 //!
-//! Without an X server (`DISPLAY` unset) the files stay on this process's
-//! own clipboard: a paste in Platzwart still finds them, other programs do
-//! not see them.
+//! Without an X server (`DISPLAY` unset) the same forms go through the
+//! compositor's data control where it has one (see `data_control.rs`:
+//! KDE Plasma, the wlroots desktops). Where neither is there the files stay
+//! on this process's own clipboard: a paste in Platzwart still finds them,
+//! other programs do not see them.
 
 use std::ffi::OsString;
 use std::io;
@@ -27,6 +29,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::data_control;
 use crate::{ClipboardFiles, ClipboardFormat, freedesktop};
 
 /// How long another program may take to answer.
@@ -244,6 +247,19 @@ impl Offer {
             text,
         }
     }
+
+    /// Every form by its name, for the Wayland clipboard.
+    fn forms(&self) -> data_control::Forms {
+        let forms = [
+            (freedesktop::GNOME_COPIED_FILES, &self.gnome),
+            (freedesktop::URI_LIST, &self.uri_list),
+            (freedesktop::KDE_CUT_SELECTION, &self.kde_cut),
+            ("text/plain;charset=utf-8", &self.text),
+            ("UTF8_STRING", &self.text),
+            ("text/plain", &self.text),
+        ];
+        forms.into_iter().map(|(name, bytes)| (name.to_owned(), bytes.clone())).collect()
+    }
 }
 
 pub(crate) fn copy_files_to_clipboard(paths: &[PathBuf], cut: bool) -> io::Result<()> {
@@ -266,22 +282,32 @@ pub(crate) fn copy_files_to_clipboard(paths: &[PathBuf], cut: bool) -> io::Resul
 /// Holds the clipboard for `files` and answers the programs that paste,
 /// until another program takes the clipboard over.
 fn serve(files: ClipboardFiles, generation: u64, ready: mpsc::Sender<()>) {
-    let Ok((x, time)) = take_clipboard() else {
-        // No X server: they stay on this process's own clipboard.
-        return;
-    };
-    let _ = ready.send(());
     let offer = Offer::new(&files);
-    loop {
-        match x.conn.wait_for_event() {
-            Ok(Event::SelectionRequest(request)) => {
-                if answer(&x, &offer, time, request).is_err() {
-                    break;
+    match take_clipboard() {
+        Ok((x, time)) => {
+            let _ = ready.send(());
+            loop {
+                match x.conn.wait_for_event() {
+                    Ok(Event::SelectionRequest(request)) => {
+                        if answer(&x, &offer, time, request).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Event::SelectionClear(clear)) if clear.selection == x.atoms.clipboard => break,
+                    Ok(_) => {}
+                    Err(_) => break,
                 }
             }
-            Ok(Event::SelectionClear(clear)) if clear.selection == x.atoms.clipboard => break,
-            Ok(_) => {}
-            Err(_) => break,
+        }
+        // No X server: the compositor's data control, where it has one.
+        Err(_) => {
+            let ready = || {
+                let _ = ready.send(());
+            };
+            if data_control::serve(offer.forms(), ready).is_err() {
+                // Neither: they stay on this process's own clipboard.
+                return;
+            }
         }
     }
     // Gone from the clipboard – unless something newer is there already.
@@ -347,21 +373,20 @@ pub(crate) fn files_from_clipboard() -> Option<ClipboardFiles> {
     if let Some(own) = own().as_ref() {
         return Some(own.files.clone());
     }
-    let x = X::connect().ok()?;
-    if !x.has_owner().ok()? {
-        return None;
-    }
-    let targets = x.targets().ok()?;
-    let a = &x.atoms;
-    let (cut, uris) = if targets.contains(&a.gnome) {
-        let bytes = x.convert(a.gnome, LIST_LIMIT).ok()??;
-        freedesktop::parse_gnome_copied_files(&String::from_utf8_lossy(&bytes))?
-    } else if targets.contains(&a.uri_list) {
-        let bytes = x.convert(a.uri_list, LIST_LIMIT).ok()??;
-        let cut = targets.contains(&a.kde_cut) && x.convert(a.kde_cut, 16).ok().flatten().is_some_and(|b| freedesktop::kde_cut(&b));
-        (cut, freedesktop::parse_uri_list(&String::from_utf8_lossy(&bytes)))
-    } else {
-        return None;
+    let (cut, uris) = match X::connect() {
+        Ok(x) => {
+            if !x.has_owner().ok()? {
+                return None;
+            }
+            let targets = x.targets().ok()?;
+            let a = &x.atoms;
+            let known = [(freedesktop::GNOME_COPIED_FILES, a.gnome), (freedesktop::URI_LIST, a.uri_list), (freedesktop::KDE_CUT_SELECTION, a.kde_cut)];
+            let offers: Vec<String> = known.iter().filter(|(_, atom)| targets.contains(atom)).map(|(name, _)| name.to_string()).collect();
+            let atom = |form: &str| known.iter().find(|(name, _)| *name == form).map(|(_, atom)| *atom);
+            freedesktop::clipboard_uris(&offers, |form| x.convert(atom(form)?, LIST_LIMIT).ok().flatten())?
+        }
+        // No X server: the compositor's data control, where it has one.
+        Err(_) => data_control::uris(LIST_LIMIT).ok()??,
     };
     // Only files on this computer (not `trash:///`, `sftp://` …).
     let paths: Vec<PathBuf> =
@@ -382,7 +407,7 @@ pub(crate) fn clipboard_sequence() -> u32 {
 }
 
 fn watch() -> io::Result<()> {
-    let x = X::connect()?;
+    let Ok(x) = X::connect() else { return data_control::watch(&changed) };
     x.conn.xfixes_query_version(5, 0).map_err(x11)?.reply().map_err(x11)?;
     let changes = SelectionEventMask::SET_SELECTION_OWNER | SelectionEventMask::SELECTION_WINDOW_DESTROY | SelectionEventMask::SELECTION_CLIENT_CLOSE;
     x.conn.xfixes_select_selection_input(x.window, x.atoms.clipboard, changes).map_err(x11)?;
@@ -395,7 +420,10 @@ fn watch() -> io::Result<()> {
 }
 
 pub(crate) fn clipboard_formats() -> io::Result<Vec<ClipboardFormat>> {
-    let x = X::connect()?;
+    let Ok(x) = X::connect() else {
+        let formats = data_control::formats()?;
+        return Ok(formats.into_iter().map(|(id, name)| ClipboardFormat { id, name, size: None }).collect());
+    };
     if !x.has_owner()? {
         return Ok(Vec::new());
     }
@@ -413,9 +441,11 @@ pub(crate) fn clipboard_formats() -> io::Result<Vec<ClipboardFormat>> {
 }
 
 pub(crate) fn clipboard_data(format: u32, limit: usize) -> io::Result<Vec<u8>> {
-    X::connect()?
-        .convert(format, limit)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the clipboard no longer holds this form"))
+    let data = match X::connect() {
+        Ok(x) => x.convert(format, limit)?,
+        Err(_) => data_control::data(format, limit)?,
+    };
+    data.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the clipboard no longer holds this form"))
 }
 
 pub(crate) fn clear_file_clipboard() -> io::Result<bool> {
@@ -424,8 +454,10 @@ pub(crate) fn clear_file_clipboard() -> io::Result<bool> {
         return Ok(false);
     }
     changed();
-    if let Ok(x) = X::connect() {
-        x.clear()?;
+    match X::connect() {
+        Ok(x) => x.clear()?,
+        // Without data control there is only our own, emptied above.
+        Err(_) => drop(data_control::clear()),
     }
     Ok(true)
 }

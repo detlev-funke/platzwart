@@ -12,6 +12,14 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Linux: the file clipboard without XWayland.** On a Wayland desktop
+  with no X server, files copied or cut in Platzwart reach the other
+  programs through the compositor's data control (ext-data-control,
+  else wlr-data-control: KDE Plasma, Sway, Hyprland and the other
+  wlroots desktops), in the forms the file managers use; files copied
+  there paste in Platzwart, the clipboard view lists its forms, and
+  changes are noticed. GNOME has no data control, but starts XWayland
+  for Platzwart, as before.
 - **Linux: thumbnails of videos and documents** no file manager has made
   yet are made now, as the desktops make them: by the thumbnailer service
   (tumbler, Xfce's) where it is there, else by the thumbnailers the

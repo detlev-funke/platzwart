@@ -7,6 +7,7 @@
 //! preview pane, the registry …) is [`crate::unsupported`]'s.
 
 mod clipboard;
+mod data_control;
 mod desktop;
 mod drag;
 mod icons;

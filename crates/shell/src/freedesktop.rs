@@ -106,6 +106,23 @@ pub(crate) fn kde_cut(text: &[u8]) -> bool {
     text.first() == Some(&b'1')
 }
 
+/// The files on a clipboard that offers the forms `offers`, each fetched
+/// by `fetch` when needed: whether they are cut, and their URIs. GNOME's
+/// form first, else the URI list (cut if Dolphin's mark says so); `None`
+/// without either.
+pub(crate) fn clipboard_uris(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<(bool, Vec<String>)> {
+    let has = |form: &str| offers.iter().any(|offer| offer == form);
+    if has(GNOME_COPIED_FILES) {
+        return parse_gnome_copied_files(&String::from_utf8_lossy(&fetch(GNOME_COPIED_FILES)?));
+    }
+    if !has(URI_LIST) {
+        return None;
+    }
+    let uris = parse_uri_list(&String::from_utf8_lossy(&fetch(URI_LIST)?));
+    let cut = has(KDE_CUT_SELECTION) && fetch(KDE_CUT_SELECTION).is_some_and(|mark| kde_cut(&mark));
+    Some((cut, uris))
+}
+
 /// `xdg-open` with `path`, started in its folder (a script with relative
 /// paths finds what lies next to it), quiet but for its errors.
 pub(crate) fn open_command(path: &Path) -> Command {
@@ -171,6 +188,39 @@ mod tests {
         assert_eq!(parse_gnome_copied_files("file:///a"), None);
         assert_eq!(parse_gnome_copied_files(""), None);
         assert!(kde_cut(b"1") && !kde_cut(b"0") && !kde_cut(b""));
+    }
+
+    /// A clipboard read as Nautilus, Dolphin and the rest fill it – over
+    /// X11 or Wayland alike –, fetching only the forms needed.
+    #[test]
+    fn files_on_a_clipboard() {
+        let read = |offers: &[&str], answers: &[(&str, &str)]| {
+            let offers: Vec<String> = offers.iter().map(|offer| offer.to_string()).collect();
+            let mut fetched = Vec::new();
+            let found = clipboard_uris(&offers, |form| {
+                fetched.push(form.to_string());
+                answers.iter().find(|(name, _)| *name == form).map(|(_, text)| text.as_bytes().to_vec())
+            });
+            (found, fetched)
+        };
+        let uris = vec!["file:///a".to_string(), "file:///b%20c".to_string()];
+        // Nautilus: its own form, which says cut or copy; the rest unasked.
+        let nautilus = [GNOME_COPIED_FILES, URI_LIST, "text/plain"];
+        let (found, fetched) = read(&nautilus, &[(GNOME_COPIED_FILES, "cut\nfile:///a\nfile:///b%20c"), (URI_LIST, "file:///x")]);
+        assert_eq!((found, fetched), (Some((true, uris.clone())), vec![GNOME_COPIED_FILES.to_string()]));
+        // Dolphin: the URI list, cut by its mark.
+        let dolphin = [URI_LIST, KDE_CUT_SELECTION, "text/plain"];
+        let (found, _) = read(&dolphin, &[(URI_LIST, "file:///a\r\nfile:///b%20c\r\n"), (KDE_CUT_SELECTION, "1")]);
+        assert_eq!(found, Some((true, uris.clone())));
+        let (found, _) = read(&dolphin, &[(URI_LIST, "file:///a\r\nfile:///b%20c\r\n"), (KDE_CUT_SELECTION, "0")]);
+        assert_eq!(found, Some((false, uris.clone())));
+        // A browser: a URI list, no mark – copied.
+        let (found, fetched) = read(&[URI_LIST], &[(URI_LIST, "file:///a\nfile:///b%20c")]);
+        assert_eq!((found, fetched), (Some((false, uris)), vec![URI_LIST.to_string()]), "no mark asked for that is not offered");
+        // Text only, or a form offered but not handed over: no files.
+        let (found, fetched) = read(&["text/plain", "UTF8_STRING"], &[]);
+        assert_eq!((found, fetched.len()), (None, 0));
+        assert_eq!(read(&[GNOME_COPIED_FILES], &[]).0, None);
     }
 
     /// xdg-open starts in the folder of what it opens (nothing is started
