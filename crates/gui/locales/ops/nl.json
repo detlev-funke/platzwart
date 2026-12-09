@@ -18,6 +18,7 @@
   "Include the path below {root}": "Pad onder {root} meenemen",
   "Rename": "Naam wijzigen",
   "“{name}” is no longer in the Recycle Bin": "‘{name}’ staat niet meer in de Prullenbak",
+  "“{name}” is no longer in the Trash": "‘{name}’ staat niet meer in de Prullenbak",
   "“{name}” stays: something is in it now": "‘{name}’ blijft: er zit nu iets in",
   "“{name}” stays: {error}": "‘{name}’ blijft: {error}",
   "Restoring from the Trash is not supported on this system": "Terugzetten uit de Prullenbak wordt op dit systeem niet ondersteund",

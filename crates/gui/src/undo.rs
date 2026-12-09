@@ -138,7 +138,8 @@ fn restore(paths: &[PathBuf], at: i64) -> Result<(), String> {
         let found = items.iter().position(|item| item.original_path() == *path && item.time_deleted >= at - 5);
         match found {
             Some(ix) => chosen.push(items.remove(ix)),
-            None => return Err(tr!("“{name}” is no longer in the Recycle Bin", name = path.display())),
+            None if cfg!(windows) => return Err(tr!("“{name}” is no longer in the Recycle Bin", name = path.display())),
+            None => return Err(tr!("“{name}” is no longer in the Trash", name = path.display())),
         }
     }
     trash::os_limited::restore_all(chosen).map_err(|e| e.to_string())

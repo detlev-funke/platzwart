@@ -108,7 +108,11 @@ fn features() -> [Feature; FEATURES] {
                 tr!("`Ctrl+C`, `Ctrl+X` and `Ctrl+V` work in the list and in the tree – and with Explorer, both ways."),
                 tr!("Dragging moves on the same drive and copies to another one; hold `Ctrl` to copy, `Shift` to move."),
                 tr!("What exclusions hide stays behind; the folders keep their structure."),
-                tr!("`Del` moves to the Recycle Bin, `Shift+Del` deletes for good."),
+                if cfg!(windows) {
+                    tr!("`Del` moves to the Recycle Bin, `Shift+Del` deletes for good.")
+                } else {
+                    tr!("`Del` moves to the Trash, `Shift+Del` deletes for good.")
+                },
                 tr!("`Ctrl+Z` undoes copying, moving, deleting and renaming."),
             ],
         },

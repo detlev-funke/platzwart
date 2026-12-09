@@ -148,19 +148,23 @@ pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -
             let whole = plan.entries == [*one];
             if !tree.node(*one).is_dir() {
                 lines.push(size);
-                if erase {
-                    tr!("Delete “{name}” for good?", name = name).to_string()
-                } else {
-                    tr!("Move “{name}” to the Recycle Bin?", name = name).to_string()
+                match erase {
+                    true => tr!("Delete “{name}” for good?", name = name).to_string(),
+                    false if cfg!(windows) => tr!("Move “{name}” to the Recycle Bin?", name = name).to_string(),
+                    false => tr!("Move “{name}” to the Trash?", name = name).to_string(),
                 }
             } else {
                 if plan.complete {
                     lines.push(trn!(plan.files, "{n} file · {size}", "{n} files · {size}", size = size));
                 }
                 match (whole, erase) {
-                    (true, false) => tr!("Move the folder “{name}” and everything in it to the Recycle Bin?", name = name).to_string(),
+                    (true, false) if cfg!(windows) => {
+                        tr!("Move the folder “{name}” and everything in it to the Recycle Bin?", name = name).to_string()
+                    }
+                    (true, false) => tr!("Move the folder “{name}” and everything in it to the Trash?", name = name).to_string(),
                     (true, true) => tr!("Delete the folder “{name}” and everything in it for good?", name = name).to_string(),
-                    (false, false) => tr!("Move what is shown of “{name}” to the Recycle Bin?", name = name).to_string(),
+                    (false, false) if cfg!(windows) => tr!("Move what is shown of “{name}” to the Recycle Bin?", name = name).to_string(),
+                    (false, false) => tr!("Move what is shown of “{name}” to the Trash?", name = name).to_string(),
                     (false, true) => tr!("Delete what is shown of “{name}” for good?", name = name).to_string(),
                 }
             }
@@ -177,10 +181,10 @@ pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -
             if plan.complete {
                 lines.push(tr!("Together {size}", size = size).to_string());
             }
-            if erase {
-                trn!(many.len(), "Delete {n} item for good?", "Delete {n} items for good?")
-            } else {
-                trn!(many.len(), "Move {n} item to the Recycle Bin?", "Move {n} items to the Recycle Bin?")
+            match erase {
+                true => trn!(many.len(), "Delete {n} item for good?", "Delete {n} items for good?"),
+                false if cfg!(windows) => trn!(many.len(), "Move {n} item to the Recycle Bin?", "Move {n} items to the Recycle Bin?"),
+                false => trn!(many.len(), "Move {n} item to the Trash?", "Move {n} items to the Trash?"),
             }
         }
     };
@@ -193,7 +197,7 @@ pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -
         )
     });
     let note = if erase {
-        Some(tr!("Past the Recycle Bin – this cannot be undone.").to_string())
+        Some(past_the_bin().to_string())
     } else {
         // Undo takes them back out of the Recycle Bin (not on macOS).
         cfg!(not(target_os = "macos")).then(|| tr!("Ctrl+Z brings it back.").to_string())
@@ -205,6 +209,12 @@ pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -
 /// comes, its ids then mean other entries.
 pub fn paths(tree: &TreeView, entries: &[NodeId]) -> Vec<PathBuf> {
     entries.iter().map(|&node| tree.path(node)).collect()
+}
+
+/// What "Delete for good" means: the bin as the system calls it – the
+/// Recycle Bin on Windows, the Trash elsewhere.
+fn past_the_bin() -> &'static str {
+    if cfg!(windows) { tr!("Past the Recycle Bin – this cannot be undone.") } else { tr!("Past the Trash – this cannot be undone.") }
 }
 
 /// Asks `question`; on yes `go` runs – told whether for good. Asked about
@@ -221,8 +231,9 @@ pub fn ask(question: Question, window: &mut Window, cx: &mut App, go: impl Fn(bo
     let choices = if question.erase {
         Choices::new(vec![cancel, for_good], 1, cx)
     } else {
-        let for_good = for_good.tooltip(tr!("Past the Recycle Bin – this cannot be undone.")).apart();
-        Choices::new(vec![for_good, cancel, Choice::new(tr!("Move to Recycle Bin"), Kind::Danger, action(false))], 2, cx)
+        let for_good = for_good.tooltip(past_the_bin()).apart();
+        let to_bin = if cfg!(windows) { tr!("Move to Recycle Bin") } else { tr!("Move to Trash") };
+        Choices::new(vec![for_good, cancel, Choice::new(to_bin, Kind::Danger, action(false))], 2, cx)
     };
     let buttons = choices.clone();
     window.open_alert_dialog(cx, move |alert, window, cx| {
@@ -272,6 +283,12 @@ mod tests {
         }
     }
 
+    /// `text` as this system says it: the Recycle Bin on Windows, the Trash
+    /// elsewhere.
+    fn bin(text: &str) -> String {
+        if cfg!(windows) { text.to_string() } else { text.replace("Recycle Bin", "Trash") }
+    }
+
     /// fotos/a.jpg (1000), fotos/2024/b.jpg (24), fotos/2024/c.log (500),
     /// fotos/cache/x.log (300), 0.txt … 6.txt (1 each).
     fn sample_tree() -> (platzwart_core::FsTree, std::path::PathBuf) {
@@ -299,7 +316,7 @@ mod tests {
 
         let file = [at("fotos/a.jpg")];
         let q = question(&tree.view(1), &file, &plan(&tree.view(1), &file, None, false), false);
-        assert_eq!(q.title, "Move “a.jpg” to the Recycle Bin?");
+        assert_eq!(q.title, bin("Move “a.jpg” to the Recycle Bin?"));
         assert_eq!(q.lines, [bytes(1000)]);
         assert_eq!(q.kept, None);
 
@@ -307,17 +324,17 @@ mod tests {
         let whole = plan(&tree.view(1), &folder, None, false);
         assert_eq!(whole.entries, folder, "the folder as one");
         let q = question(&tree.view(1), &folder, &whole, false);
-        assert_eq!(q.title, "Move the folder “fotos” and everything in it to the Recycle Bin?");
+        assert_eq!(q.title, bin("Move the folder “fotos” and everything in it to the Recycle Bin?"));
         assert_eq!(q.lines, [format!("4 files · {}", bytes(1824))]);
         let q = question(&tree.view(1), &folder, &whole, true);
         assert_eq!(q.title, "Delete the folder “fotos” and everything in it for good?");
-        assert_eq!(q.note.as_deref(), Some("Past the Recycle Bin – this cannot be undone."));
+        assert_eq!(q.note, Some(bin("Past the Recycle Bin – this cannot be undone.")));
         assert!(q.erase);
 
         let mut many: Vec<_> = (0..7).map(|ix| at(&format!("{ix}.txt"))).collect();
         many.insert(0, at("fotos"));
         let all = question(&tree.view(1), &many, &plan(&tree.view(1), &many, None, false), false);
-        assert_eq!(all.title, "Move 8 items to the Recycle Bin?");
+        assert_eq!(all.title, bin("Move 8 items to the Recycle Bin?"));
         assert_eq!(all.lines[0], "fotos/", "a folder with its slash");
         assert_eq!(all.lines.len(), 7, "five names, the rest counted, the total: {:?}", all.lines);
         assert_eq!(all.lines[5], "… and 3 more");
@@ -340,7 +357,7 @@ mod tests {
         assert_eq!(entries, expected, "only the pictures shown");
         assert_eq!((partial.files, partial.bytes, partial.kept_files, partial.kept_bytes), (2, 1024, 2, 800));
         let q = question(&tree.view(1), &folder, &partial, false);
-        assert_eq!(q.title, "Move what is shown of “fotos” to the Recycle Bin?");
+        assert_eq!(q.title, bin("Move what is shown of “fotos” to the Recycle Bin?"));
         assert_eq!(q.lines, [format!("2 files · {}", bytes(1024))]);
         assert_eq!(
             q.kept.as_deref(),

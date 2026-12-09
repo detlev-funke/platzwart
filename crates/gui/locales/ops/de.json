@@ -18,6 +18,7 @@
   "Include the path below {root}": "Pfad unterhalb von {root} einbeziehen",
   "Rename": "Umbenennen",
   "“{name}” is no longer in the Recycle Bin": "„{name}“ ist nicht mehr im Papierkorb",
+  "“{name}” is no longer in the Trash": "„{name}“ ist nicht mehr im Papierkorb",
   "“{name}” stays: something is in it now": "„{name}“ bleibt: inzwischen ist etwas darin",
   "“{name}” stays: {error}": "„{name}“ bleibt: {error}",
   "Restoring from the Trash is not supported on this system": "Wiederherstellen aus dem Papierkorb geht auf diesem System nicht",

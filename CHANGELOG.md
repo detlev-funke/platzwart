@@ -97,6 +97,10 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- **"Trash" on Linux and macOS:** The question before deleting, its
+  buttons, the toolbar, the messages and Undo name the bin as the system
+  does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
+  "Papelera de reciclaje" on Windows).
 - **New folders and files are named in the list, no dialog:** "New" (menu,
   Ctrl+Shift+N, Ctrl+Alt+N) makes the entry at once under a free name and
   edits its name in place, like Explorer – in the row, or in the tile.

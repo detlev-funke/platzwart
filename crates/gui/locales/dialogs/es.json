@@ -170,6 +170,7 @@
   "`Ctrl+C`, `Ctrl+X` and `Ctrl+V` work in the list and in the tree – and with Explorer, both ways.": "`Ctrl+C`, `Ctrl+X` y `Ctrl+V` funcionan en la lista y en el árbol, y con el Explorador en ambos sentidos.",
   "`Ctrl+Z` undoes copying, moving, deleting and renaming.": "`Ctrl+Z` deshace copiar, mover, eliminar y cambiar el nombre.",
   "`Del` moves to the Recycle Bin, `Shift+Del` deletes for good.": "`Supr` mueve a la Papelera de reciclaje, `Mayús+Supr` elimina definitivamente.",
+  "`Del` moves to the Trash, `Shift+Del` deletes for good.": "`Supr` mueve a la Papelera, `Mayús+Supr` elimina definitivamente.",
   "`Esc` turns search and filters off – `Esc` again brings them back.": "`Esc` desactiva la búsqueda y los filtros; `Esc` de nuevo los recupera.",
   "`F5` reads the folder shown again.": "`F5` vuelve a leer la carpeta mostrada.",
   "`I` shows the photo data, `F` or `Esc` leaves full screen.": "`I` muestra los datos de la foto, `F` o `Esc` salen de la pantalla completa.",

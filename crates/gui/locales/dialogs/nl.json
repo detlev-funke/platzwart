@@ -170,6 +170,7 @@
   "`Ctrl+C`, `Ctrl+X` and `Ctrl+V` work in the list and in the tree – and with Explorer, both ways.": "`Ctrl+C`, `Ctrl+X` en `Ctrl+V` werken in de lijst en in de boom – en met Verkenner, in beide richtingen.",
   "`Ctrl+Z` undoes copying, moving, deleting and renaming.": "`Ctrl+Z` maakt kopiëren, verplaatsen, verwijderen en hernoemen ongedaan.",
   "`Del` moves to the Recycle Bin, `Shift+Del` deletes for good.": "`Del` verplaatst naar de Prullenbak, `Shift+Del` verwijdert definitief.",
+  "`Del` moves to the Trash, `Shift+Del` deletes for good.": "`Del` verplaatst naar de Prullenbak, `Shift+Del` verwijdert definitief.",
   "`Esc` turns search and filters off – `Esc` again brings them back.": "`Esc` zet zoeken en filters uit – nog eens `Esc` haalt ze terug.",
   "`F5` reads the folder shown again.": "`F5` leest de getoonde map opnieuw.",
   "`I` shows the photo data, `F` or `Esc` leaves full screen.": "`I` toont de fotogegevens, `F` of `Esc` verlaat het volledige scherm.",

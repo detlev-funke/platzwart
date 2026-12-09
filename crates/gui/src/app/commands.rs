@@ -317,7 +317,12 @@ impl Platzwart {
     /// Deletes `paths` on a thread of its own (many entries, large folders
     /// take a while); then the tree follows what is gone.
     pub(super) fn delete_paths(&mut self, paths: Vec<PathBuf>, erase: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.message = Some(if erase { tr!("Deleting …") } else { tr!("Moving to the Recycle Bin …") }.into());
+        self.message = Some(match erase {
+            true => tr!("Deleting …"),
+            false if cfg!(windows) => tr!("Moving to the Recycle Bin …"),
+            false => tr!("Moving to the Trash …"),
+        }
+        .into());
         cx.notify();
         let at = undo::now();
         let work = cx.background_executor().spawn(async move {
@@ -345,7 +350,8 @@ impl Platzwart {
         self.message = Some(match result {
             Err(err) => tr!("Not everything could be deleted: {error}", error = err).into(),
             Ok(()) if erase => trn!(done, "{n} item deleted for good", "{n} items deleted for good").into(),
-            Ok(()) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into(),
+            Ok(()) if cfg!(windows) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into(),
+            Ok(()) => trn!(done, "{n} item moved to the Trash", "{n} items moved to the Trash").into(),
         });
         if done > 0 {
             if !erase {

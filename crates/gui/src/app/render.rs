@@ -425,7 +425,12 @@ impl Platzwart {
         let copy = command("copy", IconName::Copy, tr!("Copy (Ctrl+C)"), Command::Copy, first);
         let paste = command("paste", IconName::ClipboardPaste, tr!("Paste (Ctrl+V)"), Command::Paste, in_folder.then_some(current));
         let rename = command("rename", IconName::TextCursorInput, tr!("Rename (F2)"), Command::Rename, first);
-        let delete = command("delete", IconName::Trash, tr!("Move to Recycle Bin (Del) – Shift+Del deletes for good"), Command::Trash, first);
+        let delete_label = if cfg!(windows) {
+            tr!("Move to Recycle Bin (Del) – Shift+Del deletes for good")
+        } else {
+            tr!("Move to Trash (Del) – Shift+Del deletes for good")
+        };
+        let delete = command("delete", IconName::Trash, delete_label, Command::Trash, first);
         let undo_label = self.history.last_label().map(|label| tr!("Undo: {action} (Ctrl+Z)", action = label));
         let undo_button = Button::new("undo")
             .ghost()
