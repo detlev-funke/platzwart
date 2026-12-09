@@ -28,6 +28,7 @@ use crate::model::DragEntries;
 use crate::type_ahead::TypeAhead;
 
 mod keys;
+mod marquee;
 
 /// The local folder downloads go to (the one the app shows).
 pub type FolderSource = Rc<dyn Fn(&App) -> Option<PathBuf>>;
@@ -75,6 +76,10 @@ pub struct RemotePanel {
     menu_entry: Rc<std::cell::Cell<Option<usize>>>,
     /// A name being edited in place (see `start_edit`).
     editing: Option<Editing>,
+    /// A range marked by dragging from below the rows (see `marquee`).
+    marquee: Option<marquee::Marquee>,
+    /// Set by a row's mouse-down, so the list tells a press below the rows.
+    press_on_row: bool,
     /// Where host keys are checked and recorded (`~/.ssh/known_hosts`).
     known_hosts: PathBuf,
     scroll: UniformListScrollHandle,
@@ -131,6 +136,8 @@ impl RemotePanel {
             on_local_change: None,
             menu_entry: Rc::new(std::cell::Cell::new(None)),
             editing: None,
+            marquee: None,
+            press_on_row: false,
             known_hosts: known_hosts_file(),
             scroll: UniformListScrollHandle::new(),
             _task: None,
@@ -688,8 +695,14 @@ impl RemotePanel {
                     .child(div().w(px(90.)).text_right().text_color(theme.muted_foreground).child(if entry.is_dir { String::new() } else { format::bytes(entry.size) }))
                     .child(div().w(px(130.)).text_right().text_color(theme.muted_foreground).child(modified))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.press_on_row = true;
                         this.focus.focus(window, cx);
                         this.click(ix, event.modifiers, event.click_count, cx);
+                    }))
+                    .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                        if this.extend_marquee(ix, event.position, event.pressed_button) {
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         menu_entry.set(Some(ix));
@@ -850,6 +863,24 @@ impl Render for RemotePanel {
                         let menu_entry = menu_entry.clone();
                         move |_, _, _| menu_entry.set(None)
                     })
+                    // Below the rows: the keys go to the list, the selection
+                    // goes (with Ctrl it stays), dragging marks a range.
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        if this.background_pressed(event.modifiers, event.position) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        if this.move_band(event.position, event.pressed_button) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if this.end_marquee() {
+                            cx.notify();
+                        }
+                    }))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.upload(paths.paths().to_vec(), cx)))
                     .on_drop(cx.listener(|this, entries: &DragEntries, _, cx| {
                         let paths = entries.paths.iter().map(|(p, _)| p.clone()).collect();
@@ -896,6 +927,20 @@ impl Render for RemotePanel {
             }
         };
         let status = self.busy.clone().or_else(|| self.status.clone()).unwrap_or_default();
+        // The rubber band, over everything.
+        let band = self.band().map(|bounds| {
+            deferred(
+                anchored().position(bounds.origin).child(
+                    div()
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .bg(theme.primary.opacity(0.12))
+                        .border_1()
+                        .border_color(theme.primary.opacity(0.6)),
+                ),
+            )
+            .with_priority(2)
+        });
         v_flex()
             .id("remote-panel")
             .track_focus(&self.focus)
@@ -945,6 +990,7 @@ impl Render for RemotePanel {
                     .child(div().flex_1())
                     .child(status),
             )
+            .children(band)
     }
 }
 
@@ -1511,6 +1557,62 @@ mod tests {
         assert_eq!(path(cx), "/", "nothing forward");
         side(cx, NavigationDirection::Back);
         assert_eq!(path(cx), "/docs");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Dragging from the empty area below the rows marks a range – from
+    /// the last row up to the pointer –, a rubber band drawn meanwhile.
+    /// The press lets go of the selection; with Ctrl it stays and the range
+    /// comes on top. A press on a row is no band.
+    #[gpui_kit::test]
+    fn a_band_from_below_the_rows_selects(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, point, px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "band");
+        let cx = &mut cx;
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        cx.simulate_resize(size(px(800.), px(500.)));
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        assert_eq!(panel.read_with(cx, |p, _| p.shown_folder().1), ["docs", "a.txt", "b.txt", "liesmich.txt"]);
+        let selected = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selection().into_iter().map(|e| e.name).collect::<Vec<_>>());
+        let band = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.band().is_some());
+        let row = |cx: &mut VisualTestContext, ix: usize| cx.debug_bounds(format!("remote-row-{ix}").leak()).expect("the row drawn").center();
+        let below = point(px(400.), px(400.));
+        let left = Some(MouseButton::Left);
+
+        panel.update(cx, |p, cx| p.click(1, Modifiers::none(), 1, cx));
+        cx.simulate_mouse_down(below, MouseButton::Left, Modifiers::none());
+        assert!(selected(cx).is_empty(), "the press lets go");
+        let at = row(cx, 2);
+        cx.simulate_mouse_move(at, left, Modifiers::none());
+        assert_eq!(selected(cx), ["b.txt", "liesmich.txt"]);
+        assert!(band(cx), "a band drawn");
+        let at = row(cx, 1);
+        cx.simulate_mouse_move(at, left, Modifiers::none());
+        assert_eq!(selected(cx), ["a.txt", "b.txt", "liesmich.txt"]);
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert!(!band(cx), "gone with the button");
+        assert_eq!(selected(cx), ["a.txt", "b.txt", "liesmich.txt"], "the range stays");
+
+        // With Ctrl: what was selected stays.
+        panel.update(cx, |p, cx| p.click(0, Modifiers::none(), 1, cx));
+        cx.simulate_mouse_down(below, MouseButton::Left, Modifiers::control());
+        assert_eq!(selected(cx), ["docs"]);
+        let at = row(cx, 3);
+        cx.simulate_mouse_move(at, left, Modifiers::control());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::control());
+        assert_eq!(selected(cx), ["docs", "liesmich.txt"]);
+
+        // On a row: that row, no band.
+        let at = row(cx, 2);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        let to = row(cx, 0);
+        cx.simulate_mouse_move(to, left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        assert_eq!(selected(cx), ["b.txt"]);
+        assert!(!band(cx));
         std::fs::remove_dir_all(&dir).ok();
     }
 

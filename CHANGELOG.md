@@ -39,6 +39,9 @@ in the file properties of `platzwart.exe`.
 - **Back and forward in the remote panel:** arrows in its toolbar, Alt+←
   and Alt+→, and the mouse's side buttons go through the host's folders
   opened, as in the Files panel.
+- **Rubber-band selection in the remote list:** dragging from the empty
+  area below the rows marks a range, as in the Files panel; a click there
+  lets go of the selection (with Ctrl it stays and the range comes on top).
 
 ### Changed
 
