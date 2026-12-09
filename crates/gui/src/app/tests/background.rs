@@ -205,3 +205,41 @@ fn a_list_being_built_is_built_again_after(cx: &mut TestAppContext) {
     assert_eq!(order(&app, &mut cx), ["a.txt", "bb.txt", "ccc.txt"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The layout as it is now, and as it was written last.
+fn layouts(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> (String, String) {
+    app.read_with(cx, |app, cx| (app.current_layout(cx).to_text(), app.layout_saved.clone()))
+}
+
+/// The layout is written once it stays as it is for a second – dragging
+/// a dock's edge writes once, after it, not at every step.
+#[gpui_kit::test]
+fn the_layout_is_written_once_it_settles(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "layout", &["a.txt"]);
+    for _ in 0..10 {
+        tick(&mut cx);
+    }
+    let (now, saved) = layouts(&app, &mut cx);
+    assert_eq!(now, saved, "the first layout written after a second");
+    app.update_in(&mut cx, |app, window, cx| app.set_panel_open(super::super::PanelKind::Console, true, window, cx));
+    for _ in 0..5 {
+        tick(&mut cx);
+    }
+    let (now, saved) = layouts(&app, &mut cx);
+    assert_ne!(now, saved, "not yet");
+    for _ in 0..5 {
+        tick(&mut cx);
+    }
+    let (now, saved) = layouts(&app, &mut cx);
+    assert_eq!(now, saved, "written once it stayed so for a second");
+    // Changed again and the window closed at once: written as it closes.
+    app.update_in(&mut cx, |app, window, cx| app.set_panel_open(super::super::PanelKind::Console, false, window, cx));
+    tick(&mut cx);
+    let (now, _) = layouts(&app, &mut cx);
+    app.update(&mut cx, |app, _| {
+        assert!(app.layout_changed.is_some(), "waits");
+        assert_eq!(app.flush_layout().map(|layout| layout.to_text()), Some(now), "the layout as it is now written");
+        assert!(app.flush_layout().is_none(), "once");
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}

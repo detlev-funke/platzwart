@@ -353,6 +353,12 @@ pub struct Platzwart {
     exclusions_pending: Option<Task<()>>,
     /// The layout as last written to disk, to write only changes.
     layout_saved: String,
+    /// A layout not written yet, and since when it is as it is (written
+    /// once it stays so for a moment).
+    layout_changed: Option<(Layout, std::time::Instant)>,
+    /// The layout last given to a thread to write (written once more as
+    /// the window closes, in case the thread did not get to it).
+    layout_sent: Option<Layout>,
     _ticker: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -613,8 +619,14 @@ impl Platzwart {
         let lens = index.update(cx, |index, _| index.new_lens());
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
         subscriptions.push(cx.subscribe(&index, |this, _, trouble: &Trouble, cx| this.network_trouble(trouble, cx)));
-        // A window gone: so is its lens.
+        // Quitting: what the layout became is written.
+        subscriptions.push(cx.on_app_quit(|this: &mut Self, _| {
+            this.flush_layout();
+            async {}
+        }));
+        // A window gone: so is its lens. What its layout became is written.
         subscriptions.push(cx.on_release(|this: &mut Self, cx| {
+            this.flush_layout();
             let lens = this.lens;
             this.index.downgrade().update(cx, |index, _| index.release(lens)).ok();
         }));
@@ -679,6 +691,8 @@ impl Platzwart {
             rename: rename.clone(),
             rename_sync: None,
             layout_saved: String::new(),
+            layout_changed: None,
+            layout_sent: None,
             exclusions_cost: None,
             exclusions_pending: None,
             _ticker: ticker,

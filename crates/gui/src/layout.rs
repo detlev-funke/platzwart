@@ -2,7 +2,15 @@
 //! docks and the split of the right dock were. Saved whenever it changes,
 //! applied at startup.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
 use platzwart_core::settings;
+
+/// The stamp of the layout written last (one write at a time), and the
+/// next stamp to give.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+static STAMPS: AtomicU64 = AtomicU64::new(1);
 
 /// Raised when the meaning of the saved values changes; older files keep
 /// only what still means the same. 2: Details above the treemap (before:
@@ -39,6 +47,23 @@ impl Layout {
 
     pub fn save(&self) {
         let _ = settings::write(FILE, &self.to_text());
+    }
+
+    /// A stamp for a layout about to be written: newer than all before.
+    pub fn stamp() -> u64 {
+        STAMPS.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Writes it – unless a newer one (by [`Self::stamp`]) was written
+    /// already: written on threads, they may come in any order.
+    pub fn save_stamped(&self, stamp: u64) -> bool {
+        let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if stamp <= *written {
+            return false;
+        }
+        self.save();
+        *written = stamp;
+        true
     }
 
     pub fn to_text(&self) -> String {
@@ -94,6 +119,20 @@ const FILE: &str = "layout.txt";
 #[cfg(test)]
 mod tests {
     use super::Layout;
+
+    /// Written on threads in any order, an older layout never goes over a
+    /// newer one.
+    #[test]
+    fn an_older_layout_is_not_written_over_a_newer() {
+        let layout = Layout::default();
+        let (older, newer) = (Layout::stamp(), Layout::stamp());
+        layout.save_stamped(newer);
+        assert!(!layout.save_stamped(older), "the older one comes too late");
+        // A newer one is written (unless a test beside this one wrote an
+        // even newer one meanwhile).
+        let newest = Layout::stamp();
+        assert!(layout.save_stamped(newest) || *super::WRITTEN.lock().unwrap() > newest);
+    }
 
     #[test]
     fn survives_a_round_trip() {

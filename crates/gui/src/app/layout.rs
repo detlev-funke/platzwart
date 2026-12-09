@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How long the layout stays as it is before it is written.
+const LAYOUT_SETTLES: Duration = Duration::from_secs(1);
+
 impl Platzwart {
     /// Which panels are open and how big the docks are, as shown now.
     pub(super) fn current_layout(&self, cx: &App) -> Layout {
@@ -27,14 +30,45 @@ impl Platzwart {
         }
     }
 
-    /// Writes the layout when it changed (checked on every tick).
+    /// Writes the layout when it changed (checked on every tick) – once it
+    /// stays as it is for a moment, so dragging a dock's edge writes once,
+    /// after it; and on a thread, so the window never waits for the disk.
     pub(super) fn save_layout(&mut self, cx: &App) {
         let layout = self.current_layout(cx);
         let text = layout.to_text();
-        if text != self.layout_saved {
-            layout.save();
-            self.layout_saved = text;
+        if text == self.layout_saved {
+            self.layout_changed = None;
+            return;
         }
+        let now = cx.background_executor().now();
+        match &self.layout_changed {
+            Some((was, since)) if *was == layout => {
+                if now.duration_since(*since) < LAYOUT_SETTLES {
+                    return;
+                }
+            }
+            _ => {
+                self.layout_changed = Some((layout, now));
+                return;
+            }
+        }
+        self.layout_changed = None;
+        self.layout_saved = text;
+        self.layout_sent = Some(layout.clone());
+        let stamp = Layout::stamp();
+        cx.background_executor().spawn(async move {
+            layout.save_stamped(stamp);
+        }).detach();
+    }
+
+    /// The window closes, or Platzwart quits: what the layout became is
+    /// written now – not yet written, or maybe not by its thread. Returns
+    /// the layout written.
+    pub(super) fn flush_layout(&mut self) -> Option<Layout> {
+        let (changed, sent) = (self.layout_changed.take(), self.layout_sent.take());
+        let layout = changed.map(|(layout, _)| layout).or(sent)?;
+        layout.save_stamped(Layout::stamp());
+        Some(layout)
     }
 
     /// Back to the layout of the last run (at startup).

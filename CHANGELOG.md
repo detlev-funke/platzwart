@@ -153,6 +153,11 @@ in the file properties of `platzwart.exe`.
   an eighth of a second in the window, every second while a scan ran.
   The tables it offers ("All files", a type's files) are gathered on a
   thread too.
+- **The layout is written once it settles:** Dragging a dock's edge
+  wrote `layout.txt` at every step; now it is written once the layout
+  stays as it is for a second, on a thread – and whatever is still
+  unwritten as the window closes or Platzwart quits. An older layout is
+  never written over a newer one.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,
