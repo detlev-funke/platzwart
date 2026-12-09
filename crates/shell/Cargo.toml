@@ -15,6 +15,17 @@ libc = "0.2"
 x11rb = { version = "0.13", features = ["xfixes"] }
 # The file manager over D-Bus (org.freedesktop.FileManager1): reveal, properties.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# Thumbnails: the desktop's cache (PNG with notes, named by MD5) and images
+# read here (formats gpui reads anyway). md5 comes with russh.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+png = "0.18"
+md5 = "0.8"
+
+# The freedesktop.org parts are tested on every platform.
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+png = "0.18"
+md5 = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

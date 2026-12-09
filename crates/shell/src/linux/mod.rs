@@ -16,12 +16,19 @@ use crate::{FileOp, OpOutcome, OpUi};
 pub(crate) use crate::unsupported::{
     PreviewPane, ShellMenu, can_paste_from_clipboard, drag_out, enable_backup_reading, folder_icon, icon_for_extension,
     icon_for_path, is_elevated, network_entries, network_shares, open_with_dialog, paste_from_clipboard, program_name,
-    registry, start_in_front, thumbnail, virtual_files_from_clipboard,
+    registry, start_in_front, virtual_files_from_clipboard,
 };
 pub(crate) use clipboard::{
     clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard,
 };
 pub(crate) use desktop::{Handle, has_properties, open, properties, reveal, wait};
+
+/// A picture of the file: the one the desktop's file manager cached
+/// (videos, PDFs …), else for an image the image itself
+/// ([`crate::thumbnails`]).
+pub(crate) fn thumbnail(path: &Path, size: u32, _only_thumbnail: bool) -> Option<crate::Icon> {
+    crate::thumbnails::thumbnail(crate::thumbnails::cache_dir().as_deref(), path, size)
+}
 
 /// No asking for administrator rights here (the app offers it on Windows
 /// only).

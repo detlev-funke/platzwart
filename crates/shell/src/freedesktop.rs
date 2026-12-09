@@ -19,14 +19,16 @@ pub(crate) const URI_LIST: &str = "text/uri-list";
 /// KDE's Dolphin marks a cut with `1` in this one, next to the URI list.
 pub(crate) const KDE_CUT_SELECTION: &str = "application/x-kde-cutselection";
 
-/// `file://` and the absolute path `path`, percent-encoded: all but
-/// letters, digits, `-._~` and `/` (so a URI list can never be split
-/// apart by a comma, a space or a line break in a name).
+/// `file://` and the absolute path `path`, percent-encoded as GLib does it
+/// (`g_filename_to_uri`, used by GNOME, Xfce, Cinnamon and MATE): all but
+/// letters, digits and `!$&'()*+,-./:=@_~` – spaces, line breaks, `#`,
+/// `%`, `;`, `?` and every byte beyond ASCII among them. The thumbnail
+/// cache finds a file by exactly this text.
 pub(crate) fn file_uri(path: &[u8]) -> String {
     let mut uri = String::with_capacity(7 + path.len());
     uri.push_str("file://");
     for &byte in path {
-        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+        if byte.is_ascii_alphanumeric() || b"!$&'()*+,-./:=@_~".contains(&byte) {
             uri.push(byte as char);
         } else {
             let _ = write!(uri, "%{byte:02X}");
@@ -125,7 +127,10 @@ mod tests {
     fn file_uris_both_ways() {
         let path = "/home/jan/Bilder, alt/100% #1 é\nneu.txt".as_bytes();
         let uri = file_uri(path);
-        assert_eq!(uri, "file:///home/jan/Bilder%2C%20alt/100%25%20%231%20%C3%A9%0Aneu.txt");
+        assert_eq!(uri, "file:///home/jan/Bilder,%20alt/100%25%20%231%20%C3%A9%0Aneu.txt");
+        // As GLib: these stay, `;` `?` `[` and the like do not.
+        assert_eq!(file_uri(b"/a/!$&'()*+,-.:=@_~"), "file:///a/!$&'()*+,-.:=@_~");
+        assert_eq!(file_uri(b"/a/;?[]{}|^`\"<>\\"), "file:///a/%3B%3F%5B%5D%7B%7D%7C%5E%60%22%3C%3E%5C");
         assert_eq!(path_of_uri(&uri).as_deref(), Some(path));
         // Bytes that are no UTF-8 at all, too.
         assert_eq!(path_of_uri(&file_uri(b"/tmp/\xff\xfe")).as_deref(), Some(&b"/tmp/\xff\xfe"[..]));

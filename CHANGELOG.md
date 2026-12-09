@@ -83,6 +83,13 @@ in the file properties of `platzwart.exe`.
   out of the scan of `/`, as are snaps and containers' layers, so nothing
   is counted twice. The user's folders are found by the names the desktop
   gave them (`~/Schreibtisch`, `~/Dokumente` …, from `user-dirs.dirs`).
+- **Linux: thumbnails in the tiles.** The pictures the desktop's file
+  manager has made – of videos, PDFs, photos, whatever it has a
+  thumbnailer for – come from its cache (`~/.cache/thumbnails`), as long
+  as the file has not changed since. Images the cache has nothing for are
+  read from the file, turned upright as their EXIF says; nothing is
+  written to the cache. URIs of files are now written the way GLib does
+  (the cache finds files by that text).
 - **Packages for Linux (x64):** Each release brings
   `Platzwart-<version>-linux-x64.deb` for Debian and Ubuntu (`sudo apt
   install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other

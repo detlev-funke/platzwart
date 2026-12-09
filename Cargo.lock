@@ -6299,7 +6299,10 @@ dependencies = [
 name = "platzwart-shell"
 version = "2026.1208.1251"
 dependencies = [
+ "image",
  "libc",
+ "md5",
+ "png",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.61.2",

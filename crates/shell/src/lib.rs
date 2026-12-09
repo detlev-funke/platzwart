@@ -88,6 +88,8 @@ use unsupported as sys;
 
 mod copy;
 mod freedesktop;
+#[cfg(any(test, target_os = "linux"))]
+mod thumbnails;
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -182,7 +184,9 @@ pub fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
 /// in a `size` square), as Explorer shows it in its large views: a
 /// thumbnail from the system's thumbnail cache (made by the thumbnail
 /// handler of the type when missing) or, unless `only_thumbnail`, the
-/// large icon. `None` where the platform has none (not on Windows yet).
+/// large icon. On Linux the picture the desktop's file manager cached
+/// (`~/.cache/thumbnails`), else for an image the image itself. `None`
+/// where the platform has none.
 ///
 /// Touches the disk and may run thumbnail handlers: call it from a
 /// background thread.
