@@ -5,7 +5,7 @@
 <h1 align="center">Platzwart</h1>
 
 <p align="center">
-  A file manager for Windows and macOS that knows where your disk space went –<br>
+  A file manager for Windows, macOS and Linux that knows where your disk space went –<br>
   Explorer-style, with folder sizes, treemap, search, previews, archives, SSH and a console.
 </p>
 
@@ -156,20 +156,24 @@ bash packaging/linux/package.sh       # Linux   → dist/Platzwart-<version>-lin
 ```
 crates/core      platzwart-core: everything without UI (modules: see its lib.rs)
 crates/archive   platzwart-archive: archives (ZIP/7z/tar.gz/tar.zst), Office text, GPG
-crates/shell     platzwart-shell: Windows shell (icons, clipboard, copying)
+crates/shell     platzwart-shell: desktop integration (Windows shell, freedesktop.org on Linux)
 crates/remote    platzwart-remote: SSH hosts (SFTP, SCP, search on the host)
 crates/localsend platzwart-localsend: LocalSend protocol v2
 crates/names     platzwart-names: names from elsewhere made safe as local file names
 crates/win-e     platzwart-win-e: small helper for Win+E (embedded in platzwart.exe)
 crates/gui       platzwart: the user interface
 tools/make-icon  renders assets/platzwart.svg to .ico/.png
-packaging        packaging for Windows and macOS
+packaging        packaging for Windows, macOS and Linux
 ```
 
 ## Not done yet
 
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
+- Linux: "Open with", system icons, thumbnails in the tiles, preview
+  handlers, the network neighbourhood, dragging files out to other programs,
+  one process for all windows; without X11 or XWayland the file clipboard
+  reaches only Platzwart itself
 
 ## License
 
