@@ -318,6 +318,10 @@ in the file properties of `platzwart.exe`.
   on the border after a title measures every text of the column; from
   2,000 rows that is done on a thread (with a text system of its own),
   and the column fits once it is.
+- **The arrows and Shift in a long list without going through it:** Where
+  each entry is in the list is noted when the list is made (for a long
+  one on its thread); the arrows, Shift+click, the band and Ctrl+Space
+  look it up there instead of searching the whole list at every step.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

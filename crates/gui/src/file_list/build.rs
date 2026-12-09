@@ -11,7 +11,7 @@ use gpui_kit::{AsyncApp, BackgroundExecutor, Context, Task, WeakEntity};
 use platzwart_core::search::Matched;
 use platzwart_core::{NodeId, TreeView};
 
-use super::{Col, FileList, Flat, ListMode, Row, SortOrder, filter_value, size_counted, sort_rows};
+use super::{Col, FileList, Flat, ListMode, Place, Row, SortOrder, filter_value, size_counted, sort_rows};
 use crate::model::{self, DateGroup};
 use crate::photos;
 
@@ -39,8 +39,8 @@ pub(super) struct Made {
     /// Before the value filters (for the counts in their menus).
     unfiltered: Vec<NodeId>,
     rows: Vec<Row>,
-    /// The entries, to look up.
-    present: HashSet<NodeId>,
+    /// Where each entry is, to look up.
+    places: HashMap<NodeId, Place>,
     /// The photos among them to be read (with their modification times).
     photos_wanted: Vec<(std::path::PathBuf, i64)>,
     cost: Duration,
@@ -120,8 +120,15 @@ impl Recipe {
         } else {
             rows.extend(entries.iter().map(|&n| Row::Entry(n)));
         }
-        let present = entries.iter().copied().collect();
-        Made { entries, unfiltered, rows, present, photos_wanted, cost: started.elapsed() }
+        let mut places: HashMap<NodeId, Place> = entries.iter().enumerate().map(|(entry, &n)| (n, Place { entry, row: None })).collect();
+        for (ix, row) in rows.iter().enumerate() {
+            if let Row::Entry(n) = row
+                && let Some(place) = places.get_mut(n)
+            {
+                place.row = Some(ix);
+            }
+        }
+        Made { entries, unfiltered, rows, places, photos_wanted, cost: started.elapsed() }
     }
 }
 
@@ -233,6 +240,7 @@ impl FileList {
             self.entries.clear();
             self.listed += 1;
             self.rows.clear();
+            self.places = None;
             return;
         };
         let tree = shared.borrow();
@@ -282,11 +290,14 @@ impl FileList {
             self.listed += 1;
             self.unfiltered.clear();
             self.rows.clear();
+            self.places = None;
             return;
         }
         let follow = |id: NodeId| tree.moved(id).unwrap_or(id);
         self.drag = None;
         self.listed += 1;
+        // Moved up where some went: looked for until the list is made.
+        self.places = None;
         let entries = std::mem::take(&mut self.entries);
         self.entries = entries.into_iter().map(follow).filter(|&n| !tree.node(n).removed).collect();
         let rows = std::mem::take(&mut self.rows);
@@ -337,12 +348,13 @@ impl FileList {
         self.listed += 1;
         self.unfiltered = made.unfiltered;
         self.rows = made.rows;
-        if self.selection.iter().any(|n| !made.present.contains(n)) {
-            self.selection.retain(|n| made.present.contains(n));
+        if self.selection.iter().any(|n| !made.places.contains_key(n)) {
+            self.selection.retain(|n| made.places.contains_key(n));
         }
-        if self.cursor.is_some_and(|c| !made.present.contains(&c)) {
+        if self.cursor.is_some_and(|c| !made.places.contains_key(&c)) {
             self.cursor = None;
         }
+        self.places = Some(made.places);
         self.cost = made.cost;
         self.made_from = Some(recipe);
     }

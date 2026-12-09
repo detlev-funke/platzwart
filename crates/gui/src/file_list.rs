@@ -122,6 +122,14 @@ struct SortOrder {
     descending: bool,
 }
 
+/// Where an entry is: among the entries, and its row (none in a folded
+/// group).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    entry: usize,
+    row: Option<usize>,
+}
+
 /// How a folder without a sort order of its own is sorted.
 const DEFAULT_SORT: SortOrder = SortOrder { col: Col::Name, descending: false };
 
@@ -229,6 +237,13 @@ pub struct FileList {
     selection: Selected,
     /// Counts the changes of `entries` (see [`Self::selected`]).
     listed: u64,
+    /// Where each entry is (made with the list, for a long one on its
+    /// thread); `None` while the list shown is kept meanwhile – then it is
+    /// looked for (see [`Self::place`]).
+    places: Option<HashMap<NodeId, Place>>,
+    /// How often an entry was looked for in the list (tests).
+    #[cfg(test)]
+    looked_for: std::cell::Cell<usize>,
     /// The selection in list order, and the changes of both then.
     in_order: std::cell::RefCell<Option<(SelectionKey, Arc<[NodeId]>)>>,
     /// What [`Self::totals`] told, and the changes of the list, the
@@ -311,6 +326,9 @@ impl FileList {
             collapsed: HashSet::new(),
             selection: Selected::default(),
             listed: 0,
+            places: None,
+            #[cfg(test)]
+            looked_for: Default::default(),
             in_order: Default::default(),
             totals: Default::default(),
             #[cfg(test)]
@@ -515,7 +533,20 @@ impl FileList {
     }
 
     pub fn row_of(&self, node: NodeId) -> Option<usize> {
-        self.rows.iter().position(|&r| r == Row::Entry(node))
+        self.place(node)?.row
+    }
+
+    /// Where `node` is in the list: looked up – the arrows, Shift and the
+    /// band go from entry to entry without going through a long list –,
+    /// or looked for while the list kept meanwhile has no index.
+    fn place(&self, node: NodeId) -> Option<Place> {
+        if let Some(places) = &self.places {
+            return places.get(&node).copied();
+        }
+        #[cfg(test)]
+        self.looked_for.set(self.looked_for.get() + 1);
+        let entry = self.entries.iter().position(|&e| e == node)?;
+        Some(Place { entry, row: self.rows.iter().position(|&r| r == Row::Entry(node)) })
     }
 
     pub fn len(&self) -> usize {
@@ -738,17 +769,8 @@ impl FileList {
     pub fn select_shown(&mut self, nodes: &[NodeId]) -> Option<usize> {
         let tree = self.tree.clone()?;
         let tree = tree.whole();
-        let row_of: HashMap<NodeId, usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, row)| match row {
-                Row::Entry(node) => Some((*node, ix)),
-                Row::Group { .. } => None,
-            })
-            .collect();
         let mut rows: Vec<(usize, NodeId)> =
-            nodes.iter().filter_map(|&n| tree.ancestors_and_self(n).find_map(|a| Some((*row_of.get(&a)?, a)))).collect();
+            nodes.iter().filter_map(|&n| tree.ancestors_and_self(n).find_map(|a| Some((self.row_of(a)?, a)))).collect();
         rows.sort_unstable();
         rows.dedup();
         let &(first_row, first) = rows.first()?;
@@ -771,7 +793,7 @@ impl FileList {
     }
 
     fn select_range_to(&mut self, node: NodeId, add: bool) {
-        let position = |n: NodeId| self.entries.iter().position(|&e| e == n);
+        let position = |n: NodeId| Some(self.place(n)?.entry);
         let (Some(from), Some(to)) = (self.anchor.and_then(position), position(node)) else {
             return self.select_only(node);
         };
@@ -799,18 +821,15 @@ impl FileList {
     /// to it (Shift) or leaving the selection as it is (Ctrl). Returns the
     /// new row.
     pub fn move_cursor(&mut self, delta: isize, how: Move) -> Option<usize> {
-        let visible: Vec<usize> =
-            (0..self.rows.len()).filter(|&r| matches!(self.rows[r], Row::Entry(_))).collect();
-        if visible.is_empty() {
-            return None;
-        }
-        let current = self.cursor.and_then(|c| self.row_of(c)).and_then(|r| visible.iter().position(|&v| v == r));
-        let last = visible.len() as isize - 1;
-        let index = match current {
-            Some(i) => (i as isize).saturating_add(delta).clamp(0, last) as usize,
-            None => 0,
+        let is_entry = |row: &usize| matches!(self.rows[*row], Row::Entry(_));
+        let steps = delta.unsigned_abs();
+        // From the cursor's row on, at most to the first or the last entry;
+        // without the cursor shown, the first.
+        let row = match self.cursor.and_then(|c| self.row_of(c)) {
+            Some(from) if delta < 0 => (0..from).rev().filter(is_entry).take(steps).last().unwrap_or(from),
+            Some(from) => (from + 1..self.rows.len()).filter(is_entry).take(steps).last().unwrap_or(from),
+            None => (0..self.rows.len()).find(is_entry)?,
         };
-        let row = visible[index];
         let node = self.entry_at(row)?;
         match how {
             Move::Select => self.select_only(node),
@@ -823,7 +842,7 @@ impl FileList {
     /// Ctrl+Space: the entry at the cursor joins the selection or leaves it
     /// (without a cursor, the first entry). Whether there was one.
     pub fn toggle_cursor(&mut self) -> bool {
-        let Some(node) = self.cursor.filter(|c| self.entries.contains(c)).or_else(|| self.entries.first().copied()) else {
+        let Some(node) = self.cursor.filter(|&c| self.place(c).is_some()).or_else(|| self.entries.first().copied()) else {
             return false;
         };
         self.toggle(node);
@@ -1986,6 +2005,43 @@ fn finish_edit(table: &mut TableState<FileList>, apply: bool, window: &mut Windo
 #[cfg(test)]
 mod tests {
     use super::{Col, FOLDER_COLUMNS, move_column_in};
+
+    /// The arrows, Shift and Ctrl+Space find the entries by the index made
+    /// with the list, not by going through it; headings are skipped, the
+    /// ends hold.
+    #[test]
+    fn the_cursor_finds_its_place_by_the_index() {
+        use super::{FileList, ListMode, Move};
+        use platzwart_core::scan::Entry;
+        use platzwart_core::{FsTree, Listing, NodeKind};
+        use std::path::Path;
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let now = chrono::Utc::now().timestamp();
+        let file = |name: &str, modified: i64| Entry { name: name.into(), kind: NodeKind::File, size: 1, allocated: 0, compressed: false, modified, created: 0, subdir: None };
+        // Two groups by date: today, and long ago.
+        tree.apply(Listing { token: 0, entries: vec![file("a", now), file("b", now), file("c", 0), file("d", 0)], errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| tree.find_path(&Path::new(root).join(n)).unwrap());
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let mut list = FileList::new();
+        list.set_tree(tree);
+        list.set_mode(ListMode::Folder(folder));
+        list.grouped = true;
+        list.rebuild();
+        assert_eq!((list.row_of(a), list.row_of(b), list.row_of(c), list.row_of(d)), (Some(1), Some(2), Some(4), Some(5)), "a heading above each group");
+
+        list.select_only(a);
+        assert_eq!(list.move_cursor(1, Move::Select), Some(2));
+        assert_eq!(list.move_cursor(1, Move::Select), Some(4), "over the heading");
+        assert_eq!(list.move_cursor(9, Move::Extend), Some(5), "the end holds");
+        let mut selected = list.selection();
+        selected.sort_unstable();
+        assert_eq!(selected, [c, d]);
+        assert_eq!(list.move_cursor(isize::MIN, Move::Cursor), Some(1), "to the first");
+        assert!(list.toggle_cursor());
+        assert_eq!(list.looked_for.get(), 0, "found by the index");
+    }
 
     fn shown(order: &[Col]) -> Vec<Col> {
         order.iter().copied().filter(|c| !super::HIDDEN_AT_FIRST.contains(c)).collect()
