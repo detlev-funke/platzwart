@@ -31,7 +31,7 @@ pub(crate) use fileop::{file_operation, file_operation_each};
 pub(crate) use files::rename_no_replace;
 pub(crate) use paste::{can_paste_from_clipboard, paste_from_clipboard, virtual_files_from_clipboard};
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};
-pub(crate) use network::{mount_share, network_entries, network_shares};
+pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 pub(crate) use thumbnail::thumbnail;
 
 /// Every file has one (`SHObjectProperties`).

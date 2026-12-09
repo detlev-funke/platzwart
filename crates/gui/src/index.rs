@@ -68,6 +68,12 @@ impl EventEmitter<NewTree> for Index {}
 /// [`Index::reach`]); the windows that wanted it say so.
 impl EventEmitter<Trouble> for Index {}
 
+/// A login to a place in the network went through (see [`Index::log_in`]):
+/// `\\server` or `\\server\share`.
+pub struct LoggedIn(pub std::path::PathBuf);
+
+impl EventEmitter<LoggedIn> for Index {}
+
 struct Shared(Entity<Index>);
 
 impl Global for Shared {}
@@ -268,6 +274,21 @@ impl Index {
         }
     }
 
+    /// Asks this network from now on (tests: a fake one).
+    #[cfg(test)]
+    pub fn use_network(&mut self, network: Network) {
+        self.network = network;
+    }
+
+    /// Logs in to the share `share` of `server` (or the computer) as
+    /// `login`, then goes on to `then`. Whether it went through comes as
+    /// [`LoggedIn`] or a [`Trouble`].
+    pub fn log_in(&mut self, tree: &SharedTree, server: String, share: Option<String>, login: network::Login, then: Option<UncPath>) {
+        if self.holds(tree) {
+            self.network.log_in(server, share, login, then);
+        }
+    }
+
     /// How far the search for the network's computers is (in this process).
     pub fn network_search(cx: &App) -> Search {
         cx.try_global::<Shared>().map_or(Search::NotYet, |shared| shared.0.read(cx).network.search())
@@ -306,6 +327,7 @@ impl Index {
             }
         }
         let (scanners, troubles) = self.network.apply(&mut tree);
+        let logged_in = self.network.take_logged_in();
         self.rescans.extend(scanners);
         let mut finished = false;
         if let Some(scanner) = &mut self.main_scan
@@ -320,6 +342,9 @@ impl Index {
         drop(tree);
         for trouble in troubles {
             cx.emit(trouble);
+        }
+        for place in logged_in {
+            cx.emit(LoggedIn(place));
         }
         if finished {
             // The file lists there are, for the suggestions: found on a

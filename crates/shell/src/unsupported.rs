@@ -140,6 +140,10 @@ pub(crate) fn mount_share(_server: &str, _share: &str) -> io::Result<std::path::
     Err(unsupported())
 }
 
+pub(crate) fn log_in(_server: &str, _share: Option<&str>, _login: &crate::Login) -> io::Result<Option<std::path::PathBuf>> {
+    Err(unsupported())
+}
+
 /// No process is ever started here.
 pub(crate) enum Handle {}
 

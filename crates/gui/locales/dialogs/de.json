@@ -199,5 +199,13 @@
   "The button at the right end of the list's header switches them on.": "Der Knopf am rechten Ende des Listenkopfs schaltet sie ein.",
   "The photo data is read in the background; the order follows as it comes in.": "Die Fotodaten werden im Hintergrund gelesen; die Reihenfolge folgt, sobald sie eintreffen.",
   "With other chips or a search text it narrows down further: `&1 *.pdf` finds the PDFs on list 1.": "Mit weiteren Chips oder einem Suchtext grenzt es weiter ein: `&1 *.pdf` findet die PDFs auf Liste 1.",
-  "[1] … [9] put any file on a list": "[1] … [9] setzen jede Datei auf eine Liste"
+  "[1] … [9] put any file on a list": "[1] … [9] setzen jede Datei auf eine Liste",
+  "Log in": "Anmelden",
+  "Log in to {place}": "Bei {place} anmelden",
+  "User name (or DOMAIN\\user)": "Benutzername (oder DOMÄNE\\Benutzer)",
+  "Remember in the Credential Manager": "In der Anmeldeinformationsverwaltung speichern",
+  "Remember in the keyring": "Im Schlüsselbund speichern",
+  "The user name or password was not taken.": "Benutzername oder Passwort wurden nicht angenommen.",
+  "This computer wants a user name and password.": "Dieser Computer verlangt Benutzername und Passwort.",
+  "Logging in to “{place}” …": "Anmeldung bei „{place}“ …"
 }

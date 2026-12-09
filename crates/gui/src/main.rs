@@ -77,6 +77,7 @@ mod group_dialog;
 mod handover;
 mod host_dialog;
 mod hosts;
+mod login_dialog;
 mod marks;
 mod model;
 mod nearby;

@@ -199,5 +199,13 @@
   "The button at the right end of the list's header switches them on.": "De knop aan het rechteruiteinde van de lijstkop zet ze aan.",
   "The photo data is read in the background; the order follows as it comes in.": "De fotogegevens worden op de achtergrond gelezen; de volgorde volgt zodra ze binnenkomen.",
   "With other chips or a search text it narrows down further: `&1 *.pdf` finds the PDFs on list 1.": "Met andere chips of een zoektekst beperk je verder: `&1 *.pdf` vindt de pdf’s op lijst 1.",
-  "[1] … [9] put any file on a list": "[1] … [9] zetten elk bestand op een lijst"
+  "[1] … [9] put any file on a list": "[1] … [9] zetten elk bestand op een lijst",
+  "Log in": "Aanmelden",
+  "Log in to {place}": "Aanmelden bij {place}",
+  "User name (or DOMAIN\\user)": "Gebruikersnaam (of DOMEIN\\gebruiker)",
+  "Remember in the Credential Manager": "Onthouden in Referentiebeheer",
+  "Remember in the keyring": "Onthouden in de sleutelbos",
+  "The user name or password was not taken.": "De gebruikersnaam of het wachtwoord werd niet geaccepteerd.",
+  "This computer wants a user name and password.": "Deze computer vraagt om een gebruikersnaam en wachtwoord.",
+  "Logging in to “{place}” …": "Aanmelden bij “{place}” …"
 }

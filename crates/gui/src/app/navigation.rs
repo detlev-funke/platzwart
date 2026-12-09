@@ -571,8 +571,9 @@ impl Platzwart {
     }
 
     /// A place in the network cannot be reached: the window that wanted to
-    /// go there (or shows it) says why.
-    pub(super) fn network_trouble(&mut self, trouble: &Trouble, cx: &mut Context<Self>) {
+    /// go there (or shows it) says why – and asks for a login where one
+    /// would help, then goes on there.
+    pub(super) fn network_trouble(&mut self, trouble: &Trouble, window: &mut Window, cx: &mut Context<Self>) {
         let below = |path: &std::path::Path| {
             UncPath::parse(&path.to_string_lossy()).is_some_and(|p| crate::index::network::below(&p, &trouble.path))
         };
@@ -583,8 +584,9 @@ impl Platzwart {
         if !wanted && !shown {
             return;
         }
-        if wanted {
-            self.start_path = None;
+        let target = if wanted { self.start_path.take() } else { None };
+        if trouble.wants != Wants::Nothing && !window.has_active_dialog(cx) {
+            self.ask_login(trouble, target, window, cx);
         }
         let path = trouble.path.display();
         self.message = Some(
@@ -595,6 +597,49 @@ impl Platzwart {
             .into(),
         );
         cx.notify();
+    }
+
+    /// Asks for the login `trouble` wants; given, it goes on to `target`
+    /// (the folder that was wanted) – else to what is shown.
+    fn ask_login(&mut self, trouble: &Trouble, target: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = UncPath::parse(&trouble.path.to_string_lossy()) else { return };
+        let Some(server) = place.parts().first().cloned() else { return };
+        let share = place.share().map(str::to_string);
+        let ask = crate::login_dialog::LoginAsk {
+            place: trouble.path.display().to_string(),
+            server: server.clone(),
+            wants: trouble.wants,
+            error: trouble.error.clone(),
+        };
+        let weak = cx.entity().downgrade();
+        crate::login_dialog::ask_login(ask, window, cx, move |login, _, cx| {
+            let (server, share, target) = (server.clone(), share.clone(), target.clone());
+            weak.update(cx, |this, cx| this.log_in(server, share, login, target, cx)).ok();
+        });
+    }
+
+    /// Logs in (see `ask_login`); meanwhile the window says so.
+    fn log_in(&mut self, server: String, share: Option<String>, login: Login, target: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else { return };
+        let then = target.as_ref().and_then(|path| UncPath::parse(&path.to_string_lossy()));
+        let place = match &share {
+            Some(share) => format!(r"\\{server}\{share}"),
+            None => format!(r"\\{server}"),
+        };
+        self.message = Some(logging_in(&place));
+        if let Some(target) = target {
+            self.start_path = Some(target);
+        }
+        self.index.update(cx, |index, _| index.log_in(&tree, server, share, login, then));
+        cx.notify();
+    }
+
+    /// A login went through: no more "logging in".
+    pub(super) fn logged_in(&mut self, place: &std::path::Path, cx: &mut Context<Self>) {
+        if self.message.as_ref() == Some(&logging_in(&place.display().to_string())) {
+            self.message = None;
+            cx.notify();
+        }
     }
 
     /// `nodes` (from the details panel: the files of a type …) as a filter

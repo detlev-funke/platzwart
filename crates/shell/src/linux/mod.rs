@@ -27,7 +27,7 @@ pub(crate) use clipboard::{
 pub(crate) use drag::drag_out;
 pub(crate) use desktop::{Handle, has_open_with, has_properties, open, open_with_dialog, properties, reveal, wait};
 pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path};
-pub(crate) use network::{mount_share, network_entries, network_shares};
+pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 
 /// A picture of the file: the one the desktop's file manager cached
 /// (videos, PDFs …), else for an image the image itself

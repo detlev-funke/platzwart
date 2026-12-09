@@ -203,5 +203,13 @@
   "The button at the right end of the list's header switches them on.": "Przycisk na prawym końcu nagłówka listy je włącza.",
   "The photo data is read in the background; the order follows as it comes in.": "Dane zdjęć są odczytywane w tle; kolejność dopasowuje się w miarę ich napływu.",
   "With other chips or a search text it narrows down further: `&1 *.pdf` finds the PDFs on list 1.": "Z innymi chipami lub tekstem wyszukiwania zawężasz dalej: `&1 *.pdf` znajduje pliki PDF z listy 1.",
-  "[1] … [9] put any file on a list": "[1] … [9] dodają dowolny plik do listy"
+  "[1] … [9] put any file on a list": "[1] … [9] dodają dowolny plik do listy",
+  "Log in": "Zaloguj",
+  "Log in to {place}": "Zaloguj do {place}",
+  "User name (or DOMAIN\\user)": "Nazwa użytkownika (lub DOMENA\\użytkownik)",
+  "Remember in the Credential Manager": "Zapamiętaj w Menedżerze poświadczeń",
+  "Remember in the keyring": "Zapamiętaj w bazie kluczy",
+  "The user name or password was not taken.": "Nazwa użytkownika lub hasło nie zostały przyjęte.",
+  "This computer wants a user name and password.": "Ten komputer wymaga nazwy użytkownika i hasła.",
+  "Logging in to “{place}” …": "Logowanie do „{place}” …"
 }

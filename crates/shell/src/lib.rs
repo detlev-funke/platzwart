@@ -681,22 +681,85 @@ pub fn network_entries() -> io::Result<Vec<String>> {
 /// The shared folders of the computer `server` (its name, without `\`)
 /// that Explorer shows – not the hidden ones (`C$`, `ADMIN$`). Asks the
 /// computer over the network, with the user's credentials: seconds, or
-/// longer if it does not answer. Call it on a background thread.
+/// longer if it does not answer. Call it on a background thread. An error
+/// [`wants_login`] tells: the computer lists them after [`log_in`].
 ///
 /// Linux: as GVfs lists them (`gio list smb://server/`, with what the
-/// desktop knows of passwords), else `smbclient -L` as guest.
+/// desktop knows of passwords, or the login of this session), else
+/// `smbclient -L` as guest.
 pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
     sys::network_shares(server)
 }
 
-/// Where the files of the share `share` of `server` can be read. Windows:
-/// at its UNC path, `\\server\share`. Linux: GVfs mounts it (`gio mount`,
-/// with the passwords the desktop keeps, else as guest – nobody is asked
-/// for one) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`.
+/// Where the files of the share `share` of `server` can be read – checked:
+/// an error [`wants_login`] tells that it takes a [`log_in`]. Windows: at
+/// its UNC path, `\\server\share`. Linux: GVfs mounts it (`gio mount`, with
+/// the passwords the desktop keeps or the login of this session, else as
+/// guest) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`.
 /// Seconds, or a minute if the computer does not answer: call it on a
 /// background thread.
 pub fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
     sys::mount_share(server, share)
+}
+
+/// A user name and password for a computer in the network, as a login
+/// dialog takes them.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct Login {
+    /// The user name, without a domain.
+    pub user: String,
+    /// Domain or workgroup; empty: none (the computer's own accounts).
+    pub domain: String,
+    /// The password (never written anywhere but where `remember` says).
+    pub password: String,
+    /// Kept for later sessions – where the system keeps such passwords
+    /// (Windows: the Credential Manager; Linux: the keyring, as GVfs and
+    /// the file managers keep them, so they find it too).
+    pub remember: bool,
+}
+
+impl Login {
+    /// From what was typed: `DOMAIN\user` (or `DOMAIN/user`) is split up;
+    /// `user@domain` stays whole (computers take it so).
+    pub fn typed(user: &str, password: &str, remember: bool) -> Self {
+        let user = user.trim();
+        let (domain, user) = match user.split_once(['\\', '/']) {
+            Some((domain, user)) if !domain.is_empty() && !user.is_empty() => (domain, user),
+            _ => ("", user),
+        };
+        Login { user: user.to_string(), domain: domain.to_string(), password: password.to_string(), remember }
+    }
+
+    /// `DOMAIN\user`, or the user alone.
+    pub fn qualified(&self) -> String {
+        if self.domain.is_empty() { self.user.clone() } else { format!(r"{}\{}", self.domain, self.user) }
+    }
+}
+
+/// Without the password.
+impl fmt::Debug for Login {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Login").field("user", &self.user).field("domain", &self.domain).field("remember", &self.remember).finish_non_exhaustive()
+    }
+}
+
+/// Whether `error` (of [`network_shares`], [`mount_share`], [`log_in`])
+/// says the computer wants a login – or another one: a user name and
+/// password it takes.
+pub fn wants_login(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// Logs in to `server` as `login`: to the share `share`, or (`None`) to
+/// the computer, for its list of shares. Windows connects to it
+/// (`\\server\share`, `\\server\IPC$`; Windows keeps one login per computer
+/// for the session). Linux mounts it with GVfs and keeps the login for this
+/// session's further mounts on that computer. Returns where the share's
+/// files lie (as [`mount_share`]), `None` for the computer. An error
+/// [`wants_login`] tells: name or password were not taken. Over the
+/// network: call it on a background thread.
+pub fn log_in(server: &str, share: Option<&str>, login: &Login) -> io::Result<Option<PathBuf>> {
+    sys::log_in(server, share, login)
 }
 
 // ---------------------------------------------------------------------------

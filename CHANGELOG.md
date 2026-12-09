@@ -12,6 +12,16 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Logging in to computers in the network.** A share – or a computer's
+  list of shares – that wants a user name and password asks for one, as
+  Explorer does: `DOMAIN\user` too, and "Remember" keeps it where the
+  system keeps such passwords (Windows: the Credential Manager; Linux:
+  the keyring, where GVfs and the file managers find it too). A login not
+  taken is asked for again; once it is taken, the window goes on to the
+  folder it wanted. Windows keeps the login for the session (one per
+  computer), Linux for the run of Platzwart. Shares are now checked
+  before they are read, on a thread, so a share the user may not read
+  says so instead of showing up empty.
 - **Linux: the network.** "Network" in the folder tree lists the computers
   that announce shared folders on the local network (NAS, Samba servers,
   Macs – found through Avahi), the Windows PCs – found as Windows finds

@@ -54,7 +54,7 @@ use crate::file_list::{FileList, Flat, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Section};
 use crate::icons::{IconCache, SharedIcons};
-use crate::index::network::Trouble;
+use crate::index::network::{Login, Trouble, Wants};
 use crate::index::{Index, NewTree};
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
@@ -618,7 +618,8 @@ impl Platzwart {
         let index = Index::shared(cx);
         let lens = index.update(cx, |index, _| index.new_lens());
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
-        subscriptions.push(cx.subscribe(&index, |this, _, trouble: &Trouble, cx| this.network_trouble(trouble, cx)));
+        subscriptions.push(cx.subscribe_in(&index, window, |this, _, trouble: &Trouble, window, cx| this.network_trouble(trouble, window, cx)));
+        subscriptions.push(cx.subscribe(&index, |this, _, logged_in: &crate::index::LoggedIn, cx| this.logged_in(&logged_in.0, cx)));
         // Quitting: what the layout became is written.
         subscriptions.push(cx.on_app_quit(|this: &mut Self, _| {
             this.flush_layout();
@@ -709,6 +710,11 @@ impl Platzwart {
 /// What the window says while it looks for `path` in the network.
 fn looking_for(path: &std::path::Path) -> SharedString {
     tr!("Looking for “{path}” …", path = path.display()).into()
+}
+
+/// What the window says while it logs in to `place` in the network.
+fn logging_in(place: &str) -> SharedString {
+    tr!("Logging in to “{place}” …", place = place).into()
 }
 
 /// Whether `path` lies in the network: a UNC path, on a network drive, or

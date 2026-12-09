@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use platzwart_core::network::{self, UncPath};
 use platzwart_core::{DirState, FsTree, NodeId, Scanner, scan};
+pub use platzwart_shell::Login;
 
 /// A question to the network, answered on a thread of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -23,26 +24,88 @@ pub enum Ask {
     Shares(String),
     /// Whether `\\server\share` is there (one not listed: hidden, or typed).
     Share(String, String),
-    /// Where the files of `\\server\share` can be read – on Linux once GVfs
-    /// has mounted it (see `Network::mounting`).
+    /// Where the files of `\\server\share` can be read, once the user may
+    /// (see `Network::mounting`) – on Linux once GVfs has mounted it.
     Mount(String, String),
+    /// Log in to the share – or (`None`) to the computer, for its shares.
+    LogIn(String, Option<String>, Login),
 }
 
 /// The answer to an [`Ask`].
 #[derive(Debug)]
 pub enum Found {
     Computers(Vec<String>),
-    Shares(String, Result<Vec<String>, String>),
-    Share(String, String, Result<(), String>),
-    Mounted(String, String, Result<PathBuf, String>),
+    Shares(String, Result<Vec<String>, Failure>),
+    Share(String, String, Result<(), Failure>),
+    Mounted(String, String, Result<PathBuf, Failure>),
+    /// Where the share's files lie, if it was one.
+    LoggedIn(String, Option<String>, Result<Option<PathBuf>, Failure>),
+}
+
+/// Why the network said no: the system's words, and whether a login (or
+/// another one) would let the user in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub message: String,
+    pub login: bool,
+}
+
+impl Failure {
+    /// One a login would get past.
+    #[cfg(test)]
+    pub fn login(message: &str) -> Self {
+        Failure { message: message.into(), login: true }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Failure { message: message.into(), login: false }
+    }
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(error: std::io::Error) -> Self {
+        Failure { login: platzwart_shell::wants_login(&error), message: error.to_string() }
+    }
+}
+
+/// What a login would do for a place that could not be reached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wants {
+    /// Nothing: it is not there, or does not answer.
+    #[default]
+    Nothing,
+    /// It wants a user name and password.
+    Login,
+    /// The login given was not taken.
+    OtherLogin,
 }
 
 /// A place in the network that could not be reached: why (the system's
-/// words), or `None` if it is not there.
+/// words), or `None` if it is not there – and whether a login would help.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trouble {
     pub path: PathBuf,
     pub error: Option<String>,
+    pub wants: Wants,
+}
+
+impl Trouble {
+    /// Not there.
+    pub fn missing(path: PathBuf) -> Self {
+        Trouble { path, error: None, wants: Wants::Nothing }
+    }
+
+    /// `failure` there – after a login given (`logged_in`), or not.
+    pub fn failed(path: PathBuf, failure: Failure, logged_in: bool) -> Self {
+        let wants = match (failure.login, logged_in) {
+            (false, _) => Wants::Nothing,
+            (true, false) => Wants::Login,
+            (true, true) => Wants::OtherLogin,
+        };
+        Trouble { path, error: Some(failure.message), wants }
+    }
 }
 
 /// Asks the network (on a thread of its own), answers through the sender.
@@ -71,9 +134,15 @@ pub struct Network {
     listed: HashSet<String>,
     /// Paths to go to, not in the tree yet.
     wanted: Vec<UncPath>,
-    /// Shares are mounted before they are read, and read where they are
-    /// mounted (Linux: by GVfs); else at their UNC paths (Windows).
+    /// Shares are checked (the user may read them – else a login is
+    /// wanted) and mounted before they are read, and read where they are
+    /// mounted: on Linux where GVfs has them, on Windows at their UNC paths.
     mount: bool,
+    /// Paths to go to once a login went through: computer, share (lower
+    /// case) and the path.
+    after_login: Vec<(String, Option<String>, UncPath)>,
+    /// Places logged in to since asked last (see `take_logged_in`).
+    logged_in: Vec<PathBuf>,
 }
 
 impl Default for Network {
@@ -88,17 +157,34 @@ impl Network {
         if cfg!(test) {
             Self::with(Box::new(|_, _| {}), Box::new(|_, _| None))
         } else {
-            Self::with(Box::new(ask_in_background), Box::new(|tree, node| scan::list_on_demand(tree, &[node])))
-                .mounting(cfg!(target_os = "linux"))
+            Self::with(Box::new(ask_in_background), Box::new(|tree, node| scan::list_on_demand(tree, &[node]))).mounting(true)
         }
     }
 
     pub fn with(ask: Asker, list: Lister) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, ask, list, open: HashSet::new(), searched: false, listed: HashSet::new(), wanted: Vec::new(), mount: false }
+        Self {
+            tx,
+            rx,
+            ask,
+            list,
+            open: HashSet::new(),
+            searched: false,
+            listed: HashSet::new(),
+            wanted: Vec::new(),
+            mount: false,
+            after_login: Vec::new(),
+            logged_in: Vec::new(),
+        }
     }
 
-    /// Whether shares are mounted before they are read (Linux).
+    /// The places logged in to since asked last: `\\server` or
+    /// `\\server\share`.
+    pub fn take_logged_in(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.logged_in)
+    }
+
+    /// Whether shares are checked and mounted before they are read.
     pub fn mounting(mut self, mount: bool) -> Self {
         self.mount = mount;
         self
@@ -136,10 +222,22 @@ impl Network {
             Ask::Shares(server) => Ask::Shares(server.to_lowercase()),
             Ask::Share(server, share) => Ask::Share(server.to_lowercase(), share.to_lowercase()),
             Ask::Mount(server, share) => Ask::Mount(server.to_lowercase(), share.to_lowercase()),
+            Ask::LogIn(server, share, _) => login_key(server, share.as_deref()),
         };
         if self.open.insert(key) {
             (self.ask)(question, self.tx.clone());
         }
+    }
+
+    /// Logs in to the share `share` of `server` (or to the computer, for
+    /// its shares) as `login` – and goes on to `then` once it went through
+    /// (see [`Network::apply`]). What the login does not get past comes as
+    /// a trouble (`Wants::OtherLogin`).
+    pub fn log_in(&mut self, server: String, share: Option<String>, login: Login, then: Option<UncPath>) {
+        if let Some(path) = then {
+            self.after_login.push((server.to_lowercase(), share.as_deref().map(str::to_lowercase), path));
+        }
+        self.ask(Ask::LogIn(server, share, login));
     }
 
     /// `node` was opened or unfolded: the network looks for its computers
@@ -223,7 +321,7 @@ impl Network {
                                 respell(tree, computer, &shares);
                             }
                         }
-                        Err(error) => troubles.push(Trouble { path: PathBuf::from(format!(r"\\{server}")), error: Some(error) }),
+                        Err(failure) => troubles.push(Trouble::failed(PathBuf::from(format!(r"\\{server}")), failure, false)),
                     }
                 }
                 Found::Share(server, share, result) => {
@@ -234,9 +332,7 @@ impl Network {
                                 tree.add_on_demand(computer, &[share]);
                             }
                         }
-                        Err(error) => {
-                            troubles.push(Trouble { path: PathBuf::from(format!(r"\\{server}\{share}")), error: Some(error) })
-                        }
+                        Err(failure) => troubles.push(Trouble::failed(PathBuf::from(format!(r"\\{server}\{share}")), failure, false)),
                     }
                 }
                 Found::Mounted(server, share, result) => {
@@ -252,7 +348,51 @@ impl Network {
                                 scanners.extend((self.list)(tree, node));
                             }
                         }
-                        Err(error) => troubles.push(Trouble { path: unc, error: Some(error) }),
+                        Err(failure) => troubles.push(Trouble::failed(unc, failure, false)),
+                    }
+                }
+                Found::LoggedIn(server, share, result) => {
+                    self.open.remove(&login_key(&server, share.as_deref()));
+                    let place = match &share {
+                        Some(share) => PathBuf::from(format!(r"\\{server}\{share}")),
+                        None => PathBuf::from(format!(r"\\{server}")),
+                    };
+                    let key = (server.to_lowercase(), share.as_deref().map(str::to_lowercase));
+                    let then: Vec<UncPath> = self
+                        .after_login
+                        .extract_if(.., |(s, sh, _)| (&*s, &*sh) == (&key.0, &key.1))
+                        .map(|(_, _, path)| path)
+                        .collect();
+                    match result {
+                        Ok(mount) => {
+                            match &share {
+                                // Its shares, now that it lists them.
+                                None => {
+                                    self.listed.remove(&key.0);
+                                    self.ask(Ask::Shares(server.clone()));
+                                }
+                                Some(share) => {
+                                    if let Some(computer) = computer(tree, &server) {
+                                        tree.add_on_demand(computer, std::slice::from_ref(share));
+                                    }
+                                    if let Some(mount) = mount {
+                                        tree.set_share_mount(&server, share, mount);
+                                    }
+                                    if let Some(node) = tree.find_path(&place)
+                                        && tree.node(node).on_demand
+                                    {
+                                        scanners.extend((self.list)(tree, node));
+                                    }
+                                }
+                            }
+                            for path in then {
+                                if !self.wanted.contains(&path) {
+                                    self.wanted.push(path);
+                                }
+                            }
+                            self.logged_in.push(place);
+                        }
+                        Err(failure) => troubles.push(Trouble::failed(place, failure, true)),
                     }
                 }
             }
@@ -276,7 +416,7 @@ impl Network {
                         self.wanted.push(path);
                     }
                     Step::There => {}
-                    Step::Missing => troubles.push(Trouble { path: path.path(), error: None }),
+                    Step::Missing => troubles.push(Trouble::missing(path.path())),
                 }
                 break;
             }
@@ -344,6 +484,12 @@ enum Step {
     Missing,
 }
 
+/// What a login to the share (or computer) is kept as among the questions
+/// out: names in lower case, without the login.
+fn login_key(server: &str, share: Option<&str>) -> Ask {
+    Ask::LogIn(server.to_lowercase(), share.map(str::to_lowercase), Login::default())
+}
+
 /// The computer `server` in the tree – put there if it is not yet.
 fn computer(tree: &mut FsTree, server: &str) -> Option<NodeId> {
     let network = tree.network()?;
@@ -377,21 +523,25 @@ fn ask_in_background(question: Ask, tx: Sender<Found>) {
                 Found::Computers(network::computer_names(platzwart_shell::network_entries().unwrap_or_default()))
             }
             Ask::Shares(server) => {
-                let shares = platzwart_shell::network_shares(&server).map(network::tidy_names).map_err(|e| e.to_string());
+                let shares = platzwart_shell::network_shares(&server).map(network::tidy_names).map_err(Failure::from);
                 Found::Shares(server, shares)
             }
             Ask::Share(server, share) => {
-                // Linux: there if GVfs can mount it.
+                // There if the user may read it (Linux: GVfs can mount it).
                 let there = match platzwart_shell::mount_share(&server, &share).and_then(std::fs::metadata) {
                     Ok(meta) if meta.is_dir() => Ok(()),
-                    Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::NotADirectory).to_string()),
-                    Err(e) => Err(e.to_string()),
+                    Ok(_) => Err(Failure::from(std::io::Error::from(std::io::ErrorKind::NotADirectory))),
+                    Err(e) => Err(Failure::from(e)),
                 };
                 Found::Share(server, share, there)
             }
             Ask::Mount(server, share) => {
-                let mount = platzwart_shell::mount_share(&server, &share).map_err(|e| e.to_string());
+                let mount = platzwart_shell::mount_share(&server, &share).map_err(Failure::from);
                 Found::Mounted(server, share, mount)
+            }
+            Ask::LogIn(server, share, login) => {
+                let result = platzwart_shell::log_in(&server, share.as_deref(), &login).map_err(Failure::from);
+                Found::LoggedIn(server, share, result)
             }
         };
         let _ = tx.send(found);
@@ -414,22 +564,48 @@ mod tests {
     /// (and a hidden one, Admin$), answering at once; every question is
     /// noted. Folders are "read" from a fixed list.
     fn fake(asked: Rc<RefCell<Vec<Ask>>>) -> Network {
+        // PC lists its shares (Users) once logged in to.
+        let pc_open = std::cell::Cell::new(false);
         let ask: Asker = Box::new(move |question, tx| {
             asked.borrow_mut().push(question.clone());
             let nas = |s: &str| s.eq_ignore_ascii_case("NAS");
             let found = match question {
                 Ask::Computers => Found::Computers(vec!["NAS".into(), "PC".into()]),
                 Ask::Shares(s) if nas(&s) => Found::Shares(s, Ok(vec!["Daten".into(), "Fotos".into()])),
+                Ask::Shares(s) if s.eq_ignore_ascii_case("PC") => {
+                    let shares = if pc_open.get() { Ok(vec!["Users".into()]) } else { Err(Failure::login("Zugriff verweigert")) };
+                    Found::Shares(s, shares)
+                }
                 Ask::Shares(s) => Found::Shares(s, Err("Der Netzwerkpfad wurde nicht gefunden.".into())),
                 Ask::Share(s, share) if nas(&s) && ["daten", "fotos", "admin$"].contains(&share.to_lowercase().as_str()) => {
                     Found::Share(s, share, Ok(()))
+                }
+                Ask::Share(s, share) if nas(&s) && share.eq_ignore_ascii_case("privat") => {
+                    Found::Share(s, share, Err(Failure::login("Anmeldung erforderlich")))
                 }
                 Ask::Share(s, share) => Found::Share(s, share, Err("Zugriff verweigert".into())),
                 Ask::Mount(s, share) if nas(&s) && ["daten", "fotos"].contains(&share.to_lowercase().as_str()) => {
                     let mount = mount_of(&share);
                     Found::Mounted(s, share, Ok(mount))
                 }
+                // Privat: only for jan (password "geheim"), as for the
+                // computer's list of shares on PC.
+                Ask::Mount(s, share) if nas(&s) && share.eq_ignore_ascii_case("privat") => {
+                    Found::Mounted(s, share, Err(Failure::login("Anmeldung erforderlich")))
+                }
                 Ask::Mount(s, share) => Found::Mounted(s, share, Err("Keine Berechtigung".into())),
+                Ask::LogIn(s, share, login) => {
+                    let taken = login.user == "jan" && login.password == "geheim";
+                    let result = match &share {
+                        _ if !taken => Err(Failure::login("Falsches Kennwort")),
+                        Some(share) => Ok(Some(mount_of(share))),
+                        None => Ok(None),
+                    };
+                    if taken && share.is_none() {
+                        pc_open.set(true);
+                    }
+                    Found::LoggedIn(s, share, result)
+                }
             };
             tx.send(found).unwrap();
         });
@@ -439,6 +615,8 @@ mod tests {
             let entries = match tree.name(node).to_lowercase().as_str() {
                 "daten" => vec![dir("Projekte"), dir("Archiv")],
                 "projekte" => vec![dir("2024")],
+                "privat" => vec![dir("Steuer")],
+                "steuer" => vec![dir("2025")],
                 _ => Vec::new(),
             };
             tree.apply(Listing { token, entries, errors: 0, relist: false });
@@ -504,14 +682,76 @@ mod tests {
         let geheim = tree.add_on_demand(nas, &["Geheim".into()])[0];
         network.open(&mut tree, geheim);
         let (_, troubles) = network.apply(&mut tree);
-        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Keine Berechtigung".into()) }]);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Keine Berechtigung".into()), wants: Wants::Nothing }]);
         assert_eq!(tree.share_mount("NAS", "Geheim"), None);
         assert!(!network.busy());
     }
 
-    /// Windows reads shares where they are: nothing is mounted.
+    /// A share that wants a login says so; the login given goes on to the
+    /// path wanted. One not taken says so too – and leaves nothing open.
     #[test]
-    fn windows_mounts_nothing() {
+    fn a_login_opens_the_way() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone()).mounting(true);
+        let mut tree = tree();
+        // Two folders down: once logged in, they are read on the way.
+        let wanted = unc(r"\\NAS\Privat\Steuer\2025");
+        network.reach(&mut tree, wanted.clone());
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Privat".into(), error: Some("Anmeldung erforderlich".into()), wants: Wants::Login }]);
+        assert!(!network.busy());
+
+        // A wrong password: asked again, nothing gone on to.
+        network.log_in("NAS".into(), Some("Privat".into()), Login::typed("jan", "falsch", false), Some(wanted.clone()));
+        assert!(network.busy());
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Privat".into(), error: Some("Falsches Kennwort".into()), wants: Wants::OtherLogin }]);
+        assert!(!network.busy(), "the path waits for the next login, not here");
+
+        network.log_in("NAS".into(), Some("Privat".into()), Login::typed(r"WORKGROUP\jan", "geheim", true), Some(wanted.clone()));
+        let (_, troubles) = network.apply(&mut tree);
+        assert!(troubles.is_empty(), "{troubles:?}");
+        assert!(matches!(asked.borrow().last(), Some(Ask::LogIn(s, Some(sh), login)) if s == "NAS" && sh == "Privat" && login.domain == "WORKGROUP" && login.remember));
+        assert_eq!(network.take_logged_in(), [PathBuf::from(r"\\NAS\Privat")]);
+        assert!(network.take_logged_in().is_empty());
+        let found = tree.find_path(Path::new(r"\\NAS\Privat\Steuer\2025")).expect("gone on to it");
+        assert_eq!(tree.path(found), mount_of("Privat").join("Steuer").join("2025"));
+        assert!(!network.busy());
+
+        // A computer that lists its shares only to someone logged in.
+        let pc = tree.add_on_demand(tree.network().unwrap(), &["PC".into()])[0];
+        network.open(&mut tree, pc);
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\PC".into(), error: Some("Zugriff verweigert".into()), wants: Wants::Login }]);
+        network.log_in("PC".into(), None, Login::typed("jan", "geheim", false), None);
+        network.apply(&mut tree);
+        network.apply(&mut tree);
+        assert!(tree.find_path(Path::new(r"\\PC\Users")).is_some(), "its shares, now");
+        assert!(!network.busy());
+    }
+
+    /// The same login asked twice is asked once.
+    #[test]
+    fn one_login_at_a_time() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = Network::with(
+            {
+                let asked = asked.clone();
+                Box::new(move |question, _| asked.borrow_mut().push(question))
+            },
+            Box::new(|_, _| None),
+        );
+        network.log_in("NAS".into(), Some("Privat".into()), Login::typed("jan", "a", false), None);
+        network.log_in("nas".into(), Some("privat".into()), Login::typed("jan", "b", false), None);
+        assert_eq!(asked.borrow().len(), 1);
+        network.log_in("NAS".into(), None, Login::typed("jan", "a", false), None);
+        assert_eq!(asked.borrow().len(), 2, "the computer is another");
+    }
+
+    /// Without mounting, shares are read where they are (and nothing is
+    /// checked first).
+    #[test]
+    fn shares_read_where_they_are() {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut network = fake(asked.clone());
         let mut tree = tree();
@@ -570,15 +810,15 @@ mod tests {
         let mut tree = tree();
         network.reach(&mut tree, unc(r"\\Gibtsnicht"));
         let (_, troubles) = network.apply(&mut tree);
-        assert_eq!(troubles, [Trouble { path: r"\\Gibtsnicht".into(), error: Some("Der Netzwerkpfad wurde nicht gefunden.".into()) }]);
+        assert_eq!(troubles, [Trouble::failed(r"\\Gibtsnicht".into(), "Der Netzwerkpfad wurde nicht gefunden.".into(), false)]);
         assert!(tree.find_path(Path::new(r"\\Gibtsnicht")).is_none(), "no computer that is not there");
         network.reach(&mut tree, unc(r"\\NAS\Geheim\x"));
         let (_, troubles) = network.apply(&mut tree);
-        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Zugriff verweigert".into()) }]);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Zugriff verweigert".into()), wants: Wants::Nothing }]);
         // The share is there, the folder not.
         network.reach(&mut tree, unc(r"\\NAS\Daten\Nix"));
         let (_, troubles) = network.apply(&mut tree);
-        assert_eq!(troubles, [Trouble { path: r"\\NAS\Daten\Nix".into(), error: None }]);
+        assert_eq!(troubles, [Trouble::missing(r"\\NAS\Daten\Nix".into())]);
         assert!(!network.busy());
     }
 

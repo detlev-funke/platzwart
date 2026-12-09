@@ -10,6 +10,7 @@ mod command_bar;
 mod drag_out;
 mod esc;
 mod lens;
+mod network;
 mod own_change;
 #[cfg(windows)]
 mod own_console;
