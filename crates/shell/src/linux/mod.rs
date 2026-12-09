@@ -2,11 +2,13 @@
 //! file manager over D-Bus (`org.freedesktop.FileManager1`), files on the
 //! clipboard the way file managers put them there (`text/uri-list`,
 //! `x-special/gnome-copied-files`) – and copy / move of its own
-//! ([`crate::copy`]). What Linux has nothing for (shell icons, Explorer's
-//! menu and preview pane, the registry …) is [`crate::unsupported`]'s.
+//! ([`crate::copy`]), icons from the icon theme, thumbnails from the
+//! desktop's cache. What Linux has nothing for (Explorer's menu and
+//! preview pane, the registry …) is [`crate::unsupported`]'s.
 
 mod clipboard;
 mod desktop;
+mod icons;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,20 +16,23 @@ use std::path::{Path, PathBuf};
 use crate::{FileOp, OpOutcome, OpUi};
 
 pub(crate) use crate::unsupported::{
-    PreviewPane, ShellMenu, can_paste_from_clipboard, drag_out, enable_backup_reading, folder_icon, icon_for_extension,
-    icon_for_path, is_elevated, network_entries, network_shares, open_with_dialog, paste_from_clipboard, program_name,
-    registry, start_in_front, virtual_files_from_clipboard,
+    PreviewPane, ShellMenu, can_paste_from_clipboard, drag_out, enable_backup_reading, is_elevated, network_entries,
+    network_shares, open_with_dialog, paste_from_clipboard, program_name, registry, start_in_front,
+    virtual_files_from_clipboard,
 };
 pub(crate) use clipboard::{
     clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard,
 };
 pub(crate) use desktop::{Handle, has_properties, open, properties, reveal, wait};
+pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path};
 
 /// A picture of the file: the one the desktop's file manager cached
 /// (videos, PDFs …), else for an image the image itself
-/// ([`crate::thumbnails`]).
-pub(crate) fn thumbnail(path: &Path, size: u32, _only_thumbnail: bool) -> Option<crate::Icon> {
+/// ([`crate::thumbnails`]); else, unless `only_thumbnail`, its icon at
+/// that size.
+pub(crate) fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<crate::Icon> {
     crate::thumbnails::thumbnail(crate::thumbnails::cache_dir().as_deref(), path, size)
+        .or_else(|| (!only_thumbnail).then(|| icons::icon_at(path, size)).flatten())
 }
 
 /// No asking for administrator rights here (the app offers it on Windows

@@ -51,10 +51,12 @@
 //! (`org.freedesktop.FileManager1`); the file clipboard is the X11
 //! `CLIPBOARD` selection in the forms file managers use
 //! (`x-special/gnome-copied-files`, `text/uri-list`) – Wayland desktops hand
-//! it on through XWayland. [`file_operation`] copies and moves itself,
-//! without dialogs: a name taken gets a free one. Moving to the trash is not
-//! this crate's (the app uses the `trash` crate, which follows the
-//! FreeDesktop trash specification).
+//! it on through XWayland. Icons come from the user's icon theme, by the
+//! type shared-mime-info gives a name; [`thumbnail`]s from the desktop's
+//! thumbnail cache, or images themselves. [`file_operation`] copies and
+//! moves itself, without dialogs: a name taken gets a free one. Moving to
+//! the trash is not this crate's (the app uses the `trash` crate, which
+//! follows the FreeDesktop trash specification).
 //!
 //! # Other platforms
 //!
@@ -88,6 +90,8 @@ use unsupported as sys;
 
 mod copy;
 mod freedesktop;
+#[cfg(any(test, target_os = "linux"))]
+mod icon_theme;
 #[cfg(any(test, target_os = "linux"))]
 mod thumbnails;
 
@@ -858,14 +862,13 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
-    /// Linux has no shell icons, menus or previews; copy and move work
-    /// (the clipboard, the bus and xdg-open are never touched here).
+    /// Linux has no Explorer menus or previews; copy and move work (the
+    /// clipboard, the bus, xdg-open and the icon theme are never touched
+    /// here – the icons are `icon_theme`'s tests).
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_without_a_shell() {
         assert!(!needs_own_icon(Path::new("a.exe")));
-        assert!(icon_for_extension("txt", IconSize::Small).is_none());
-        assert!(folder_icon(IconSize::Small, false).is_none());
         assert!(!PreviewPane::has_handler(Path::new("/tmp/a.pdf")));
         assert_eq!(ShellMenu::new(&[PathBuf::from("/tmp")], 0).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
         assert!(!can_paste_from_clipboard());

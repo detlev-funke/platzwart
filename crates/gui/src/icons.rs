@@ -1,6 +1,6 @@
-//! System file icons (Windows shell), cached. Icons by extension are cheap
-//! and fetched on first use; icons that belong to one file (exe, lnk, ico …)
-//! are fetched in the background. Where no system icon is available the
+//! System file icons (Windows shell; on Linux the icon theme), cached.
+//! Icons by extension are cheap and fetched on first use; icons that belong
+//! to one file (exe, lnk, ico, drives …) are fetched in the background. Where no system icon is available the
 //! views fall back to Lucide symbols.
 
 use std::cell::RefCell;

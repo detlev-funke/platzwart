@@ -20,12 +20,15 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 png = "0.18"
 md5 = "0.8"
+# Icons of the icon theme drawn from SVG (gpui draws its own SVGs with it).
+resvg = { version = "0.49", default-features = false }
 
 # The freedesktop.org parts are tested on every platform.
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 png = "0.18"
 md5 = "0.8"
+resvg = { version = "0.49", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

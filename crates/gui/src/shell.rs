@@ -20,11 +20,15 @@ pub fn has_properties() -> bool {
 }
 
 /// Asks the desktop early, on a thread of its own, whether it has a
-/// properties dialog (Linux: a D-Bus round trip), so the first menu opened
-/// does not wait for it.
+/// properties dialog (Linux: a D-Bus round trip) and which icon theme it
+/// uses (Linux: the theme's index and the known file types are read), so
+/// the first menu and the first icons do not wait for it.
 pub fn ask_ahead() {
     #[cfg(all(target_os = "linux", not(test)))]
-    let _ = std::thread::Builder::new().name("ask-desktop".into()).spawn(platzwart_shell::has_properties);
+    let _ = std::thread::Builder::new().name("ask-desktop".into()).spawn(|| {
+        let _ = platzwart_shell::folder_icon(platzwart_shell::IconSize::Small, false);
+        platzwart_shell::has_properties()
+    });
 }
 
 pub fn reveal_label() -> &'static str {

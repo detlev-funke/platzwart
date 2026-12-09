@@ -121,7 +121,7 @@ fn from_image(path: &Path, len: u64, size: u32) -> Option<Icon> {
 }
 
 /// `image` made smaller to fit in a `size` square, never larger.
-fn fit(image: DynamicImage, size: u32) -> Icon {
+pub(crate) fn fit(image: DynamicImage, size: u32) -> Icon {
     let image = if image.width() > size || image.height() > size { image.thumbnail(size, size) } else { image };
     let rgba = image.into_rgba8();
     Icon { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }

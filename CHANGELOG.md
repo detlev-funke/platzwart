@@ -90,6 +90,14 @@ in the file properties of `platzwart.exe`.
   read from the file, turned upright as their EXIF says; nothing is
   written to the cache. URIs of files are now written the way GLib does
   (the cache finds files by that text).
+- **Linux: icons from the icon theme.** Files, folders and drives show
+  the icons of the theme the desktop uses – Adwaita, Breeze, Yaru,
+  Papirus … (from KDE's settings, the desktop's settings manager or
+  GTK's), with the themes it builds on and `hicolor` behind it. A file's
+  type comes from its name, as the desktop knows it (shared-mime-info);
+  drives are disks, sticks, network shares or CDs. Tiles show the icon at
+  their size where there is no thumbnail. SVG icons are drawn sharp at
+  any size.
 - **Packages for Linux (x64):** Each release brings
   `Platzwart-<version>-linux-x64.deb` for Debian and Ubuntu (`sudo apt
   install ./…`) and `Platzwart-<version>-linux-x64.tar.gz` for any other
