@@ -358,6 +358,10 @@ pub struct FsTree {
     names: String,
     /// Display names of the top-level entries (drive labels).
     labels: Vec<String>,
+    /// Shares of the network read somewhere else – on Linux where GVfs
+    /// mounted them –, by computer and share in lower case (see
+    /// [`FsTree::set_share_mount`]).
+    share_mounts: HashMap<(String, String), PathBuf>,
     /// Node of each directory token; `NO_NODE` until its parent's listing arrived.
     tokens: Vec<NodeId>,
     /// Hands out tokens; shared with every scanner feeding this tree.
@@ -441,6 +445,7 @@ impl FsTree {
             folders: Vec::new(),
             names: String::new(),
             labels: Vec::new(),
+            share_mounts: HashMap::new(),
             tokens: Vec::new(),
             next_token: Arc::new(AtomicU32::new(0)),
             excluded: Arc::new(Vec::new()),
@@ -498,8 +503,9 @@ impl FsTree {
 
     /// Adds the folders `names` to the folder `parent` – each read only when
     /// opened (see [`FsTree::list_on_demand`]), shallow if `parent` is –;
-    /// names already there stay as they are. A `parent` not read yet counts
-    /// as read now. Something new needs a new block of rows: the entries
+    /// names already there stay as they are (case does not count, on every
+    /// platform, as in SMB). A `parent` not read yet counts as read now.
+    /// Something new needs a new block of rows: the entries
     /// already there move along (see [`FsTree::moved`]). Returns the node of
     /// each name. For the computers of the network and their shares; not for
     /// the virtual root.
@@ -521,8 +527,8 @@ impl FsTree {
                 self.complete(parent);
             }
         }
-        let mut seen: std::collections::HashSet<String> = self.live_children(parent).map(|c| name_key(self.name(c))).collect();
-        let fresh: Vec<&String> = names.iter().filter(|n| !n.is_empty() && seen.insert(name_key(n))).collect();
+        let mut seen: std::collections::HashSet<String> = self.live_children(parent).map(|c| self.name(c).to_lowercase()).collect();
+        let fresh: Vec<&String> = names.iter().filter(|n| !n.is_empty() && seen.insert(n.to_lowercase())).collect();
         if !fresh.is_empty() {
             changed = true;
             if self.moved.len() > MOVES_KEPT {
@@ -570,8 +576,8 @@ impl FsTree {
             self.structure += 1;
             self.note(Change::Entries(parent));
         }
-        let children: HashMap<String, NodeId> = self.live_children(parent).map(|c| (name_key(self.name(c)), c)).collect();
-        names.iter().filter_map(|n| children.get(&name_key(n)).copied()).collect()
+        let children: HashMap<String, NodeId> = self.live_children(parent).map(|c| (self.name(c).to_lowercase(), c)).collect();
+        names.iter().filter_map(|n| children.get(&n.to_lowercase()).copied()).collect()
     }
 
     /// The network's folder (see [`crate::network`]), if the tree has one.
@@ -584,6 +590,23 @@ impl FsTree {
     pub fn network_depth(&self, id: NodeId) -> Option<usize> {
         let network = self.network()?;
         self.ancestors_and_self(id).position(|a| a == network)
+    }
+
+    /// The share `share` of `server` is read at `mount` (on Linux where GVfs
+    /// mounted it): from now on the paths of what lies on it start there,
+    /// and paths there lead to it. Names count without case.
+    pub fn set_share_mount(&mut self, server: &str, share: &str, mount: PathBuf) {
+        self.share_mounts.insert((server.to_lowercase(), share.to_lowercase()), mount);
+        self.version += 1;
+    }
+
+    /// Where the share `share` of `server` is read, if not at its UNC path
+    /// (see [`FsTree::set_share_mount`]).
+    pub fn share_mount(&self, server: &str, share: &str) -> Option<&Path> {
+        if self.share_mounts.is_empty() {
+            return None;
+        }
+        self.share_mounts.get(&(server.to_lowercase(), share.to_lowercase())).map(PathBuf::as_path)
     }
 
     /// Copies the entry `old` to a new row at the end of the table; its old
@@ -1429,13 +1452,25 @@ impl FsTree {
         }
     }
 
-    /// Full path of a node. The virtual root has an empty path.
+    /// Full path of a node. The virtual root has an empty path. In the
+    /// network `\\server\share\…` on every platform – or, for a share read
+    /// somewhere else, the path there.
     pub fn path(&self, id: NodeId) -> PathBuf {
         let mut parts = Vec::new();
         let mut current = id;
         while current != NO_NODE && current != 0 {
             parts.push(self.name(current));
             current = self.row(current).parent;
+        }
+        if parts.len() > 1 && parts.last() == Some(&NETWORK) {
+            // Computer, share, folders.
+            let below: Vec<&str> = parts[..parts.len() - 1].iter().rev().copied().collect();
+            if let [server, share, rest @ ..] = below.as_slice()
+                && let Some(mount) = self.share_mount(server, share)
+            {
+                return rest.iter().fold(mount.to_path_buf(), |path, part| path.join(part));
+            }
+            return PathBuf::from(format!(r"\\{}", below.join(r"\")));
         }
         parts.iter().rev().collect()
     }
@@ -1459,14 +1494,33 @@ impl FsTree {
     /// The node for a path, if that part of the tree has been listed (and
     /// `lens` leaves it in). Compares case-insensitively on Windows and macOS.
     fn find_path_in(&self, lens: LensId, path: &Path) -> Option<NodeId> {
-        // `\\server\share\…` lies in the network: computer, share, folders.
+        // `\\server\share\…` lies in the network: computer, share, folders
+        // (computers and shares named without case, everywhere).
         let network = self.network();
         if let Some(network) = network
             && let Some(unc) = UncPath::parse(&path.to_string_lossy())
         {
             let mut id = network;
-            for part in unc.parts() {
-                id = self.live_children_in(lens, id).find(|&c| names_equal(self.name(c), part))?;
+            for (depth, part) in unc.parts().iter().enumerate() {
+                id = self
+                    .live_children_in(lens, id)
+                    .find(|&c| if depth < 2 { same_net_name(self.name(c), part) } else { names_equal(self.name(c), part) })?;
+            }
+            return Some(id);
+        }
+        // Below a share read somewhere else (see `set_share_mount`).
+        if let Some(network) = network
+            && let Some((server, share, rest)) = self
+                .share_mounts
+                .iter()
+                .find_map(|((server, share), mount)| strip_prefix(path, mount).map(|rest| (server, share, rest)))
+        {
+            let mut id = network;
+            for part in [server, share] {
+                id = self.live_children_in(lens, id).find(|&c| same_net_name(self.name(c), part))?;
+            }
+            for part in rest {
+                id = self.live_children_in(lens, id).find(|&c| names_equal(self.name(c), &part))?;
             }
             return Some(id);
         }
@@ -1777,6 +1831,12 @@ fn strip_prefix(path: &Path, prefix: &Path) -> Option<Vec<String>> {
         }
     }
     Some(parts.map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+}
+
+/// Whether two names of computers or shares are the same: without case,
+/// on every platform (as SMB has it).
+fn same_net_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase())
 }
 
 /// A name as [`names_equal`] compares it.
@@ -2387,6 +2447,50 @@ mod tests {
         tree.set_exclusions(OWN, Some(&Exclusions { extensions: vec!["log".into()], ..Default::default() }));
         assert_eq!(counted(&tree, OWN), own);
         assert_eq!(counted(&tree, ALL), all);
+    }
+
+    /// The network's paths are `\\server\share\…` on every platform; a
+    /// share read somewhere else (Linux: where GVfs mounted it) has its
+    /// folders' paths there, and paths there lead back to them. Names of
+    /// computers and shares count without case everywhere.
+    #[test]
+    fn a_share_read_somewhere_else() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut tree = FsTree::with_on_demand([], [(Path::new(NETWORK), "Network", true)]);
+        let network = tree.network().unwrap();
+        let nas = tree.add_on_demand(network, &names(&["NAS"]))[0];
+        assert_eq!(tree.add_on_demand(network, &names(&["nas"])), [nas], "the same computer");
+        let shares = tree.add_on_demand(nas, &names(&["Daten", "Fotos"]));
+        let (daten, fotos) = (shares[0], shares[1]);
+        let token = tree.list_on_demand(daten).unwrap();
+        tree.apply(Listing {
+            token,
+            entries: vec![
+                Entry { name: "Projekte".into(), kind: NodeKind::Dir, size: 0, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None },
+                file("a.txt", 5),
+            ],
+            errors: 0,
+            relist: false,
+        });
+        let projekte = tree.find_path(Path::new(r"\\NAS\Daten\Projekte")).unwrap();
+        assert_eq!(tree.path(nas), Path::new(r"\\NAS"));
+        assert_eq!(tree.path(projekte), Path::new(r"\\NAS\Daten\Projekte"));
+        assert_eq!(tree.find_path(Path::new(r"\\nas\daten\Projekte")), Some(projekte));
+        assert_eq!(tree.share_mount("nas", "daten"), None);
+
+        let mount = std::env::temp_dir().join("gvfs").join("smb-share:server=nas,share=daten");
+        tree.set_share_mount("Nas", "DATEN", mount.clone());
+        assert_eq!(tree.share_mount("NAS", "Daten"), Some(mount.as_path()));
+        assert_eq!(tree.path(daten), mount);
+        assert_eq!(tree.path(projekte), mount.join("Projekte"));
+        let a = tree.find_path(&mount.join("a.txt")).expect("found by where it is read");
+        assert_eq!(tree.name(a), "a.txt");
+        assert_eq!(tree.find_path(&mount), Some(daten));
+        assert_eq!(tree.find_path(&mount.join("Projekte")), Some(projekte));
+        assert_eq!(tree.find_path(&mount.join("nix")), None);
+        // Still found by its UNC path; the other share keeps its own.
+        assert_eq!(tree.find_path(Path::new(r"\\NAS\Daten\Projekte")), Some(projekte));
+        assert_eq!(tree.path(fotos), Path::new(r"\\NAS\Fotos"));
     }
 
     /// A share asked for before its computer's shares were found counts it

@@ -711,11 +711,13 @@ fn looking_for(path: &std::path::Path) -> SharedString {
     tr!("Looking for “{path}” …", path = path.display()).into()
 }
 
-/// Whether `path` lies in the network: a UNC path, or on a network drive.
-/// It may not answer for long: no watching, no checks on this thread.
+/// Whether `path` lies in the network: a UNC path, on a network drive, or
+/// (Linux) where GVfs mounts shares. It may not answer for long: no
+/// watching, no checks on this thread.
 fn in_network(path: &std::path::Path, drives: &[DriveInfo]) -> bool {
     UncPath::parse(&path.to_string_lossy()).is_some()
         || drives.iter().any(|d| d.kind == browse::DriveKind::Network && path.starts_with(&d.root))
+        || browse::gvfs_dir().is_some_and(|gvfs| path.starts_with(gvfs))
 }
 
 /// The look the address and the search field share, like Explorer: filled

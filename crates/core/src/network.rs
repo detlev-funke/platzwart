@@ -38,11 +38,21 @@ pub enum NetPlace {
 
 impl UncPath {
     /// Reads `\\server\share\…` – with `/` as well as `\`, or in the long
-    /// form `\\?\UNC\server\share\…`. `None` for anything else, also for
-    /// device paths (`\\.\…`, `\\?\C:\…`) and for names no computer or
-    /// share can have.
+    /// form `\\?\UNC\server\share\…`, or as Linux desktops write it,
+    /// `smb://server/share/…` (escaped like a URI: `%20` for a space; a
+    /// user before `@` left out). `None` for anything else, also for device
+    /// paths (`\\.\…`, `\\?\C:\…`) and for names no computer or share can
+    /// have.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
+        if let Some(scheme) = text.get(..6)
+            && scheme.eq_ignore_ascii_case("smb://")
+        {
+            let mut parts = text[6..].split('/').filter(|p| !p.is_empty());
+            let server = parts.next().map(|host| host.rsplit_once('@').map_or(host, |(_, host)| host));
+            let parts: Option<Vec<String>> = server.into_iter().chain(parts).map(unescape).collect();
+            return Self::checked(parts?);
+        }
         let is_sep = |c: char| c == '\\' || c == '/';
         let mut chars = text.chars();
         if !(chars.next().is_some_and(is_sep) && chars.next().is_some_and(is_sep)) {
@@ -61,12 +71,13 @@ impl UncPath {
             }
             None => rest,
         };
-        let parts: Vec<String> = rest.split(is_sep).filter(|p| !p.is_empty()).map(str::to_string).collect();
+        Self::checked(rest.split(is_sep).filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// `parts` if each can be the name of a computer, share or folder.
+    fn checked(parts: Vec<String>) -> Option<Self> {
         let valid = |p: &String| p != "." && p != ".." && !p.contains(NOT_IN_NAMES) && !p.chars().any(char::is_control);
-        if !parts.iter().all(valid) {
-            return None;
-        }
-        Some(Self { parts })
+        parts.iter().all(valid).then_some(Self { parts })
     }
 
     /// The names after `\\`: computer, share, folders.
@@ -104,6 +115,25 @@ impl UncPath {
     pub fn path(&self) -> PathBuf {
         PathBuf::from(format!(r"\\{}", self.parts.join(r"\")))
     }
+}
+
+/// A part of a URI with its `%XX` turned back into what they stand for;
+/// `None` if one is broken or the result is no UTF-8.
+fn unescape(part: &str) -> Option<String> {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut ix = 0;
+    while ix < bytes.len() {
+        if bytes[ix] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(ix + 1..ix + 3)?).ok().filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            ix += 3;
+        } else {
+            out.push(bytes[ix]);
+            ix += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Shares whose name ends in `$` are hidden (`C$`, `ADMIN$`, `IPC$`):
@@ -174,6 +204,21 @@ mod tests {
         for text in [r"C:\Daten", r"\Daten", "Daten", r"\\?\C:\Daten", r"\\.\COM1", r"\\?\UNCX\a", "", r"\\nas\da:ten", r"\\nas\..\x", r"\\nas?"] {
             assert_eq!(parts(text), None, "{text}");
         }
+    }
+
+    /// As Linux desktops write the network: `smb://server/share/…`.
+    #[test]
+    fn smb_addresses_are_taken_apart() {
+        let v = |list: &[&str]| Some(list.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert_eq!(parts("smb://nas/Daten/Meine%20Fotos/"), v(&["nas", "Daten", "Meine Fotos"]));
+        assert_eq!(parts(" SMB://NAS "), v(&["NAS"]));
+        assert_eq!(parts("smb://"), v(&[]));
+        assert_eq!(parts("smb://jan@nas.local/daten"), v(&["nas.local", "daten"]));
+        assert_eq!(parts("smb://nas/K%C3%BCche%24"), v(&["nas", "Küche$"]));
+        for text in ["smb://nas/%ZZ", "smb://nas/%FF", "smb://nas:445/daten", "smb://nas/%2E%2E/x", "smbx://nas", "smb:/nas"] {
+            assert_eq!(parts(text), None, "{text}");
+        }
+        assert_eq!(UncPath::parse("smb://nas/daten").unwrap().path(), std::path::Path::new(r"\\nas\daten"));
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub enum Ask {
     Shares(String),
     /// Whether `\\server\share` is there (one not listed: hidden, or typed).
     Share(String, String),
+    /// Where the files of `\\server\share` can be read – on Linux once GVfs
+    /// has mounted it (see `Network::mounting`).
+    Mount(String, String),
 }
 
 /// The answer to an [`Ask`].
@@ -31,6 +34,7 @@ pub enum Found {
     Computers(Vec<String>),
     Shares(String, Result<Vec<String>, String>),
     Share(String, String, Result<(), String>),
+    Mounted(String, String, Result<PathBuf, String>),
 }
 
 /// A place in the network that could not be reached: why (the system's
@@ -67,6 +71,9 @@ pub struct Network {
     listed: HashSet<String>,
     /// Paths to go to, not in the tree yet.
     wanted: Vec<UncPath>,
+    /// Shares are mounted before they are read, and read where they are
+    /// mounted (Linux: by GVfs); else at their UNC paths (Windows).
+    mount: bool,
 }
 
 impl Default for Network {
@@ -82,12 +89,30 @@ impl Network {
             Self::with(Box::new(|_, _| {}), Box::new(|_, _| None))
         } else {
             Self::with(Box::new(ask_in_background), Box::new(|tree, node| scan::list_on_demand(tree, &[node])))
+                .mounting(cfg!(target_os = "linux"))
         }
     }
 
     pub fn with(ask: Asker, list: Lister) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, ask, list, open: HashSet::new(), searched: false, listed: HashSet::new(), wanted: Vec::new() }
+        Self { tx, rx, ask, list, open: HashSet::new(), searched: false, listed: HashSet::new(), wanted: Vec::new(), mount: false }
+    }
+
+    /// Whether shares are mounted before they are read (Linux).
+    pub fn mounting(mut self, mount: bool) -> Self {
+        self.mount = mount;
+        self
+    }
+
+    /// Whether the share `node` still has to be mounted before it can be
+    /// read: computer and share then.
+    fn to_mount(&self, tree: &FsTree, node: NodeId) -> Option<(String, String)> {
+        if !self.mount || tree.network_depth(node) != Some(2) {
+            return None;
+        }
+        let server = tree.name(tree.node(node).parent).to_string();
+        let share = tree.name(node).to_string();
+        tree.share_mount(&server, &share).is_none().then_some((server, share))
     }
 
     pub fn search(&self) -> Search {
@@ -110,6 +135,7 @@ impl Network {
             Ask::Computers => Ask::Computers,
             Ask::Shares(server) => Ask::Shares(server.to_lowercase()),
             Ask::Share(server, share) => Ask::Share(server.to_lowercase(), share.to_lowercase()),
+            Ask::Mount(server, share) => Ask::Mount(server.to_lowercase(), share.to_lowercase()),
         };
         if self.open.insert(key) {
             (self.ask)(question, self.tx.clone());
@@ -135,6 +161,14 @@ impl Network {
                 }
                 None
             }
+            // Linux: read once mounted (see `apply`).
+            Some(2) if self.mount && tree.node(node).on_demand => match self.to_mount(tree, node) {
+                Some((server, share)) => {
+                    self.ask(Ask::Mount(server, share));
+                    None
+                }
+                None => (self.list)(tree, node),
+            },
             _ if tree.node(node).on_demand => (self.list)(tree, node),
             _ => None,
         }
@@ -169,7 +203,7 @@ impl Network {
     /// Puts what the network answered into `tree` and goes on towards the
     /// paths wanted. Returns the scanners started and what cannot be reached.
     pub fn apply(&mut self, tree: &mut FsTree) -> (Vec<Scanner>, Vec<Trouble>) {
-        let mut troubles = Vec::new();
+        let (mut scanners, mut troubles) = (Vec::new(), Vec::new());
         while let Ok(found) = self.rx.try_recv() {
             match found {
                 Found::Computers(names) => {
@@ -205,11 +239,28 @@ impl Network {
                         }
                     }
                 }
+                Found::Mounted(server, share, result) => {
+                    self.open.remove(&Ask::Mount(server.to_lowercase(), share.to_lowercase()));
+                    let unc = PathBuf::from(format!(r"\\{server}\{share}"));
+                    match result {
+                        Ok(mount) => {
+                            tree.set_share_mount(&server, &share, mount);
+                            // It was opened: now it is read.
+                            if let Some(node) = tree.find_path(&unc)
+                                && tree.node(node).on_demand
+                            {
+                                scanners.extend((self.list)(tree, node));
+                            }
+                        }
+                        Err(error) => troubles.push(Trouble { path: unc, error: Some(error) }),
+                    }
+                }
             }
         }
         // What lies below a place that cannot be reached is not looked for.
         self.wanted.retain(|w| !troubles.iter().any(|t| below(w, &t.path)));
-        let (scanners, more) = self.advance(tree);
+        let (more_scanners, more) = self.advance(tree);
+        scanners.extend(more_scanners);
         troubles.extend(more);
         (scanners, troubles)
     }
@@ -256,6 +307,11 @@ impl Network {
                 // A share it does not list (hidden, or not listed yet).
                 1 => {
                     self.ask(Ask::Share(tree.name(id).to_string(), part.clone()));
+                    Step::Wait(None)
+                }
+                // A folder on a share still to be mounted (Linux): that first.
+                2 if let Some((server, share)) = self.to_mount(tree, id) => {
+                    self.ask(Ask::Mount(server, share));
                     Step::Wait(None)
                 }
                 // A folder: the one above it is read first.
@@ -325,12 +381,17 @@ fn ask_in_background(question: Ask, tx: Sender<Found>) {
                 Found::Shares(server, shares)
             }
             Ask::Share(server, share) => {
-                let there = match std::fs::metadata(format!(r"\\{server}\{share}")) {
+                // Linux: there if GVfs can mount it.
+                let there = match platzwart_shell::mount_share(&server, &share).and_then(std::fs::metadata) {
                     Ok(meta) if meta.is_dir() => Ok(()),
                     Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::NotADirectory).to_string()),
                     Err(e) => Err(e.to_string()),
                 };
                 Found::Share(server, share, there)
+            }
+            Ask::Mount(server, share) => {
+                let mount = platzwart_shell::mount_share(&server, &share).map_err(|e| e.to_string());
+                Found::Mounted(server, share, mount)
             }
         };
         let _ = tx.send(found);
@@ -364,6 +425,11 @@ mod tests {
                     Found::Share(s, share, Ok(()))
                 }
                 Ask::Share(s, share) => Found::Share(s, share, Err("Zugriff verweigert".into())),
+                Ask::Mount(s, share) if nas(&s) && ["daten", "fotos"].contains(&share.to_lowercase().as_str()) => {
+                    let mount = mount_of(&share);
+                    Found::Mounted(s, share, Ok(mount))
+                }
+                Ask::Mount(s, share) => Found::Mounted(s, share, Err("Keine Berechtigung".into())),
             };
             tx.send(found).unwrap();
         });
@@ -383,6 +449,78 @@ mod tests {
 
     fn tree() -> FsTree {
         FsTree::with_on_demand([], [(Path::new(NETWORK), "Network", true)])
+    }
+
+    /// Where the fake GVfs mounts a share of NAS.
+    fn mount_of(share: &str) -> PathBuf {
+        std::env::temp_dir().join("gvfs").join(format!("smb-share:server=nas,share={}", share.to_lowercase()))
+    }
+
+    /// Linux: a share opened is mounted first and read where it is mounted;
+    /// its folders' paths lie there. One that cannot be mounted says why.
+    #[test]
+    fn a_share_is_mounted_before_it_is_read() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone()).mounting(true);
+        let mut tree = tree();
+        let net = tree.network().unwrap();
+        network.open(&mut tree, net);
+        network.apply(&mut tree);
+        let nas = tree.find_path(Path::new(r"\\NAS")).unwrap();
+        network.open(&mut tree, nas);
+        network.apply(&mut tree);
+        let daten = tree.find_path(Path::new(r"\\NAS\Daten")).unwrap();
+        assert_eq!(network.open(&mut tree, daten).map(|_| ()), None);
+        assert_eq!(asked.borrow().last(), Some(&Ask::Mount("NAS".into(), "Daten".into())));
+        assert!(tree.live_children(daten).next().is_none(), "not read before it is mounted");
+        network.open(&mut tree, daten);
+        assert_eq!(asked.borrow().iter().filter(|a| matches!(a, Ask::Mount(..))).count(), 1, "asked once");
+        let (_, troubles) = network.apply(&mut tree);
+        assert!(troubles.is_empty(), "{troubles:?}");
+        let daten = tree.find_path(Path::new(r"\\NAS\Daten")).unwrap();
+        assert_eq!(tree.path(daten), mount_of("Daten"));
+        let projekte = tree.find_path(&mount_of("Daten").join("Projekte")).expect("read where it is mounted");
+        assert_eq!(tree.name(projekte), "Projekte");
+        assert!(!network.busy());
+        // Opened again (F5 reads it like a folder): no more mounting.
+        network.open(&mut tree, daten);
+        assert_eq!(asked.borrow().iter().filter(|a| matches!(a, Ask::Mount(..))).count(), 1);
+
+        // A typed address goes through the mount, then into the folders.
+        let mut network = fake(asked.clone()).mounting(true);
+        let mut tree = self::tree();
+        network.reach(&mut tree, UncPath::parse("smb://nas/daten/projekte/2024").unwrap());
+        for _ in 0..4 {
+            network.apply(&mut tree);
+        }
+        let found = tree.find_path(&mount_of("daten").join("Projekte").join("2024")).expect("in the tree");
+        assert_eq!(tree.path(found), mount_of("daten").join("Projekte").join("2024"));
+        assert!(!network.busy());
+
+        // Fotos is there; a share that cannot be mounted is a trouble.
+        let mut network = fake(asked.clone()).mounting(true);
+        let mut tree = self::tree();
+        let nas = tree.add_on_demand(tree.network().unwrap(), &["NAS".into()])[0];
+        let geheim = tree.add_on_demand(nas, &["Geheim".into()])[0];
+        network.open(&mut tree, geheim);
+        let (_, troubles) = network.apply(&mut tree);
+        assert_eq!(troubles, [Trouble { path: r"\\NAS\Geheim".into(), error: Some("Keine Berechtigung".into()) }]);
+        assert_eq!(tree.share_mount("NAS", "Geheim"), None);
+        assert!(!network.busy());
+    }
+
+    /// Windows reads shares where they are: nothing is mounted.
+    #[test]
+    fn windows_mounts_nothing() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut network = fake(asked.clone());
+        let mut tree = tree();
+        network.reach(&mut tree, unc(r"\\nas\daten\projekte"));
+        for _ in 0..3 {
+            network.apply(&mut tree);
+        }
+        assert!(tree.find_path(Path::new(r"\\NAS\Daten\Projekte")).is_some());
+        assert!(!asked.borrow().iter().any(|a| matches!(a, Ask::Mount(..))));
     }
 
     fn unc(text: &str) -> UncPath {

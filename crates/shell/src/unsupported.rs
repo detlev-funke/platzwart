@@ -136,6 +136,10 @@ pub(crate) fn network_shares(_server: &str) -> io::Result<Vec<String>> {
     Err(unsupported())
 }
 
+pub(crate) fn mount_share(_server: &str, _share: &str) -> io::Result<std::path::PathBuf> {
+    Err(unsupported())
+}
+
 /// No process is ever started here.
 pub(crate) enum Handle {}
 

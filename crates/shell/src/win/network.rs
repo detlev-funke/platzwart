@@ -17,6 +17,11 @@ use super::com;
 
 const ERROR_MORE_DATA: u32 = 234;
 
+/// Windows reads a share where it is: at its UNC path.
+pub(crate) fn mount_share(server: &str, share: &str) -> io::Result<std::path::PathBuf> {
+    Ok(std::path::PathBuf::from(format!(r"\\{server}\{share}")))
+}
+
 pub(crate) fn network_entries() -> io::Result<Vec<String>> {
     com::ensure_initialized();
     // SAFETY: plain COM calls on interfaces the calls hand out; each display

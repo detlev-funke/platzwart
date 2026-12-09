@@ -70,7 +70,7 @@ pub fn network_drive_servers() -> Vec<String> {
 }
 
 /// The folders read only when opened: network drives (whole, once opened)
-/// and on Windows the network (one level at a time; see
+/// and on Windows and Linux the network (one level at a time; see
 /// [`crate::network`]). The startup scan leaves them out.
 pub fn on_demand_roots(drives: &[DriveInfo]) -> Vec<OnDemandRoot> {
     let mut roots: Vec<OnDemandRoot> = drives
@@ -78,10 +78,20 @@ pub fn on_demand_roots(drives: &[DriveInfo]) -> Vec<OnDemandRoot> {
         .filter(|d| d.kind == DriveKind::Network)
         .map(|d| OnDemandRoot { path: d.root.clone(), label: d.label.clone(), shallow: false })
         .collect();
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         roots.push(OnDemandRoot { path: PathBuf::from(crate::network::NETWORK), label: "Network".into(), shallow: true });
     }
     roots
+}
+
+/// Where GVfs (GNOME's virtual file systems) shows what it mounted – shares
+/// of the network, SFTP, phones – as folders: `$XDG_RUNTIME_DIR/gvfs`. Not
+/// on Windows and macOS. What lies there is reached over the network.
+pub fn gvfs_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute()).map(|dir| dir.join("gvfs"))
 }
 
 /// The mount points of network volumes (SMB, AFP, NFS, WebDAV) in what
@@ -832,7 +842,7 @@ mod tests {
         let drives = [drive("C:\\", DriveKind::Fixed), drive("Z:\\", DriveKind::Network), drive("E:\\", DriveKind::Optical)];
         let roots = on_demand_roots(&drives);
         let names: Vec<(&Path, bool)> = roots.iter().map(|r| (r.path.as_path(), r.shallow)).collect();
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "linux")) {
             assert_eq!(names, [(Path::new("Z:\\"), false), (Path::new(r"\\"), true)]);
         } else {
             assert_eq!(names, [(Path::new("Z:\\"), false)]);

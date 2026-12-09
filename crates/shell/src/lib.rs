@@ -54,16 +54,18 @@
 //! it on through XWayland. Icons come from the user's icon theme, by the
 //! type shared-mime-info gives a name; [`thumbnail`]s from the desktop's
 //! thumbnail cache, or images themselves. [`drag_out`] speaks XDND in an
-//! X11 session. [`file_operation`] copies and moves itself, without
-//! dialogs: a name taken gets a free one. Moving to the trash is not this
-//! crate's (the app uses the `trash` crate, which follows the FreeDesktop
-//! trash specification).
+//! X11 session. The network: computers announcing SMB through Avahi, their
+//! shares through GVfs (`gio`) or `smbclient`, a share read where GVfs
+//! mounts it ([`mount_share`]). [`file_operation`] copies and moves itself,
+//! without dialogs: a name taken gets a free one. Moving to the trash is
+//! not this crate's (the app uses the `trash` crate, which follows the
+//! FreeDesktop trash specification).
 //!
 //! # Other platforms
 //!
 //! Everything compiles everywhere. What a platform has no backend for (on
-//! Linux: Explorer's menu and preview pane, the network, the registry; on
-//! macOS still everything) returns `None`, `false` or an
+//! Linux: Explorer's menu and preview pane, the registry; on macOS still
+//! everything) returns `None`, `false` or an
 //! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
 //! `false`.
 
@@ -95,6 +97,8 @@ mod freedesktop;
 mod icon_theme;
 #[cfg(any(test, target_os = "linux"))]
 mod thumbnails;
+#[cfg(any(test, target_os = "linux"))]
+mod smb;
 #[cfg(any(test, target_os = "linux"))]
 mod xdnd;
 
@@ -658,10 +662,15 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 // Network
 // ---------------------------------------------------------------------------
 
-/// What Explorer's "Network" folder lists, by parsing name: `\NAME` for a
+/// What Explorer's "Network" folder lists, by parsing name: `\\NAME` for a
 /// computer; media players, routers and the like have other names. Found
 /// like Explorer finds them (network discovery must be on); waits for the
 /// answers, often seconds: call it on a background thread.
+///
+/// Linux: the computers announcing SMB on the local network (Zeroconf,
+/// through Avahi on the system bus; by their host names, `nas.local`) and
+/// those with a share GVfs has mounted. Windows PCs announce themselves
+/// otherwise (WS-Discovery) and are not found – by name they can be reached.
 pub fn network_entries() -> io::Result<Vec<String>> {
     sys::network_entries()
 }
@@ -670,8 +679,21 @@ pub fn network_entries() -> io::Result<Vec<String>> {
 /// that Explorer shows – not the hidden ones (`C$`, `ADMIN$`). Asks the
 /// computer over the network, with the user's credentials: seconds, or
 /// longer if it does not answer. Call it on a background thread.
+///
+/// Linux: as GVfs lists them (`gio list smb://server/`, with what the
+/// desktop knows of passwords), else `smbclient -L` as guest.
 pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
     sys::network_shares(server)
+}
+
+/// Where the files of the share `share` of `server` can be read. Windows:
+/// at its UNC path, `\\server\share`. Linux: GVfs mounts it (`gio mount`,
+/// with the passwords the desktop keeps, else as guest – nobody is asked
+/// for one) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`.
+/// Seconds, or a minute if the computer does not answer: call it on a
+/// background thread.
+pub fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
+    sys::mount_share(server, share)
 }
 
 // ---------------------------------------------------------------------------
