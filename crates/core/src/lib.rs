@@ -33,4 +33,4 @@ pub mod treemap;
 pub mod watch;
 
 pub use scan::{Listing, OnDemandRoot, Progress, ScanError, ScanRoot, Scanner, scan};
-pub use tree::{ALL, DirState, FsTree, LensId, Node, NodeId, NodeKind, TreeView};
+pub use tree::{ALL, DirState, FsTree, LensId, Node, NodeId, NodeKind, SharedFsTree, TreeView};

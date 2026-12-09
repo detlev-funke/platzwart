@@ -1,60 +1,85 @@
 //! State shared by the views, drag payloads, and display helpers.
 
-use std::cell::{Ref, RefCell, RefMut};
 use std::path::PathBuf;
+use std::sync::{RwLockReadGuard, RwLockWriteGuard};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
-use platzwart_core::{FsTree, LensId, NodeId, NodeKind, TreeView};
+use platzwart_core::{FsTree, LensId, NodeId, NodeKind, SharedFsTree, TreeView};
 
 /// The live scan result, as one window sees it: the tree of the index all
 /// windows share (see [`crate::index`]) and the window's lens on it (what
-/// its exclusions leave out). Owned by the UI thread; scanners feed it
-/// through `Scanner::drain_into` a few times per second.
+/// its exclusions leave out). Changed on the UI thread only – scanners feed
+/// it through `Scanner::drain_into` a few times per second –, read there
+/// and by threads doing the long work (see [`TreeHandle`]).
 #[derive(Clone)]
 pub struct SharedTree {
-    tree: Rc<RefCell<FsTree>>,
+    tree: SharedFsTree,
     lens: LensId,
 }
 
 impl SharedTree {
-    pub fn of(tree: Rc<RefCell<FsTree>>, lens: LensId) -> Self {
+    pub fn of(tree: SharedFsTree, lens: LensId) -> Self {
         Self { tree, lens }
     }
 
     /// A tree of its own, for tests.
     #[cfg(test)]
     pub fn new(tree: FsTree, lens: LensId) -> Self {
-        Self::of(Rc::new(RefCell::new(tree)), lens)
+        Self::of(SharedFsTree::new(tree), lens)
     }
 
     /// The index as this window sees it.
     pub fn borrow(&self) -> TreeView<'_> {
-        TreeView::of_cell(self.tree.borrow(), self.lens)
+        self.tree.view(self.lens)
     }
 
     /// The whole index, whatever this window leaves out: to keep it up to
     /// date.
-    pub fn whole(&self) -> Ref<'_, FsTree> {
-        self.tree.borrow()
+    pub fn whole(&self) -> RwLockReadGuard<'_, FsTree> {
+        self.tree.read()
     }
 
-    /// The index itself, to change it.
-    pub fn borrow_mut(&self) -> RefMut<'_, FsTree> {
-        self.tree.borrow_mut()
+    /// The index itself, to change it – once threads reading it are done
+    /// (see [`TreeHandle`]).
+    pub fn borrow_mut(&self) -> RwLockWriteGuard<'_, FsTree> {
+        self.tree.write()
     }
 
     /// Sets what this window leaves out.
     pub fn set_exclusions(&self, exclusions: Option<&platzwart_core::search::Exclusions>) {
-        self.tree.borrow_mut().set_exclusions(self.lens, exclusions);
+        self.tree.write().set_exclusions(self.lens, exclusions);
     }
 
     /// Tells this index and lens apart from others, for caches.
     pub fn key(&self) -> (usize, LensId) {
-        (Rc::as_ptr(&self.tree) as usize, self.lens)
+        (self.tree.key(), self.lens)
+    }
+
+    /// For a thread: reads the tree as this window sees it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
+    pub fn handle(&self) -> TreeHandle {
+        TreeHandle { tree: self.tree.clone(), lens: self.lens }
+    }
+}
+
+/// The tree as a window sees it, for a thread doing long work on it. It
+/// reads with one [`view`](Self::view) for all of that work and keeps it
+/// no longer than needed: while it reads, the tree takes in nothing new.
+#[derive(Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
+pub struct TreeHandle {
+    tree: SharedFsTree,
+    lens: LensId,
+}
+
+impl TreeHandle {
+    #[cfg_attr(not(test), expect(dead_code, reason = "the background work comes next"))]
+    pub fn view(&self) -> TreeView<'_> {
+        self.tree.view(self.lens)
     }
 }
 

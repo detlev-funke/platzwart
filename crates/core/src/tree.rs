@@ -34,11 +34,10 @@
 //! read, one level at a time ("shallow"). Until then such a folder is
 //! pending, but nobody waits for it: the folder above it can be complete.
 
-use std::cell::Ref;
 use std::collections::HashMap;
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::scan::{Entry, Listing};
@@ -1501,11 +1500,12 @@ impl FsTree {
     }
 }
 
-/// How a [`TreeView`] holds the tree: borrowed plainly, or from the
-/// `RefCell` the windows share it in.
+/// How a [`TreeView`] holds the tree: borrowed plainly, or read from the
+/// lock the windows and the threads working for them share it in (see
+/// [`SharedFsTree`]).
 enum Borrowed<'a> {
     Plain(&'a FsTree),
-    Cell(Ref<'a, FsTree>),
+    Read(RwLockReadGuard<'a, FsTree>),
 }
 
 impl Deref for Borrowed<'_> {
@@ -1514,7 +1514,7 @@ impl Deref for Borrowed<'_> {
     fn deref(&self) -> &FsTree {
         match self {
             Borrowed::Plain(tree) => tree,
-            Borrowed::Cell(tree) => tree,
+            Borrowed::Read(tree) => tree,
         }
     }
 }
@@ -1527,9 +1527,9 @@ pub struct TreeView<'a> {
 }
 
 impl<'a> TreeView<'a> {
-    /// The view of a tree borrowed from its `RefCell`.
-    pub fn of_cell(tree: Ref<'a, FsTree>, lens: LensId) -> Self {
-        Self { tree: Borrowed::Cell(tree), lens }
+    /// The view of a tree read from its lock.
+    pub fn of_lock(tree: RwLockReadGuard<'a, FsTree>, lens: LensId) -> Self {
+        Self { tree: Borrowed::Read(tree), lens }
     }
 
     /// The lens – the exclusions – this view applies.
@@ -1637,6 +1637,56 @@ impl<'a> TreeView<'a> {
     }
 }
 
+/// The tree as the windows and the threads working for them share it:
+/// read by many at once, changed by the app's thread alone. A thread that
+/// reads takes one [`read`](Self::read) for all its work and lets it go
+/// when done – never a second one while it holds the first (a change
+/// waiting in between would wait for it, and it for the change).
+#[derive(Clone, Debug)]
+pub struct SharedFsTree(Arc<RwLock<FsTree>>);
+
+// Threads may read it while the app's thread holds it too.
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<FsTree>();
+};
+
+impl SharedFsTree {
+    /// Shares `tree`.
+    pub fn new(tree: FsTree) -> Self {
+        Self(Arc::new(RwLock::new(tree)))
+    }
+
+    /// Reads it; waits only while it is being changed.
+    pub fn read(&self) -> RwLockReadGuard<'_, FsTree> {
+        self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The tree as the window with `lens` sees it.
+    pub fn view(&self, lens: LensId) -> TreeView<'_> {
+        TreeView::of_lock(self.read(), lens)
+    }
+
+    /// Changes it; waits until those reading it are done.
+    pub fn write(&self) -> std::sync::RwLockWriteGuard<'_, FsTree> {
+        self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes it – unless someone reads it right now: then `None`, at once.
+    pub fn try_write(&self) -> Option<std::sync::RwLockWriteGuard<'_, FsTree>> {
+        match self.0.try_write() {
+            Ok(tree) => Some(tree),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// Tells this tree from others, for caches.
+    pub fn key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
 /// Components of `path` below `prefix`, or `None` if `prefix` does not match.
 fn strip_prefix(path: &Path, prefix: &Path) -> Option<Vec<String>> {
     let mut parts = path.components();
@@ -1667,6 +1717,21 @@ fn names_equal(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
     use crate::scan::Entry;
+
+    /// Threads read the shared tree side by side; a change waits for none
+    /// of them when asked with `try_write` – it is turned down instead.
+    #[test]
+    fn shared_tree_is_read_by_threads() {
+        let shared = SharedFsTree::new(FsTree::new([(Path::new("C:\\"), "C:")]));
+        let view = shared.view(ALL);
+        let other = shared.clone();
+        let names = std::thread::spawn(move || other.view(ALL).name(1).to_string()).join().unwrap();
+        assert_eq!(names, view.name(1));
+        assert!(shared.try_write().is_none(), "turned down while a view reads");
+        drop(view);
+        assert!(shared.try_write().is_some(), "taken once nobody reads");
+        assert_eq!(shared.key(), shared.clone().key());
+    }
 
     fn file(name: &str, size: u64) -> Entry {
         Entry { name: name.into(), kind: NodeKind::File, size, allocated: size.div_ceil(4096) * 4096, compressed: false, modified: 0, created: 0, subdir: None }

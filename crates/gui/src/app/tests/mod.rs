@@ -4,6 +4,7 @@
 use super::{Platzwart, leaves};
 use gpui_kit::{AppContext as _, Entity};
 
+mod background;
 mod command_bar;
 #[cfg(windows)]
 mod drag_out;

@@ -122,6 +122,10 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- **The index can be read by threads:** Long work on it – searching,
+  sorting, counting – can run beside the window instead of in it. While
+  such a thread reads, what scans and other programs changed waits a
+  moment; the window never waits for it.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

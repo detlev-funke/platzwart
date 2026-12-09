@@ -9,15 +9,13 @@
 mod follow;
 pub mod network;
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::*;
 use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::network::UncPath;
-use platzwart_core::{ALL, FsTree, LensId, NodeId, Scanner, scan};
+use platzwart_core::{ALL, FsTree, LensId, NodeId, Scanner, SharedFsTree, scan};
 
 use crate::model::SharedTree;
 use follow::Follow;
@@ -30,7 +28,7 @@ const TICK: Duration = Duration::from_millis(150);
 const APPLY_BUDGET: Duration = Duration::from_millis(30);
 
 pub struct Index {
-    tree: Rc<RefCell<FsTree>>,
+    tree: SharedFsTree,
     /// Reading all drives.
     main_scan: Option<Scanner>,
     /// Reading single folders again.
@@ -85,7 +83,7 @@ impl Index {
             }
         });
         let mut index = Self {
-            tree: Rc::new(RefCell::new(FsTree::new([]))),
+            tree: SharedFsTree::new(FsTree::new([])),
             main_scan: None,
             rescans: Vec::new(),
             drives: Vec::new(),
@@ -112,7 +110,7 @@ impl Index {
 
     /// A window is gone: so is its lens (and the room it took).
     pub fn release(&mut self, lens: LensId) {
-        self.tree.borrow_mut().drop_lens(lens);
+        self.tree.write().drop_lens(lens);
         if let Some(follow) = &mut self.follow {
             follow.forget(lens);
         }
@@ -124,7 +122,7 @@ impl Index {
     /// it.
     pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
         if let Some(follow) = &mut self.follow {
-            follow.show(lens, dirs, &self.tree.borrow());
+            follow.show(lens, dirs, &self.tree.read());
         }
     }
 
@@ -145,7 +143,7 @@ impl Index {
 
     /// Whether `tree` is this index's current tree (not one replaced since).
     fn holds(&self, tree: &SharedTree) -> bool {
-        tree.key().0 == Rc::as_ptr(&self.tree) as usize
+        tree.key().0 == self.tree.key()
     }
 
     /// Reads all drives anew, into a new tree.
@@ -169,7 +167,7 @@ impl Index {
 
     /// Takes `tree` instead of the one there was; the windows follow.
     pub fn replace(&mut self, tree: FsTree, cx: &mut Context<Self>) {
-        self.tree = Rc::new(RefCell::new(tree));
+        self.tree = SharedFsTree::new(tree);
         self.network = Network::new();
         self.rescans.clear();
         self.scan_time = None;
@@ -198,7 +196,7 @@ impl Index {
         if !self.holds(tree) {
             return;
         }
-        let mut whole = self.tree.borrow_mut();
+        let mut whole = self.tree.write();
         let mut rest = Vec::new();
         for &dir in dirs {
             if self.network.refresh(&whole, dir) {
@@ -218,7 +216,7 @@ impl Index {
     /// looks for its computers, a computer for its shares.
     pub fn open(&mut self, tree: &SharedTree, node: NodeId) {
         if self.holds(tree) {
-            let scanner = self.network.open(&mut self.tree.borrow_mut(), node);
+            let scanner = self.network.open(&mut self.tree.write(), node);
             self.rescans.extend(scanner);
         }
     }
@@ -228,7 +226,7 @@ impl Index {
     /// cannot be reached comes as a [`Trouble`].
     pub fn reach(&mut self, tree: &SharedTree, path: UncPath, cx: &mut Context<Self>) {
         if self.holds(tree) {
-            let (scanners, troubles) = self.network.reach(&mut self.tree.borrow_mut(), path);
+            let (scanners, troubles) = self.network.reach(&mut self.tree.write(), path);
             self.rescans.extend(scanners);
             for trouble in troubles {
                 cx.emit(trouble);
@@ -245,7 +243,7 @@ impl Index {
     /// outside the app (see `scan::relist`).
     pub fn relist(&mut self, tree: &SharedTree, dirs: &[NodeId]) {
         if self.holds(tree)
-            && let Some(scanner) = scan::relist(&mut self.tree.borrow_mut(), dirs)
+            && let Some(scanner) = scan::relist(&mut self.tree.write(), dirs)
         {
             self.rescans.push(scanner);
         }
@@ -254,32 +252,41 @@ impl Index {
     /// Puts what the scans and the network found meanwhile into the tree,
     /// and what other programs changed.
     fn drain(&mut self, cx: &mut Context<Self>) {
-        let tree = self.tree.clone();
+        let shared = self.tree.clone();
+        // While a thread reads the tree, nothing is waited for: what came
+        // stays with the scanners and the watcher until a later tick.
+        let Some(mut tree) = shared.try_write() else { return };
         if let Some(follow) = &mut self.follow {
-            let dirs = follow.take(&mut tree.borrow_mut());
+            let dirs = follow.take(&mut tree);
             // Only these folders' own entries: what lies below known folders
             // stays, so it works for folders of any size and while the scan
             // still runs.
             if !dirs.is_empty()
-                && let Some(scanner) = scan::relist(&mut tree.borrow_mut(), &dirs)
+                && let Some(scanner) = scan::relist(&mut tree, &dirs)
             {
                 self.rescans.push(scanner);
             }
         }
-        let (scanners, troubles) = self.network.apply(&mut tree.borrow_mut());
+        let (scanners, troubles) = self.network.apply(&mut tree);
         self.rescans.extend(scanners);
-        for trouble in troubles {
-            cx.emit(trouble);
-        }
+        let mut finished = false;
         if let Some(scanner) = &mut self.main_scan
-            && scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET)
+            && scanner.drain_into(&mut tree, APPLY_BUDGET)
         {
             self.scan_time = Some(scanner.elapsed());
             self.main_scan = None;
-            // The file lists there are, for the suggestions.
-            crate::marks::learn_from_tree(&tree.borrow().view(ALL));
+            finished = true;
         }
-        self.rescans.retain_mut(|scanner| !scanner.drain_into(&mut tree.borrow_mut(), APPLY_BUDGET));
+        self.rescans.retain_mut(|scanner| !scanner.drain_into(&mut tree, APPLY_BUDGET));
+        // Let go before anyone hears of it: they may read the tree.
+        drop(tree);
+        for trouble in troubles {
+            cx.emit(trouble);
+        }
+        if finished {
+            // The file lists there are, for the suggestions.
+            crate::marks::learn_from_tree(&shared.read().view(ALL));
+        }
     }
 
     /// Scans running (also of single folders).
