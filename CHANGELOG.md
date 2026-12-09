@@ -295,6 +295,12 @@ in the file properties of `platzwart.exe`.
   for packing opens at once; the files that go in (without what the
   exclusions leave out) are counted on a thread, and the line saying how
   many shows once they are.
+- **The treemap laid out beside the window:** A folder with very many
+  below it (20,000 entries) is laid out on a thread – each folder's
+  entries sorted, all placed –, one layout at a time; meanwhile the tiles
+  as they were. It was laid out in the window whenever the tree changed,
+  during a scan many times a second, and at every step of dragging the
+  edge of its dock.
 - **"Trash" on Linux and macOS:** The question before deleting, its
   buttons, the toolbar, the messages and Undo name the bin as the system
   does – "Recycle Bin" stays on Windows only (Spanish: "Papelera" there,

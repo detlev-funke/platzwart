@@ -57,16 +57,51 @@ pub struct TreemapView {
 /// bounds, the matches.
 type LayoutKey = ((usize, LensId), u64, NodeId, [i32; 4], usize);
 
+/// From how many entries below the folder shown a thread lays it out:
+/// sorting each folder's entries and placing them all would hold the
+/// window – each time the tree changes, during a scan many times a second.
+const THREAD_FROM: u64 = 20_000;
+
 /// Tiles in window coordinates, recomputed only when the tree grew or root
 /// or bounds changed.
-#[derive(Default)]
 struct LayoutCache {
     key: Option<LayoutKey>,
     tiles: Vec<Tile>,
+    /// A thread laying out anew – meanwhile the tiles as they were; one at
+    /// a time (what changed meanwhile is laid out once it is done).
+    laying_out: Option<Task<()>>,
+    thread_from: u64,
+    /// How often a thread laid them out (tests).
+    #[cfg(test)]
+    thread_layouts: usize,
+}
+
+impl Default for LayoutCache {
+    fn default() -> Self {
+        Self {
+            key: None,
+            tiles: Vec::new(),
+            laying_out: None,
+            thread_from: THREAD_FROM,
+            #[cfg(test)]
+            thread_layouts: 0,
+        }
+    }
 }
 
 impl LayoutCache {
-    fn ensure(&mut self, tree: &SharedTree, root: NodeId, bounds: Rect, matches: Option<&Matches>) {
+    /// Lays the tiles out for `bounds` if anything changed – a big folder
+    /// on a thread, `view` drawn again when they come.
+    fn ensure(
+        this: &Rc<RefCell<Self>>,
+        tree: &SharedTree,
+        root: NodeId,
+        bounds: Rect,
+        matches: Option<&Matches>,
+        view: &WeakEntity<TreemapView>,
+        cx: &mut App,
+    ) {
+        let mut cache = this.borrow_mut();
         let t = tree.borrow();
         let key = (
             tree.key(),
@@ -75,10 +110,46 @@ impl LayoutCache {
             [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as i32),
             matches.map_or(0, Matches::key),
         );
-        if self.key != Some(key) {
-            self.tiles = treemap::layout_only(&t, root, bounds, &LayoutOptions::default(), matches.map(Matches::only));
-            self.key = Some(key);
+        if cache.key == Some(key) {
+            return;
         }
+        // Tiles of another tree mean nothing in this one.
+        if cache.key.is_some_and(|(tree_key, ..)| tree_key != tree.key()) {
+            cache.tiles.clear();
+            cache.key = None;
+            cache.laying_out = None;
+        }
+        let node = t.node(root);
+        if node.files + node.dirs < cache.thread_from {
+            cache.laying_out = None;
+            cache.tiles = treemap::layout_only(&t, root, bounds, &LayoutOptions::default(), matches.map(Matches::only));
+            cache.key = Some(key);
+            return;
+        }
+        if cache.laying_out.is_some() {
+            return;
+        }
+        let (handle, matches) = (tree.handle(), matches.cloned());
+        let work = cx.background_executor().spawn(async move {
+            treemap::layout_only(&handle.view(), root, bounds, &LayoutOptions::default(), matches.as_ref().map(Matches::only))
+        });
+        let (cache_again, view) = (Rc::downgrade(this), view.clone());
+        cache.laying_out = Some(cx.spawn(async move |cx| {
+            let tiles = work.await;
+            let Some(cache) = cache_again.upgrade() else { return };
+            {
+                let mut cache = cache.borrow_mut();
+                cache.laying_out = None;
+                cache.tiles = tiles;
+                cache.key = Some(key);
+                #[cfg(test)]
+                {
+                    cache.thread_layouts += 1;
+                }
+            }
+            // Drawn again: laid out anew there if more changed meanwhile.
+            view.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 }
 
@@ -404,16 +475,17 @@ impl Render for TreemapView {
         let palette = Palette::from_theme(cx);
         let (prepaint_tree, paint_tree) = (shared.clone(), shared.clone());
         let (prepaint_matches, paint_matches) = (self.matches.clone(), self.matches.clone());
+        let view = cx.entity().downgrade();
 
         let map = canvas(
-            move |bounds, _, _| {
+            move |bounds, _, cx| {
                 let rect = Rect::new(
                     bounds.origin.x.as_f32(),
                     bounds.origin.y.as_f32(),
                     bounds.size.width.as_f32(),
                     bounds.size.height.as_f32(),
                 );
-                layout.borrow_mut().ensure(&prepaint_tree, root, rect, prepaint_matches.as_ref());
+                LayoutCache::ensure(&layout, &prepaint_tree, root, rect, prepaint_matches.as_ref(), &view, cx);
                 layout
             },
             move |_, layout, window, cx| {
@@ -511,5 +583,17 @@ mod tests {
         assert_eq!(drawn(cx), ["main.rs", "src"]);
         map.update(cx, |m, cx| m.set_matches(None, cx));
         assert_eq!(drawn(cx).len(), 5);
+        assert_eq!(map.read_with(cx, |m, _| m.layout.borrow().thread_layouts), 0, "few: at once");
+
+        // Many below the folder (here: from one on): laid out on a thread,
+        // the same tiles.
+        map.update(cx, |m, cx| {
+            let mut layout = m.layout.borrow_mut();
+            (layout.thread_from, layout.key) = (1, None);
+            drop(layout);
+            cx.notify();
+        });
+        assert_eq!(drawn(cx), ["filme", "logo.png", "main.rs", "src", "urlaub.mp4"]);
+        assert!(map.read_with(cx, |m, _| m.layout.borrow().thread_layouts) >= 1, "on a thread");
     }
 }
