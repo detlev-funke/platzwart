@@ -86,28 +86,43 @@ fn cached(cache: &Path, path: &Path, mtime: u64, size: u32) -> Option<Icon> {
     })
 }
 
+/// The cache's file with a picture of the file at `path` as it is now,
+/// from a folder for at least `size` – else, unless `only_large`, the
+/// largest of the smaller ones. For a preview, drawn from the file.
+pub(crate) fn cached_file(cache: &Path, path: &Path, size: u32, only_large: bool) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let large = SIZES.iter().filter(|(fits, _)| *fits >= size).count();
+    uris(&path_bytes(path)).iter().find_map(|uri| {
+        let files = candidates(cache, uri, size);
+        let files = if only_large { &files[..large] } else { &files[..] };
+        files.iter().find(|file| std::fs::read(file).is_ok_and(|png| shows(&png, uri, mtime))).cloned()
+    })
+}
+
 /// The picture in `png` if it shows `uri` as it is now – changed at
 /// `mtime` (seconds since 1970) –, fitted into `size`.
 fn valid_picture(png: &[u8], uri: &str, mtime: u64, size: u32) -> Option<Icon> {
-    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().ok()?;
+    shows(png, uri, mtime).then_some(())?;
+    Some(fit(image::load_from_memory_with_format(png, ImageFormat::Png).ok()?, size))
+}
+
+/// Whether the notes in `png` say it shows `uri` as it is now.
+fn shows(png: &[u8], uri: &str, mtime: u64) -> bool {
+    let Ok(mut reader) = png::Decoder::new(Cursor::new(png)).read_info() else { return false };
     // The notes may come after the picture's data.
-    reader.finish().ok()?;
+    if reader.finish().is_err() {
+        return false;
+    }
     let info = reader.info();
     let text = |key: &str| {
         let plain = info.uncompressed_latin1_text.iter().find(|chunk| chunk.keyword == key).map(|chunk| chunk.text.clone());
         plain.or_else(|| info.utf8_text.iter().find(|chunk| chunk.keyword == key).and_then(|chunk| chunk.get_text().ok()))
     };
-    if text("Thumb::URI")? != uri {
-        return None;
-    }
-    let noted = text("Thumb::MTime")?;
+    let Some(noted) = text("Thumb::MTime").filter(|_| text("Thumb::URI").as_deref() == Some(uri)) else { return false };
     let noted = noted.trim();
     // Seconds; a few thumbnailers write a fraction too.
-    let noted = noted.parse::<u64>().ok().or_else(|| noted.parse::<f64>().ok().map(|secs| secs as u64))?;
-    if noted != mtime {
-        return None;
-    }
-    Some(fit(image::load_from_memory_with_format(png, ImageFormat::Png).ok()?, size))
+    noted.parse::<u64>().ok().or_else(|| noted.parse::<f64>().ok().map(|secs| secs as u64)) == Some(mtime)
 }
 
 /// An image file this build can read (by its ending, then by its content),
@@ -442,6 +457,33 @@ mod tests {
         std::fs::remove_file(cache_file(&cache, "large", &video)).unwrap();
         store(&cache, &uri, when + 1, &image, 100).unwrap();
         assert!(thumbnail(Some(&cache), &video, 100).is_none(), "stale");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// For a preview: the cache's file itself, large enough – or, if
+    /// allowed, the largest there is.
+    #[test]
+    fn files_for_previews() {
+        let dir = temp("files");
+        let cache = dir.join("thumbnails");
+        let pdf = dir.join("Rechnung.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        let (uri, when) = (uri_of(&pdf), mtime(&pdf));
+        let page = |side| DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(side, side, image::Rgba([1, 2, 3, 255])));
+        assert_eq!(cached_file(&cache, &pdf, 1024, false), None);
+
+        let small = store(&cache, &uri, when, &page(300), 256).unwrap();
+        assert_eq!(cached_file(&cache, &pdf, 1024, true), None, "only a small one");
+        assert_eq!(cached_file(&cache, &pdf, 1024, false), Some(small.clone()), "the largest there is");
+        let large = store(&cache, &uri, when, &page(2000), 1024).unwrap();
+        assert_eq!(cached_file(&cache, &pdf, 1024, true), Some(large.clone()));
+        assert_eq!(cached_file(&cache, &pdf, 500, true), Some(large), "x-large is missing: xx-large");
+        assert_eq!(cached_file(&cache, &pdf, 200, true), Some(small), "large");
+        // Stale ones count not; nor does a folder.
+        store(&cache, &uri, when + 5, &page(2000), 1024).unwrap();
+        store(&cache, &uri, when + 5, &page(300), 256).unwrap();
+        assert_eq!(cached_file(&cache, &pdf, 200, false), None);
+        assert_eq!(cached_file(&cache, &dir, 200, false), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

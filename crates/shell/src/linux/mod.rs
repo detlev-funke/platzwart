@@ -43,6 +43,17 @@ pub(crate) fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<
         .or_else(|| (!only_thumbnail).then(|| icons::icon_at(path, size)).flatten())
 }
 
+/// The cache's file with a picture of the file for a preview: one large
+/// enough, else made now (into the folder for `size`), else the largest
+/// there is.
+pub(crate) fn thumbnail_file(path: &Path, size: u32) -> Option<PathBuf> {
+    let cache = crate::thumbnails::cache_dir()?;
+    crate::thumbnails::cached_file(&cache, path, size, true).or_else(|| {
+        let _ = thumbnailer::make(&cache, path, size);
+        crate::thumbnails::cached_file(&cache, path, size, false)
+    })
+}
+
 /// A picture of the file there is already – cached, or the image itself –
 /// else its icon: never waits for one to be made.
 pub(crate) fn picture_at_hand(path: &Path, size: u32) -> Option<crate::Icon> {

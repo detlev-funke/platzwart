@@ -34,6 +34,11 @@ pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};
 pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 pub(crate) use thumbnail::thumbnail;
 
+/// Preview handlers show what Platzwart previews no other way.
+pub(crate) fn thumbnail_file(_path: &std::path::Path, _size: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Every file has one (`SHObjectProperties`).
 pub(crate) fn has_properties() -> bool {
     true

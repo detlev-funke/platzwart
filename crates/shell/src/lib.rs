@@ -202,13 +202,25 @@ pub fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
 /// thumbnail from the system's thumbnail cache (made by the thumbnail
 /// handler of the type when missing) or, unless `only_thumbnail`, the
 /// large icon. On Linux the picture the desktop's file manager cached
-/// (`~/.cache/thumbnails`), else for an image the image itself. `None`
-/// where the platform has none.
+/// (`~/.cache/thumbnails`), else for an image the image itself, else one
+/// the desktop's thumbnailers make now. `None` where the platform has none.
 ///
 /// Touches the disk and may run thumbnail handlers: call it from a
 /// background thread.
 pub fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<Icon> {
     sys::thumbnail(path, size, only_thumbnail)
+}
+
+/// A picture of the file, to preview what has no other preview, as a PNG
+/// file of the system's thumbnail cache, about `size` pixels or the
+/// largest there is: on Linux the first page of a PDF, a frame of a video
+/// …, made now by the desktop's thumbnailers where none is cached. `None`
+/// where nothing can make one, and on Windows and macOS (their preview
+/// handlers show such files).
+///
+/// Can take seconds: call it from a background thread.
+pub fn thumbnail_file(path: &Path, size: u32) -> Option<PathBuf> {
+    sys::thumbnail_file(path, size)
 }
 
 /// Extensions whose shell icon depends on the individual file, not only on

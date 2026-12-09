@@ -7,7 +7,9 @@
 //! preview pane shows them: through the preview handler installed for the
 //! type, in a native window placed over the panel (Windows). Office and
 //! OpenDocument files without one (no Office installed) show their text,
-//! formatted: Word and Writer documents, slides, sheets.
+//! formatted: Word and Writer documents, slides, sheets. On Linux what has
+//! no other preview shows the picture the desktop's thumbnailers make of it
+//! (a PDF's first page, a frame of a video …).
 //! Everything else gets its name and an "Open" button.
 //! The images next to the one shown in the list are read ahead, so
 //! arrowing through pictures shows each at once.
@@ -202,6 +204,9 @@ const MAX_ENTRIES: usize = 20_000;
 /// Images kept decoded: the one shown and those read ahead (photos are
 /// large once decoded).
 const IMAGES_KEPT: usize = 8;
+/// How large a picture of a file with no other preview is asked for
+/// (Linux: a PDF's first page, a video's frame – see `find`).
+const PICTURE: u32 = 1024;
 
 pub struct PreviewPanel {
     focus: FocusHandle,
@@ -634,6 +639,7 @@ impl PreviewPanel {
                         Content::Native(path)
                     }
                     Found::Archive(contents) => Content::Archive(Rc::new(contents)),
+                    Found::Picture(picture) => Content::Image(picture),
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -745,6 +751,8 @@ enum Found {
     Native,
     /// An archive's entries.
     Archive(Contents),
+    /// A picture of it, this file (the system's thumbnail of it).
+    Picture(PathBuf),
     Nothing,
 }
 
@@ -781,7 +789,8 @@ fn find(path: &Path, native: bool, limit: u64) -> Found {
     {
         return Found::Archive(contents);
     }
-    Found::Nothing
+    // What the desktop's thumbnailers draw of it (Linux: PDFs, videos …).
+    platzwart_shell::thumbnail_file(path, PICTURE).map_or(Found::Nothing, Found::Picture)
 }
 
 /// An office document's text as Markdown, its text kept literally. List

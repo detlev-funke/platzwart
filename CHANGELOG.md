@@ -12,6 +12,12 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Linux: previews of PDFs, videos and the like.** A file the preview
+  shows no other way (no text, image, office document or archive) shows
+  the picture the desktop's thumbnailers make of it, large – a PDF's
+  first page, a frame of a video, a photo in a raw format – where before
+  there was only its name and "Open". The picture is kept in the shared
+  thumbnail cache.
 - **Linux: the file clipboard without XWayland.** On a Wayland desktop
   with no X server, files copied or cut in Platzwart reach the other
   programs through the compositor's data control (ext-data-control,

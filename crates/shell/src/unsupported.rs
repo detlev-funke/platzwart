@@ -75,6 +75,10 @@ pub(crate) fn thumbnail(_path: &Path, _size: u32, _only_thumbnail: bool) -> Opti
     None
 }
 
+pub(crate) fn thumbnail_file(_path: &Path, _size: u32) -> Option<PathBuf> {
+    None
+}
+
 pub(crate) fn copy_files_to_clipboard(_paths: &[PathBuf], _cut: bool) -> io::Result<()> {
     Err(unsupported())
 }

@@ -170,7 +170,8 @@ packaging        packaging for Windows, macOS and Linux
 
 - macOS: system icons, file clipboard, properties dialog, drive usage, preview
   handlers, thumbnails, Explorer context menu, restoring from the trash
-- Linux: preview handlers; under Wayland a window opened for a later start
+- Linux: PDFs and videos preview as one picture (the first page, a frame),
+  not page by page or played; under Wayland a window opened for a later start
   can come up without focus (gpui takes no activation token for a window of
   a running app); without XWayland the file clipboard reaches other
   programs only where the compositor has data control (KDE Plasma, the
