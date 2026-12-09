@@ -159,7 +159,7 @@ pub struct Order {
 }
 
 /// Which sections are folded or hidden, and the order; remembered.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Sections {
     folded: HashSet<Section>,
     hidden: HashSet<Section>,
@@ -278,6 +278,135 @@ struct Subst {
     node: Option<NodeId>,
 }
 
+
+/// From how many entries in the folders unfolded a thread makes the rows
+/// below Quick access: looking at them all (and sorting them) would hold
+/// the window.
+const THREAD_FROM: usize = 20_000;
+
+/// What the rows below Quick access – the folders visited last, "This PC"
+/// with what is unfolded, the network – are made from: taken from the
+/// panel, so a thread can make them (see [`FolderTree::refresh`]).
+struct Recipe {
+    /// The folders visited last, newest first.
+    visits: Vec<std::path::PathBuf>,
+    /// Each subst drive's root and the node of the folder it stands for.
+    substs: Vec<(std::path::PathBuf, Option<NodeId>)>,
+    expanded: HashSet<NodeId>,
+    subst_expanded: HashSet<(u8, NodeId)>,
+    filter: Option<Arc<HashSet<NodeId>>>,
+    matched: Option<Arc<HashMap<NodeId, Matched>>>,
+    sections: Sections,
+    /// The network's computers still being looked for.
+    finding: bool,
+}
+
+/// A thread making the rows.
+struct Making {
+    /// Asked for again meanwhile: made anew once it is done.
+    again: bool,
+    _task: Task<()>,
+}
+
+impl Recipe {
+    /// How many entries making the rows looks at: those in every folder
+    /// unfolded.
+    fn size(&self, tree: &TreeView) -> usize {
+        let held = |n: NodeId| tree.node(n).children().len();
+        self.expanded.iter().map(|&n| held(n)).sum::<usize>()
+            + self.subst_expanded.iter().map(|&(_, n)| held(n)).sum::<usize>()
+            + tree.network().map_or(0, held)
+    }
+
+    fn make(&self, tree: &TreeView) -> Vec<Row> {
+        let mut rows = Vec::new();
+        // The folders visited last that are scanned (and still there),
+        // but no drives (visited before they were left out); a group of
+        // their own.
+        let recent: Vec<NodeId> = self
+            .visits
+            .iter()
+            .filter_map(|path| tree.find_path(path))
+            .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(tree, n))
+            .take(VISITS_SHOWN)
+            .collect();
+        if !recent.is_empty() && !self.sections.hidden.contains(&Section::Recent) {
+            rows.push(Row::Separator);
+            rows.push(Row::Heading(Section::Recent));
+            if !self.sections.folded.contains(&Section::Recent) {
+                rows.extend(recent.into_iter().map(Row::Visit));
+            }
+        }
+
+        rows.push(Row::Separator);
+        self.this_pc(tree, &mut rows);
+
+        // Beside "This PC", as in Explorer: the network, its computers
+        // and what of them is opened – in the same group.
+        if let Some(network) = tree.network()
+            && !self.sections.hidden.contains(&Section::Network)
+        {
+            rows.push(Row::Heading(Section::Network));
+            if !self.sections.folded.contains(&Section::Network) {
+                let computers = subfolders(tree, network, self.filter.as_deref(), self.matched.as_deref(), Order::default());
+                let found = !computers.is_empty();
+                self.push_nodes(tree, &mut rows, computers.into_iter().map(|c| (c, None)).collect(), 0);
+                // While searching for files: only the computers with hits.
+                if self.filter.is_none() && (!found || self.finding) {
+                    rows.push(Row::FindComputers);
+                }
+            }
+        }
+        rows
+    }
+
+    /// "This PC" and, unfolded, its drives – the subst drives among them by
+    /// their letter, as in Explorer – with what is unfolded below them.
+    fn this_pc(&self, tree: &TreeView, rows: &mut Vec<Row>) {
+        let root = tree.root();
+        rows.push(Row::Node { node: root, depth: 0, via: None });
+        if !self.expanded.contains(&root) {
+            return;
+        }
+        let order = |path: &std::path::Path| path.to_string_lossy().to_uppercase();
+        let mut drives: Vec<(NodeId, Via)> = subfolders(tree, root, self.filter.as_deref(), self.matched.as_deref(), self.sections.order)
+            .into_iter()
+            .map(|d| (d, None))
+            .collect();
+        for (ix, (subst_root, node)) in self.substs.iter().enumerate() {
+            // While searching: only with hits below it.
+            let Some(node) = node.filter(|n| self.filter.as_deref().is_none_or(|f| f.contains(n))) else { continue };
+            let letter = order(subst_root);
+            let at = drives
+                .iter()
+                .position(|&(d, via)| match via {
+                    None => order(&tree.path(d)) > letter,
+                    Some(other) => order(&self.substs[usize::from(other)].0) > letter,
+                })
+                .unwrap_or(drives.len());
+            drives.insert(at, (node, Some(ix as u8)));
+        }
+        self.push_nodes(tree, rows, drives, 1);
+    }
+
+    /// Rows for `top` (at `depth`) and, where unfolded, the folders below
+    /// them.
+    fn push_nodes(&self, tree: &TreeView, rows: &mut Vec<Row>, top: Vec<(NodeId, Via)>, depth: u16) {
+        let mut stack: Vec<(NodeId, u16, Via)> = top.into_iter().rev().map(|(n, via)| (n, depth, via)).collect();
+        while let Some((node, depth, via)) = stack.pop() {
+            rows.push(Row::Node { node, depth, via });
+            let expanded = match via {
+                None => self.expanded.contains(&node),
+                Some(drive) => self.subst_expanded.contains(&(drive, node)),
+            };
+            if expanded {
+                let children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
+                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1, via)));
+            }
+        }
+    }
+}
+
 pub struct FolderTree {
     tree: Option<SharedTree>,
     favorites: Vec<Favorite>,
@@ -303,6 +432,15 @@ pub struct FolderTree {
     /// sizes shown are those then.
     matched: Option<Arc<HashMap<NodeId, Matched>>>,
     rows: Vec<Row>,
+    /// The rows below Quick access (see [`Recipe`]), the tree they were
+    /// made for, and the thread making them anew.
+    made: Vec<Row>,
+    made_for: Option<(usize, platzwart_core::LensId)>,
+    making: Option<Making>,
+    /// From how many entries in the folders unfolded a thread makes them.
+    thread_from: usize,
+    /// How often a thread made them (for tests).
+    thread_makes: usize,
     selected: Option<Selection>,
     menu_target: Option<Row>,
     on_command: Option<CommandHandler>,
@@ -344,6 +482,11 @@ impl FolderTree {
             filter: None,
             matched: None,
             rows: Vec::new(),
+            made: Vec::new(),
+            made_for: None,
+            making: None,
+            thread_from: THREAD_FROM,
+            thread_makes: 0,
             selected: None,
             menu_target: None,
             on_command: None,
@@ -542,10 +685,11 @@ impl FolderTree {
 
     // --- rows -------------------------------------------------------------------
 
-    /// Rebuild the visible rows from the (possibly grown) tree.
+    /// Rebuild the visible rows from the (possibly grown) tree. What lies
+    /// below Quick access is made from a [`Recipe`] – on a thread when the
+    /// folders unfolded hold very many (meanwhile the rows as they were);
+    /// Quick access and the places are the panel's own, at once.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.rows.clear();
-        self.rows.push(Row::Heading(Section::Favorites));
         if let Some(shared) = self.tree.clone() {
             let tree = shared.borrow();
             // Folders that moved when the folder above them was listed again
@@ -565,93 +709,89 @@ impl FolderTree {
             for subst in &mut self.substs {
                 subst.node = tree.find_path(&subst.target).filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed);
             }
-            self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
-
-            // The folders visited last that are scanned (and still there),
-            // but no drives (visited before they were left out); a group of
-            // their own.
-            let recent: Vec<NodeId> = self
-                .visits
-                .recent(VISITS_SHOWN * 3)
-                .into_iter()
-                .filter_map(|v| tree.find_path(&v.path))
-                .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(&tree, n))
-                .take(VISITS_SHOWN)
-                .collect();
-            if !recent.is_empty() && !self.sections.hidden.contains(&Section::Recent) {
-                self.rows.push(Row::Separator);
-                self.rows.push(Row::Heading(Section::Recent));
-                if !self.sections.folded.contains(&Section::Recent) {
-                    self.rows.extend(recent.into_iter().map(Row::Visit));
-                }
+            // A new tree: the rows made for the old one mean nothing in it.
+            if self.made_for != Some(shared.key()) {
+                self.made_for = Some(shared.key());
+                self.made.clear();
+                self.making = None;
             }
-
-            self.rows.push(Row::Separator);
-            self.push_this_pc(&tree);
-
-            // Beside "This PC", as in Explorer: the network, its computers
-            // and what of them is opened – in the same group.
-            if let Some(network) = tree.network()
-                && !self.sections.hidden.contains(&Section::Network)
-            {
-                self.rows.push(Row::Heading(Section::Network));
-                if !self.sections.folded.contains(&Section::Network) {
-                    let computers = subfolders(&tree, network, self.filter.as_deref(), self.matched.as_deref(), Order::default());
-                    let found = !computers.is_empty();
-                    self.push_nodes(&tree, computers.into_iter().map(|c| (c, None)).collect(), 0);
-                    // While searching for files: only the computers with hits.
-                    if self.filter.is_none() && (!found || crate::index::Index::network_search(cx) != Search::Done) {
-                        self.rows.push(Row::FindComputers);
-                    }
-                }
+            let recipe = self.recipe(cx);
+            if let Some(making) = &mut self.making {
+                making.again = true;
+            } else if recipe.size(&tree) < self.thread_from {
+                self.made = recipe.make(&tree);
+            } else {
+                drop(tree);
+                self.make_on_thread(&shared, recipe, cx);
             }
+        } else {
+            self.made.clear();
         }
+        self.assemble(cx);
+    }
+
+    /// What the rows below Quick access are made from, as things are.
+    fn recipe(&self, cx: &App) -> Recipe {
+        Recipe {
+            visits: self.visits.recent(VISITS_SHOWN * 3).into_iter().map(|v| v.path.clone()).collect(),
+            substs: self.substs.iter().map(|s| (s.root.clone(), s.node)).collect(),
+            expanded: self.expanded.clone(),
+            subst_expanded: self.subst_expanded.clone(),
+            filter: self.filter.clone(),
+            matched: self.matched.clone(),
+            sections: self.sections.clone(),
+            finding: crate::index::Index::network_search(cx) != Search::Done,
+        }
+    }
+
+    /// Has a thread make the rows of `recipe` (one at a time: asked for
+    /// again meanwhile, made anew once it is done).
+    fn make_on_thread(&mut self, shared: &SharedTree, recipe: Recipe, cx: &mut Context<Self>) {
+        let handle = shared.handle();
+        let work = cx.background_executor().spawn(async move { recipe.make(&handle.view()) });
+        let task = cx.spawn(async move |this, cx| {
+            let made = work.await;
+            this.update(cx, |this, cx| this.made_on_thread(made, cx)).ok();
+        });
+        self.making = Some(Making { again: false, _task: task });
+        self.thread_makes += 1;
+    }
+
+    fn made_on_thread(&mut self, made: Vec<Row>, cx: &mut Context<Self>) {
+        let Some(Making { again, .. }) = self.making.take() else { return };
+        self.made = made;
+        if again {
+            self.refresh(cx);
+        } else {
+            self.assemble(cx);
+        }
+    }
+
+    /// The rows: Quick access, what was made below it, the places.
+    fn assemble(&mut self, cx: &mut Context<Self>) {
+        self.rows.clear();
+        self.rows.push(Row::Heading(Section::Favorites));
+        if self.tree.is_some() {
+            self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
+        }
+        self.rows.extend(self.made.iter().copied());
         // Below "This PC", like the network in Explorer: the remote hosts and
         // LocalSend. They need no scan, so they are there before it.
         self.push_places(cx);
         cx.notify();
     }
 
-    /// "This PC" and, unfolded, its drives – the subst drives among them by
-    /// their letter, as in Explorer – with what is unfolded below them.
-    fn push_this_pc(&mut self, tree: &TreeView) {
-        let root = tree.root();
-        self.rows.push(Row::Node { node: root, depth: 0, via: None });
-        if !self.expanded.contains(&root) {
-            return;
-        }
-        let order = |path: &std::path::Path| path.to_string_lossy().to_uppercase();
-        let mut drives: Vec<(NodeId, Via)> = subfolders(tree, root, self.filter.as_deref(), self.matched.as_deref(), self.sections.order)
-            .into_iter()
-            .map(|d| (d, None))
-            .collect();
-        for (ix, subst) in self.substs.iter().enumerate() {
-            // While searching: only with hits below it.
-            let Some(node) = subst.node.filter(|n| self.filter.as_deref().is_none_or(|f| f.contains(n))) else { continue };
-            let letter = order(&subst.root);
-            let at = drives
-                .iter()
-                .position(|&(d, via)| match via {
-                    None => order(&tree.path(d)) > letter,
-                    Some(other) => order(&self.substs[usize::from(other)].root) > letter,
-                })
-                .unwrap_or(drives.len());
-            drives.insert(at, (node, Some(ix as u8)));
-        }
-        self.push_nodes(tree, drives, 1);
+    /// From how many folders in those unfolded on a thread makes the rows
+    /// (for tests).
+    #[cfg(test)]
+    pub fn make_on_threads_from(&mut self, n: usize) {
+        self.thread_from = n;
     }
 
-    /// Rows for `top` (at `depth`) and, where unfolded, the folders below
-    /// them.
-    fn push_nodes(&mut self, tree: &TreeView, top: Vec<(NodeId, Via)>, depth: u16) {
-        let mut stack: Vec<(NodeId, u16, Via)> = top.into_iter().rev().map(|(n, via)| (n, depth, via)).collect();
-        while let Some((node, depth, via)) = stack.pop() {
-            self.rows.push(Row::Node { node, depth, via });
-            if self.is_expanded(node, via) {
-                let children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
-                stack.extend(children.into_iter().rev().map(|c| (c, depth + 1, via)));
-            }
-        }
+    /// Whether a thread makes the rows now, and how often one did.
+    #[cfg(test)]
+    pub fn thread_making(&self) -> (bool, usize) {
+        (self.making.is_some(), self.thread_makes)
     }
 
     /// Whether the folder is unfolded where it stands.
@@ -2413,5 +2553,87 @@ mod drag_tests {
         let pinned = tree.read_with(cx, |t, _| t.favorites.clone());
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(pinned, [Favorite { label: "b".into(), path: root.join("a").join("b") }]);
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::{FolderTree, Row};
+    use gpui_kit::TestAppContext;
+    use platzwart_core::{ALL, FsTree};
+
+    /// A scanned folder with `folders` in it.
+    fn scanned(name: &str, folders: &[&str]) -> (FsTree, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("platzwart-tree-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in folders {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        (tree, root)
+    }
+
+    /// The names of the folders in the rows below the drives.
+    fn below(t: &FolderTree) -> Vec<String> {
+        let tree = t.tree.as_ref().unwrap().borrow();
+        t.rows.iter().filter_map(|r| match r {
+            Row::Node { node, depth: 2.., .. } => Some(tree.name(*node).to_string()),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// The rows of folders unfolded with many in them are made on a thread
+    /// (here: from three on): the panel shows the rows as they were until
+    /// they come; asked for again meanwhile, they are made once more after.
+    /// A new tree meanwhile: what was made for the old one never shows.
+    #[gpui_kit::test]
+    fn many_folders_are_made_on_a_thread(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (first, root) = scanned("thread", &["a", "b", "c", "d"]);
+        let top = first.find_path(&root).unwrap();
+        let first = crate::model::SharedTree::new(first, ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut t = FolderTree::new(cx);
+            t.make_on_threads_from(3);
+            t
+        });
+        tree.update(cx, |t, cx| {
+            t.set_tree(first.clone(), cx);
+            assert!(t.rows.contains(&Row::Node { node: top, depth: 1, via: None }), "few: at once");
+            assert_eq!(t.thread_making(), (false, 0));
+            t.expanded.insert(top);
+            t.refresh(cx);
+            assert_eq!(t.thread_making(), (true, 1), "many: on a thread");
+            assert!(below(t).is_empty(), "the rows as they were meanwhile");
+            t.refresh(cx);
+            assert_eq!(t.thread_making(), (true, 1), "one at a time");
+        });
+        cx.run_until_parked();
+        tree.update(cx, |t, _| {
+            assert_eq!(below(t), ["a", "b", "c", "d"]);
+            assert_eq!(t.thread_making(), (false, 2), "made once more after");
+        });
+
+        // Made for the old tree while a new one comes: never shown.
+        tree.update(cx, |t, cx| {
+            t.refresh(cx);
+            assert!(t.thread_making().0);
+            let (second, _) = scanned("thread-new", &["x"]);
+            t.set_tree(crate::model::SharedTree::new(second, ALL), cx);
+            assert!(!t.thread_making().0, "the new tree's few at once");
+        });
+        cx.run_until_parked();
+        tree.update(cx, |t, _| {
+            let tree = t.tree.as_ref().unwrap().borrow();
+            let names: Vec<String> = t.rows.iter().filter_map(|r| match r {
+                Row::Node { node, .. } => Some(tree.name(*node).to_string()),
+                _ => None,
+            })
+            .collect();
+            assert!(names.iter().all(|n| !["a", "b", "c", "d"].contains(&n.as_str())), "{names:?}");
+            assert!(names.iter().any(|n| n.contains("thread-new")), "the new tree: {names:?}");
+        });
     }
 }
