@@ -1,4 +1,9 @@
-//! Fallbacks for platforms without a shell backend yet (macOS comes later).
+//! Fallbacks for what a platform has no shell backend for: everything on
+//! macOS (for now), on Linux what its desktops have nothing like (see
+//! `crate::linux`, which takes the rest from here).
+
+// Linux uses only some of it.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -152,6 +157,14 @@ pub(crate) fn open_with_dialog(_path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn properties(_path: &Path) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn has_properties() -> bool {
+    false
+}
+
+pub(crate) fn reveal(_path: &Path) -> io::Result<()> {
     Err(unsupported())
 }
 

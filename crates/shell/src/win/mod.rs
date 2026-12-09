@@ -33,3 +33,13 @@ pub(crate) use paste::{can_paste_from_clipboard, paste_from_clipboard, virtual_f
 pub(crate) use icon::{folder_icon, icon_for_extension, icon_for_path};
 pub(crate) use network::{network_entries, network_shares};
 pub(crate) use thumbnail::thumbnail;
+
+/// Every file has one (`SHObjectProperties`).
+pub(crate) fn has_properties() -> bool {
+    true
+}
+
+/// The app starts explorer.exe itself, see `reveal` in its shell module.
+pub(crate) fn reveal(_path: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Platzwart starts Explorer itself on Windows"))
+}

@@ -1,0 +1,99 @@
+//! Linux backend: what the freedesktop.org desktops offer – `xdg-open`, the
+//! file manager over D-Bus (`org.freedesktop.FileManager1`), files on the
+//! clipboard the way file managers put them there (`text/uri-list`,
+//! `x-special/gnome-copied-files`) – and copy / move of its own
+//! ([`crate::copy`]). What Linux has nothing for (shell icons, Explorer's
+//! menu and preview pane, the registry …) is [`crate::unsupported`]'s.
+
+mod clipboard;
+mod desktop;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::{FileOp, OpOutcome, OpUi};
+
+pub(crate) use crate::unsupported::{
+    PreviewPane, ShellMenu, can_paste_from_clipboard, drag_out, enable_backup_reading, folder_icon, icon_for_extension,
+    icon_for_path, is_elevated, network_entries, network_shares, open_with_dialog, paste_from_clipboard, program_name,
+    registry, start_in_front, thumbnail, virtual_files_from_clipboard,
+};
+pub(crate) use clipboard::{
+    clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard,
+};
+pub(crate) use desktop::{Handle, has_properties, open, properties, reveal, wait};
+
+/// No asking for administrator rights here (the app offers it on Windows
+/// only).
+pub(crate) fn start_elevated(_program: &Path, _arguments: &std::ffi::OsStr, _owner: isize) -> io::Result<Option<Handle>> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "starting with administrator rights is not supported on Linux"))
+}
+
+/// No dialogs on Linux: a name taken gets a free one, as with
+/// [`OpUi::Silent`], and nothing is ever replaced.
+pub(crate) fn file_operation(op: FileOp, sources: &[PathBuf], dest_dir: &Path, _ui: OpUi) -> io::Result<OpOutcome> {
+    crate::copy::file_operation(op, sources, dest_dir)
+}
+
+pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], _ui: OpUi) -> io::Result<OpOutcome> {
+    crate::copy::file_operation_each(op, pairs)
+}
+
+/// In one step where the file system can (`renameat2` with
+/// `RENAME_NOREPLACE`), else checked, then renamed. Another case of the
+/// same name, where the file system does not tell case apart (a FAT stick,
+/// a folder with casefolding), is the same entry and goes.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL character"));
+    let (from_c, to_c) = (c(from)?, c(to)?);
+    // SAFETY: both NUL-terminated C strings, alive for the call; AT_FDCWD
+    // resolves relative paths against the current directory.
+    let result = unsafe { libc::renameat2(libc::AT_FDCWD, from_c.as_ptr(), libc::AT_FDCWD, to_c.as_ptr(), libc::RENAME_NOREPLACE) };
+    if result == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) if same_entry(from, to) => std::fs::rename(from, to),
+        // The file system (or an old kernel) cannot do it in one step.
+        Some(libc::EINVAL | libc::ENOSYS) => crate::unsupported::rename_no_replace(from, to),
+        _ => Err(err),
+    }
+}
+
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::rename_no_replace;
+
+    /// A free name is taken; a taken one is refused and both stay as they
+    /// were.
+    #[test]
+    fn never_replaces() {
+        let dir = std::env::temp_dir().join(format!("platzwart-no-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        let err = rename_no_replace(&dir.join("a.txt"), &dir.join("b.txt")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+        rename_no_replace(&dir.join("a.txt"), &dir.join("c.txt")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "a");
+        // Linux tells case apart: another case is another name.
+        rename_no_replace(&dir.join("c.txt"), &dir.join("C.TXT")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("C.TXT")).unwrap(), "a");
+        let err = rename_no_replace(&dir.join("gibt-es-nicht"), &dir.join("d.txt")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -54,6 +54,17 @@ in the file properties of `platzwart.exe`.
   or "Paste" below its rows, uploads the files copied locally. Ctrl+X
   there copies too – nothing is taken off the host, nor off the drive when
   local files cut are pasted on the host.
+- **Linux: copy, cut, paste and move files.** Platzwart copies and moves
+  itself there, without dialogs: a name taken gets a free one
+  (`Bericht (2).txt`), nothing is ever replaced, links stay links, and a
+  move to another drive is a copy, then a delete. Files go on the
+  clipboard the way Linux file managers put them there
+  (`x-special/gnome-copied-files` for Files/Nautilus, Nemo, Caja and
+  Thunar; `text/uri-list` with Dolphin's cut mark), so copy and paste
+  work in both directions; Wayland desktops hand the clipboard on through
+  XWayland. Without an X server the files stay on Platzwart's own
+  clipboard. Renaming never replaces anything, in one step where the file
+  system can (`renameat2`).
 
 ### Changed
 

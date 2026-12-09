@@ -44,11 +44,25 @@
 //! paths, shell extensions; [`file_operation`] for the whole duration of the
 //! copy). Callers should run them on background threads.
 //!
+//! # Linux
+//!
+//! What the freedesktop.org desktops offer: [`open`] with `xdg-open`;
+//! [`reveal`] and [`properties`] ask the file manager over D-Bus
+//! (`org.freedesktop.FileManager1`); the file clipboard is the X11
+//! `CLIPBOARD` selection in the forms file managers use
+//! (`x-special/gnome-copied-files`, `text/uri-list`) – Wayland desktops hand
+//! it on through XWayland. [`file_operation`] copies and moves itself,
+//! without dialogs: a name taken gets a free one. Moving to the trash is not
+//! this crate's (the app uses the `trash` crate, which follows the
+//! FreeDesktop trash specification).
+//!
 //! # Other platforms
 //!
-//! On non-Windows targets everything compiles; the icon and clipboard getters
-//! return `None`, the fallible functions return an
-//! [`io::ErrorKind::Unsupported`] error and [`needs_own_icon`] returns `false`.
+//! Everything compiles everywhere. What a platform has no backend for (on
+//! Linux: icons, Explorer's menu and preview pane, the network, the
+//! registry; on macOS still everything) returns `None`, `false` or an
+//! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
+//! `false`.
 
 #![warn(missing_docs)]
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -62,10 +76,18 @@ mod win;
 #[cfg(windows)]
 use win as sys;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as sys;
+
 #[cfg(not(windows))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use unsupported as sys;
+
+mod copy;
+mod freedesktop;
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -564,7 +586,10 @@ pub struct OpOutcome {
 
 /// Copies or moves `sources` (files and folders) into `dest_dir` with the
 /// Windows shell (`SHFileOperationW`, `FOF_ALLOWUNDO`), like a paste in
-/// Explorer.
+/// Explorer. On Linux it does the work itself and shows nothing, whatever
+/// `ui` says: as with [`OpUi::Silent`] a name taken gets a free one
+/// (`a (2).txt`), nothing is replaced, the first error ends it; links are
+/// copied as links, and a move to another drive is a copy, then a delete.
 ///
 /// Relative paths are made absolute against the current directory. A missing
 /// `dest_dir` is created first (so a single file is never copied *as*
@@ -573,7 +598,7 @@ pub struct OpOutcome {
 /// shows progress, conflict and error dialogs; errors the user already saw in
 /// a dialog may still be returned as `Err`. With [`OpUi::Silent`] nothing is
 /// shown and colliding names are renamed. An empty `sources` list is a no-op.
-/// Source paths containing `*` or `?` are rejected
+/// On Windows source paths containing `*` or `?` are rejected
 /// ([`io::ErrorKind::InvalidInput`]) because the shell would expand them as
 /// wildcards.
 ///
@@ -604,8 +629,9 @@ pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -
 /// Renames (or moves, on the same drive) `from` to `to` – but never over
 /// something there: a taken name is an [`io::ErrorKind::AlreadyExists`]
 /// error and both stay as they were. On Windows in one step
-/// (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`); elsewhere checked
-/// first, then renamed. Another case of the same name (`a.txt` → `A.txt`)
+/// (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), on Linux too where
+/// the file system can (`renameat2` with `RENAME_NOREPLACE`); elsewhere
+/// checked first, then renamed. Another case of the same name (`a.txt` → `A.txt`)
 /// is the same entry and goes.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     sys::rename_no_replace(from, to)
@@ -663,7 +689,9 @@ impl Process {
 
 /// Opens `path` as Explorer does on a double-click: with its default verb,
 /// in its own folder (a batch file with relative paths finds what lies next
-/// to it). What fails, the shell may also say itself.
+/// to it). What fails, the shell may also say itself. On Linux with
+/// `xdg-open`, which hands it to the desktop's program for it; the process
+/// is never known there.
 ///
 /// Blocks until the shell has started it, which can take a while: call it
 /// on a background thread. Initializes COM on that thread if needed.
@@ -690,9 +718,32 @@ pub fn open_with_dialog(path: &Path) -> io::Result<()> {
 }
 
 /// The properties dialog of `path`; the shell shows it on a thread of its
-/// own and returns at once.
+/// own and returns at once. On Linux the file manager's
+/// (`org.freedesktop.FileManager1.ShowItemProperties` over D-Bus), see
+/// [`has_properties`].
 pub fn properties(path: &Path) -> io::Result<()> {
     sys::properties(path)
+}
+
+/// Whether [`properties`] has a dialog to show: on Windows always; on Linux
+/// when a file manager answers `org.freedesktop.FileManager1` on the
+/// session bus, running or started by the bus when asked (asked once, then
+/// remembered); elsewhere never. The first answer can take a moment: ask
+/// it off the UI thread first.
+pub fn has_properties() -> bool {
+    sys::has_properties()
+}
+
+/// Shows `path` selected in its folder in the desktop's file manager. On
+/// Linux asks the file manager over D-Bus
+/// (`org.freedesktop.FileManager1.ShowItems`, answered by Files/Nautilus,
+/// Dolphin, Nemo, Caja, Thunar …); where none answers, the folder opens
+/// with `xdg-open`. Elsewhere [`io::ErrorKind::Unsupported`] (on Windows
+/// the app starts Explorer itself, on macOS gpui asks Finder).
+///
+/// Blocks for the round trip: call it on a background thread.
+pub fn reveal(path: &Path) -> io::Result<()> {
+    sys::reveal(path)
 }
 
 /// Starts `command` (output to nowhere) and lets it bring its window to
@@ -793,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn everything_unsupported() {
         assert!(!needs_own_icon(Path::new("a.exe")));
         assert!(icon_for_extension("txt", IconSize::Small).is_none());
@@ -801,5 +852,28 @@ mod tests {
         assert!(files_from_clipboard().is_none());
         let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    /// Linux has no shell icons, menus or previews; copy and move work
+    /// (the clipboard, the bus and xdg-open are never touched here).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_without_a_shell() {
+        assert!(!needs_own_icon(Path::new("a.exe")));
+        assert!(icon_for_extension("txt", IconSize::Small).is_none());
+        assert!(folder_icon(IconSize::Small, false).is_none());
+        assert!(!PreviewPane::has_handler(Path::new("/tmp/a.pdf")));
+        assert_eq!(ShellMenu::new(&[PathBuf::from("/tmp")], 0).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        assert!(!can_paste_from_clipboard());
+        let dir = std::env::temp_dir().join(format!("platzwart-linux-op-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        file_operation(FileOp::Copy, &[dir.join("a.txt")], &dir.join("ziel"), OpUi::Explorer).unwrap();
+        file_operation_each(FileOp::Move, &[(dir.join("a.txt"), dir.join("ziel/b.txt"))], OpUi::Explorer).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("ziel/a.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(dir.join("ziel/b.txt")).unwrap(), "a");
+        assert!(!dir.join("a.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

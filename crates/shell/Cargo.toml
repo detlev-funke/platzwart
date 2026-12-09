@@ -3,9 +3,18 @@ name = "platzwart-shell"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Windows shell integration for Platzwart: file icons, file clipboard, native copy/move"
+description = "Desktop integration for Platzwart (Windows shell, freedesktop.org on Linux): file icons, file clipboard, copy/move"
 
 [dependencies]
+
+# Linux: all three come with gpui on Linux already (no crates of their own).
+[target.'cfg(target_os = "linux")'.dependencies]
+# renameat2 (renaming without replacing).
+libc = "0.2"
+# The X11 clipboard (CLIPBOARD selection) in the forms file managers use; XFixes tells changes.
+x11rb = { version = "0.13", features = ["xfixes"] }
+# The file manager over D-Bus (org.freedesktop.FileManager1): reveal, properties.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
