@@ -384,6 +384,12 @@ in the file properties of `platzwart.exe`.
 
 ### Fixed
 
+- **The sort arrow follows into another folder:** Each folder keeps its
+  own sort order, but going from one folder into another left the arrow
+  in the list's head where the last folder had it – sorted by size there,
+  the new folder seemed sorted by size too while it was sorted by name.
+  The head now shows how the folder entered is sorted; so does a list
+  opened beside it.
 - **Monospace text no longer names a font that may be missing:** The
   search chips, the help on typing, the overview's pictures, the console
   and a new host's fingerprint used Consolas (Menlo on macOS) by name –

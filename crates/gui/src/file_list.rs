@@ -398,7 +398,8 @@ impl FileList {
     }
 
     /// Switch mode. The caller must `refresh` the table, since the columns
-    /// differ between folder and flat view.
+    /// differ between folder and flat view and each folder has its own sort
+    /// order (the arrow in the head).
     pub fn set_mode(&mut self, mode: ListMode) {
         // Elsewhere: nothing selected. The same place with other matches:
         // what is still there stays selected.

@@ -682,7 +682,10 @@ impl Platzwart {
         let mode = self.list_mode();
         view.table.update(cx, |t, cx| {
             let list = t.delegate_mut();
-            let refresh = std::mem::discriminant(list.mode()) != std::mem::discriminant(&mode);
+            // Another place: other columns (folder or flat) or another
+            // sort order (each folder has its own) – the head reads them
+            // anew, or its arrow stays where the last place had it.
+            let refresh = !list.mode().same_place(&mode);
             if *list.mode() != mode {
                 list.set_mode(mode);
             } else if always {

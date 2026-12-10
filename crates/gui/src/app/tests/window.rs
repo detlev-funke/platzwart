@@ -20,6 +20,60 @@ fn sample(name: &str) -> (platzwart_core::FsTree, PathBuf) {
     (tree, root)
 }
 
+/// The titles of the active list's columns that show a sort arrow, as
+/// drawn now.
+fn sort_arrows(app: &Entity<Platzwart>, cx: &mut VisualTestContext) -> Vec<String> {
+    use gpui_kit::test::TestWindowExt as _;
+    let table = app.read_with(cx, |app, _| app.views[app.active].table.clone());
+    let titles = table.read_with(cx, |t, cx| t.headers(cx));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let mut shown = Vec::new();
+        for (ix, title) in titles.iter().enumerate() {
+            for icon in window.find_all(("icon-sort", ix)) {
+                if icon.visible() {
+                    shown.push(title.clone());
+                }
+            }
+        }
+        shown
+    })
+}
+
+/// Into another folder: the arrow in the list's head shows how that
+/// folder is sorted – each keeps its own – not how the one left was.
+#[gpui_kit::test]
+fn the_head_shows_how_the_folder_entered_is_sorted(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (tree, root) = sample("sort-head");
+    let (top, fotos) = (tree.find_path(&root).unwrap(), tree.find_path(&root.join("fotos")).unwrap());
+    let (app, mut cx) = app_in_window(cx, tree);
+    let cx = &mut cx;
+    app.update_in(cx, |app, window, cx| app.open_folder(top, Origin::Other, window, cx));
+    cx.run_until_parked();
+    assert_eq!(sort_arrows(&app, cx), [tr!("Name")], "a folder starts by name");
+    // Sorted by size there, as a click on the title does.
+    let table = app.read_with(cx, |app, _| app.views[app.active].table.clone());
+    table.update(cx, |t, cx| {
+        t.delegate_mut().sort_by_title(tr!("Size"));
+        t.delegate().remember_sort();
+        t.refresh(cx);
+    });
+    assert_eq!(sort_arrows(&app, cx), [tr!("Size")]);
+
+    app.update_in(cx, |app, window, cx| app.open_folder(fotos, Origin::Other, window, cx));
+    cx.run_until_parked();
+    assert_eq!(sort_arrows(&app, cx), [tr!("Name")], "another folder starts afresh: by name, and the head says so");
+    app.update_in(cx, |app, window, cx| app.go_up(window, cx));
+    cx.run_until_parked();
+    assert_eq!(sort_arrows(&app, cx), [tr!("Size")], "back: by size, as chosen there");
+    app.update_in(cx, |app, window, cx| app.add_file_view(window, cx));
+    cx.run_until_parked();
+    let (views, active) = app.read_with(cx, |app, _| (app.views.len(), app.active));
+    assert_eq!((views, active), (2, 1), "a second list, the active one");
+    assert_eq!(sort_arrows(&app, cx), [tr!("Size")], "another list on the folder: by size too, and its head says so");
+}
+
 /// The Platzwart in each window open.
 fn apps(cx: &mut TestAppContext) -> Vec<Entity<Platzwart>> {
     let windows = cx.update(|cx| cx.windows());

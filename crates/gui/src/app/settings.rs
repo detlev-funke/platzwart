@@ -18,6 +18,8 @@ impl Platzwart {
         let ix = self.new_view(window, cx);
         self.views[ix].table.update(cx, |t, cx| {
             t.delegate_mut().set_mode(ListMode::Folder(current));
+            // The folder's sort order: the arrow in the head too.
+            t.refresh(cx);
             cx.notify();
         });
     }
