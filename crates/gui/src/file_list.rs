@@ -1190,15 +1190,6 @@ fn megapixel_bucket(photo: &platzwart_core::photo::Photo) -> String {
     .to_string()
 }
 
-fn count_bucket(count: u64) -> String {
-    match count {
-        0 => tr!("no files").to_string(),
-        1..=9 => "1 – 9".to_string(),
-        10..=99 => "10 – 99".to_string(),
-        100..=999 => "100 – 999".to_string(),
-        _ => format!("≥ {}", format::count(1000)),
-    }
-}
 
 /// Moves the shown column `col_ix` to position `to_ix` (counted once it is
 /// taken out) in `order`, which also holds the hidden columns.
@@ -1266,7 +1257,7 @@ fn filter_value(tree: &TreeView, node: NodeId, col: Col, matched: Option<&HashMa
             DateGroup::of(n.created, today).label().to_string()
         }
         Col::Files if !n.is_dir() => tr!("File").to_string(),
-        Col::Files => count_bucket(files_counted(tree, node, matched)),
+        Col::Files => value_filter::count_bucket(files_counted(tree, node, matched)),
         Col::Taken | Col::Camera | Col::Dimensions => {
             let path = tree.path(node);
             match photos::known(&path, n.modified) {

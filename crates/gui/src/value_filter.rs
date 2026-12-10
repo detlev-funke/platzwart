@@ -67,6 +67,17 @@ pub fn size_bucket(size: u64) -> String {
     }
 }
 
+/// What a column of file counts offers to choose from: counts in ranges.
+pub fn count_bucket(count: u64) -> String {
+    match count {
+        0 => tr!("no files").to_string(),
+        1..=9 => "1 – 9".to_string(),
+        10..=99 => "10 – 99".to_string(),
+        100..=999 => "100 – 999".to_string(),
+        _ => format!("≥ {}", format::count(1000)),
+    }
+}
+
 /// An empty cell's value: "–", so it can be told and chosen.
 pub fn or_dash(text: impl Into<String>) -> String {
     let text = text.into();

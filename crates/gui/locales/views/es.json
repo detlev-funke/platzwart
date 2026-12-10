@@ -284,5 +284,6 @@
   "No values match": "Ningún valor coincide",
   "Nothing chosen – all are shown": "Nada elegido: se muestra todo",
   "{n} of {total} chosen": "{n} de {total} elegidos",
-  "{n} of {total} shown": "{n} de {total} mostrados"
+  "{n} of {total} shown": "{n} de {total} mostrados",
+  "Filter the folders by: {by}": "Filtrar las carpetas por: {by}"
 }

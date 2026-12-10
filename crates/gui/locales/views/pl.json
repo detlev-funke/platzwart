@@ -308,5 +308,6 @@
   "No values match": "Brak pasujących wartości",
   "Nothing chosen – all are shown": "Nic nie wybrano – widać wszystko",
   "{n} of {total} chosen": "Wybrano {n} z {total}",
-  "{n} of {total} shown": "Pokazano {n} z {total}"
+  "{n} of {total} shown": "Pokazano {n} z {total}",
+  "Filter the folders by: {by}": "Filtruj foldery według: {by}"
 }

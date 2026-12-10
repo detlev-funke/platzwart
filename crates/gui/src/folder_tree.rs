@@ -34,6 +34,7 @@ use crate::model::{
 };
 use crate::remote_panel::DragRemote;
 use crate::type_ahead::{self, TypeAhead};
+use crate::value_filter::{self, Chosen, Popup};
 use crate::visits::{self, Visits};
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -299,6 +300,25 @@ struct Recipe {
     sections: Sections,
     /// The network's computers still being looked for.
     finding: bool,
+    /// The values the value column is narrowed to (see `value_filter`):
+    /// below the drives, a folder with another is left out, with all it
+    /// holds.
+    values: Option<Arc<HashSet<String>>>,
+}
+
+/// What the value filter compares for folder `id`: what the column beside
+/// its name shows (see [`FolderTree::value_shown`]) in ranges – sizes,
+/// file counts – or Explorer's date groups.
+fn folder_value(tree: &TreeView, id: NodeId, by: SortBy, matched: Option<&HashMap<NodeId, Matched>>, today: chrono::NaiveDate) -> String {
+    let node = tree.node(id);
+    let found = || matched.and_then(|m| m.get(&id)).copied().unwrap_or_default();
+    match by {
+        SortBy::Name | SortBy::Size => value_filter::size_bucket(if matched.is_some() { found().bytes } else { node.size }),
+        SortBy::OnDisk => value_filter::size_bucket(if matched.is_some() { found().allocated } else { node.allocated }),
+        SortBy::Files => value_filter::count_bucket(if matched.is_some() { found().files } else { node.files }),
+        SortBy::Modified => model::DateGroup::of(node.newest.max(node.modified), today).label().to_string(),
+        SortBy::Created => model::DateGroup::of(node.created, today).label().to_string(),
+    }
 }
 
 /// A thread making the rows.
@@ -350,7 +370,7 @@ impl Recipe {
             if !self.sections.folded.contains(&Section::Network) {
                 let computers = subfolders(tree, network, self.filter.as_deref(), self.matched.as_deref(), Order::default());
                 let found = !computers.is_empty();
-                self.push_nodes(tree, &mut rows, computers.into_iter().map(|c| (c, None)).collect(), 0);
+                self.push_nodes(tree, &mut rows, computers.into_iter().map(|c| (c, None)).collect(), 0, false);
                 // While searching for files: only the computers with hits.
                 if self.filter.is_none() && (!found || self.finding) {
                     rows.push(Row::FindComputers);
@@ -386,12 +406,14 @@ impl Recipe {
                 .unwrap_or(drives.len());
             drives.insert(at, (node, Some(ix as u8)));
         }
-        self.push_nodes(tree, rows, drives, 1);
+        self.push_nodes(tree, rows, drives, 1, true);
     }
 
     /// Rows for `top` (at `depth`) and, where unfolded, the folders below
-    /// them.
-    fn push_nodes(&self, tree: &TreeView, rows: &mut Vec<Row>, top: Vec<(NodeId, Via)>, depth: u16) {
+    /// them – narrowed to the values chosen if `by_value` (not on the
+    /// network).
+    fn push_nodes(&self, tree: &TreeView, rows: &mut Vec<Row>, top: Vec<(NodeId, Via)>, depth: u16, by_value: bool) {
+        let today = chrono::Local::now().date_naive();
         let mut stack: Vec<(NodeId, u16, Via)> = top.into_iter().rev().map(|(n, via)| (n, depth, via)).collect();
         while let Some((node, depth, via)) = stack.pop() {
             rows.push(Row::Node { node, depth, via });
@@ -400,7 +422,11 @@ impl Recipe {
                 Some(drive) => self.subst_expanded.contains(&(drive, node)),
             };
             if expanded {
-                let children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
+                let mut children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
+                if let (true, Some(values)) = (by_value, &self.values) {
+                    let (by, matched) = (self.sections.order.by, self.matched.as_deref());
+                    children.retain(|&c| values.contains(&folder_value(tree, c, by, matched, today)));
+                }
                 stack.extend(children.into_iter().rev().map(|c| (c, depth + 1, via)));
             }
         }
@@ -437,10 +463,19 @@ pub struct FolderTree {
     made: Vec<Row>,
     made_for: Option<(usize, platzwart_core::LensId)>,
     making: Option<Making>,
-    /// From how many entries in the folders unfolded a thread makes them.
+    /// From how many entries in the folders unfolded a thread makes them
+    /// (and counts the value column's values).
     thread_from: usize,
+    /// The values the value column is narrowed to (see [`Recipe`]); none
+    /// any more when the folders are sorted by something else.
+    values: Option<Arc<HashSet<String>>>,
+    /// The value filter open, if any.
+    value_popup: Option<Popup<()>>,
     /// How often a thread made them (for tests).
     thread_makes: usize,
+    /// How often a thread counted the value column's values (for tests).
+    #[cfg(test)]
+    thread_counts: usize,
     /// Where the favorites, the subst drives' folders and the folders
     /// visited last were found: looked for again only once gone (see
     /// [`locate`]).
@@ -471,7 +506,7 @@ impl FolderTree {
         crate::panels::set_bar(
             cx.entity_id(),
             Rc::new(move |_, cx| match weak.upgrade() {
-                Some(tree) => sort_button(tree, cx).into_any_element(),
+                Some(tree) => h_flex().child(value_filter_button(tree.clone(), cx)).child(sort_button(tree, cx)).into_any_element(),
                 None => div().into_any_element(),
             }),
         );
@@ -495,7 +530,11 @@ impl FolderTree {
             made_for: None,
             making: None,
             thread_from: THREAD_FROM,
+            values: None,
+            value_popup: None,
             thread_makes: 0,
+            #[cfg(test)]
+            thread_counts: 0,
             found: HashMap::new(),
             lookups: 0,
             subfolders_seen: Default::default(),
@@ -587,6 +626,11 @@ impl FolderTree {
     /// Sorts the folders anew (remembered).
     pub fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
         if self.sections.order != order {
+            // The value column shows something else: its values mean nothing now.
+            if self.sections.order.by != order.by {
+                self.values = None;
+                self.value_popup = None;
+            }
             self.sections.order = order;
             self.sections.save();
             self.refresh(cx);
@@ -768,7 +812,57 @@ impl FolderTree {
             matched: self.matched.clone(),
             sections: self.sections.clone(),
             finding: crate::index::Index::network_search(cx) != Search::Done,
+            values: self.values.clone(),
         }
+    }
+
+    /// Opens the value column's filter at `at`: open at once, the values of
+    /// the folders below the drives that the tree shows without it counted
+    /// – on a thread when many are unfolded.
+    fn open_value_filter(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        fn slot(tree: &mut FolderTree) -> &mut Option<Popup<()>> {
+            &mut tree.value_popup
+        }
+        let by = self.sections.order.by;
+        let chosen = self.values.as_deref().cloned();
+        let apply = |tree: &mut Self, _, chosen: Chosen, cx: &mut Context<Self>| tree.set_values(chosen, cx);
+        let mut popup = Popup::open((), by.label(), chosen, at, slot, apply, window, cx);
+        if let Some(shared) = self.tree.clone() {
+            let (mut recipe, size) = {
+                let tree = shared.borrow();
+                let recipe = self.recipe(&tree, cx);
+                let size = recipe.size(&tree);
+                (recipe, size)
+            };
+            recipe.values = None;
+            let handle = shared.handle();
+            let count = move || {
+                let tree = handle.view();
+                let mut rows = Vec::new();
+                recipe.this_pc(&tree, &mut rows);
+                let today = chrono::Local::now().date_naive();
+                let below_drives = rows.iter().filter_map(|row| match row {
+                    Row::Node { node, depth, .. } if *depth >= 2 => Some(folder_value(&tree, *node, by, recipe.matched.as_deref(), today)),
+                    _ => None,
+                });
+                value_filter::count(below_drives)
+            };
+            let on_thread = size >= self.thread_from;
+            #[cfg(test)]
+            if on_thread {
+                self.thread_counts += 1;
+            }
+            popup.count(on_thread, count, |counts| counts, cx);
+        }
+        self.value_popup = Some(popup);
+        cx.notify();
+    }
+
+    fn set_values(&mut self, chosen: Chosen, cx: &mut Context<Self>) {
+        self.values = chosen.map(Arc::new);
+        self.refresh(cx);
+        // The funnel in the tab row, which the dock draws.
+        cx.refresh_windows();
     }
 
     /// Has a thread make the rows of `recipe` (one at a time: asked for
@@ -819,6 +913,12 @@ impl FolderTree {
     #[cfg(test)]
     pub fn thread_making(&self) -> (bool, usize) {
         (self.making.is_some(), self.thread_makes)
+    }
+
+    /// The value filter open, if any (tests).
+    #[cfg(test)]
+    fn value_filter(&self) -> Option<Entity<value_filter::ValueFilter>> {
+        self.value_popup.as_ref().map(|popup| popup.filter().clone())
     }
 
     /// Whether the folder is unfolded where it stands.
@@ -1039,6 +1139,10 @@ impl FolderTree {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The value filter open: the keys are its own.
+        if self.value_popup.is_some() {
+            return;
+        }
         let Some(tree) = self.tree.clone() else { return };
         // Ctrl+C / X / V, Del (Shift+Del: for good) and F2: the folder
         // selected, as in the Files panel.
@@ -1088,7 +1192,8 @@ impl FolderTree {
                     return;
                 }
                 let children = subfolders(&tree.borrow(), node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
-                match children.first().and_then(|&c| self.node_row_at(c, via)) {
+                // The first shown: the value filter may leave some out.
+                match children.iter().find_map(|&c| self.node_row_at(c, via)) {
                     Some(row) => row,
                     None => return,
                 }
@@ -1792,6 +1897,27 @@ fn subfolders(
     dirs
 }
 
+/// In the tree's tab row, beside the sort button: the value column's
+/// filter – the folders below the drives by what the column shows (their
+/// sizes in ranges, say). Highlighted while it narrows the tree.
+fn value_filter_button(tree: Entity<FolderTree>, cx: &App) -> impl IntoElement {
+    let (by, active) = {
+        let tree = tree.read(cx);
+        (tree.order().by, tree.values.is_some())
+    };
+    let primary = cx.theme().primary;
+    div().debug_selector(|| "tree-value-filter".into()).child(
+        Button::new("tree-value-filter")
+            .xsmall()
+            .ghost()
+            .icon(Icon::new(IconName::Funnel).when(active, |icon| icon.text_color(primary)))
+            .tooltip(tr!("Filter the folders by: {by}", by = by.label()))
+            .on_click(move |event: &ClickEvent, window, cx| {
+                tree.update(cx, |tree, cx| tree.open_value_filter(event.position(), window, cx));
+            }),
+    )
+}
+
 /// In the tree's tab row: what the folders are sorted by, as a menu.
 fn sort_button(tree: Entity<FolderTree>, cx: &App) -> impl IntoElement {
     let order = tree.read(cx).order();
@@ -1848,6 +1974,8 @@ impl Render for FolderTree {
             .text_sm()
             .child(list)
             .vertical_scrollbar(&self.scroll)
+            // The value column's filter, over everything.
+            .children(self.value_popup.as_ref().map(|popup| popup.render()))
             .context_menu(move |menu, window, cx| match this.upgrade() {
                 Some(view) => tree_menu(view, menu, window, cx),
                 None => menu,
@@ -2611,7 +2739,7 @@ mod drag_tests {
 #[cfg(test)]
 mod thread_tests {
     use super::{FolderTree, Row};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window};
     use platzwart_core::{ALL, FsTree};
 
     /// A scanned folder with `folders` in it.
@@ -2722,5 +2850,106 @@ mod thread_tests {
             t.set_tree(crate::model::SharedTree::new(second, ALL), cx);
             assert_eq!(t.resolved, [Some(b), None], "a new tree");
         });
+    }
+
+    /// A tree of `alpha` (2 MB, with `sub` of a few bytes), `beta` and
+    /// `gamma` (a few bytes each) below one drive, unfolded, in a window
+    /// with the tab row's buttons above it (never shown).
+    fn value_tree<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<FolderTree>, &'a mut VisualTestContext) {
+        use gpui_kit::component::dock::PanelId;
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, size) in [("alpha/a.bin", 2_000_000), ("alpha/sub/x.txt", 5), ("beta/1.txt", 10), ("gamma/2.txt", 20)] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(size).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let alpha = scanned.find_path(&root.join("alpha")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let top = scanned.node(scanned.root()).first_child;
+        let shared = crate::model::SharedTree::new(scanned, ALL);
+        struct Host(Entity<FolderTree>);
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let bar = crate::panels::bar(PanelId::from(self.0.entity_id())).map(|bar| bar(window, cx));
+                gpui_kit::div().size_full().children(bar).child(self.0.clone())
+            }
+        }
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(FolderTree::new)));
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(500.), gpui_kit::px(600.)));
+        let tree = host.read_with(cx, |h, _| h.0.clone());
+        tree.update(cx, |t, cx| {
+            t.set_tree(shared.clone(), cx);
+            t.expanded.insert(top);
+            t.expanded.insert(alpha);
+            t.refresh(cx);
+        });
+        cx.run_until_parked();
+        (tree, cx)
+    }
+
+    /// The funnel beside the sort button filters the folders below the
+    /// drives by the value column – here their sizes, in ranges, with how
+    /// many folders shown have each. Checked, the tree follows at once: a
+    /// folder left out goes with all it holds. While it is open, letters go
+    /// into its search, not to the tree; Escape gives them back. Sorted by
+    /// something else, the column shows other values: the filter is gone.
+    #[gpui_kit::test]
+    fn the_value_column_filters_the_folders(cx: &mut TestAppContext) {
+        use super::{Order, SortBy};
+        use crate::value_filter::size_bucket;
+        let (tree, cx) = value_tree(cx, "value-filter");
+        assert_eq!(tree.read_with(cx, |t, _| below(t)), ["alpha", "sub", "beta", "gamma"]);
+
+        let funnel = cx.debug_bounds("tree-value-filter").expect("the funnel in the tab row");
+        cx.simulate_click(funnel.center(), Modifiers::none());
+        cx.run_until_parked();
+        let filter = tree.read_with(cx, |t, _| t.value_filter()).expect("open");
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [(size_bucket(10), 3), (size_bucket(2_000_000), 1)]);
+
+        let before = tree.read_with(cx, |t, _| t.selected);
+        cx.simulate_input("g");
+        assert_eq!(tree.read_with(cx, |t, _| t.selected), before, "the tree did not jump to gamma");
+        cx.simulate_keystrokes("backspace");
+
+        let row = cx.debug_bounds("value-filter-row-0").expect("the small ones");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(tree.read_with(cx, |t, _| below(t)), ["beta", "gamma"], "live; sub goes with alpha");
+
+        cx.simulate_keystrokes("escape");
+        assert!(tree.read_with(cx, |t, _| t.value_filter().is_none()), "closed");
+        let focused = cx.update(|window, cx| tree.read(cx).focus_handle(cx).is_focused(window));
+        assert!(focused, "the keys back with the tree");
+        assert_eq!(tree.read_with(cx, |t, _| below(t)), ["beta", "gamma"], "the filter stays");
+
+        tree.update(cx, |t, cx| t.set_order(Order { by: SortBy::Size, descending: false }, cx));
+        assert_eq!(tree.read_with(cx, |t, _| below(t)), ["beta", "gamma", "alpha", "sub"], "another value: unfiltered");
+        assert!(tree.read_with(cx, |t, _| t.values.is_none()));
+        tree.update(cx, |t, cx| t.set_order(Order::default(), cx));
+    }
+
+    /// With many folders unfolded the values are counted on a thread
+    /// ("Loading …" meanwhile), with few right away.
+    #[gpui_kit::test]
+    fn the_values_are_counted_on_a_thread(cx: &mut TestAppContext) {
+        let (tree, cx) = value_tree(cx, "value-count");
+        let open = |cx: &mut VisualTestContext| {
+            tree.update_in(cx, |t, window, cx| t.open_value_filter(gpui_kit::point(gpui_kit::px(40.), gpui_kit::px(10.)), window, cx));
+            tree.read_with(cx, |t, _| t.value_filter()).expect("open at once")
+        };
+        tree.update(cx, |t, _| t.make_on_threads_from(1));
+        let filter = open(cx);
+        assert!(filter.read_with(cx, |f, cx| f.is_counting(cx)), "counting on a thread");
+        assert_eq!(tree.read_with(cx, |t, _| t.thread_counts), 1);
+        cx.run_until_parked();
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)).len(), 2);
+
+        tree.update(cx, |t, _| t.make_on_threads_from(super::THREAD_FROM));
+        let filter = open(cx);
+        assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)), "few: counted right away");
+        assert_eq!(tree.read_with(cx, |t, _| t.thread_counts), 1);
     }
 }

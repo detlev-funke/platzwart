@@ -284,5 +284,6 @@
   "No values match": "Geen overeenkomende waarden",
   "Nothing chosen – all are shown": "Niets gekozen – alles wordt getoond",
   "{n} of {total} chosen": "{n} van {total} gekozen",
-  "{n} of {total} shown": "{n} van {total} getoond"
+  "{n} of {total} shown": "{n} van {total} getoond",
+  "Filter the folders by: {by}": "Mappen filteren op: {by}"
 }

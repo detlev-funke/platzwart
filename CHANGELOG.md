@@ -213,6 +213,14 @@ in the file properties of `platzwart.exe`.
   "Size" above the forms opens the same table of values; checked, only
   those forms are listed – the images, say, or the text forms. The filter
   stays when the clipboard changes.
+- **The folder tree filters by its value column:** A funnel beside the
+  sort button in the tree's tab row opens the same table of values for
+  the column beside the folders' names – their sizes or file counts in
+  ranges, their dates in Explorer's groups, as the folders are sorted.
+  Checked, the folders below the drives with other values are left out,
+  with all they hold; the tree follows at once. Sorted by something else,
+  the column shows other values and the filter is lifted. With many
+  folders unfolded the values are counted on a thread.
 
 ### Changed
 
