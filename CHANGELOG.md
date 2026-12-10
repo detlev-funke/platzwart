@@ -208,6 +208,11 @@ in the file properties of `platzwart.exe`.
   check at once, the folder or the search hits alike; the filter stays
   from folder to folder, as in the Files panel, and the status line says
   how many entries are shown. Long lists are counted on a thread.
+- **The clipboard's forms filter by their columns' values:** In the card
+  the clipboard field unfolds, a right-click on "Format", "MIME type" or
+  "Size" above the forms opens the same table of values; checked, only
+  those forms are listed – the images, say, or the text forms. The filter
+  stays when the clipboard changes.
 
 ### Changed
 

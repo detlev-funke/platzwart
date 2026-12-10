@@ -9,6 +9,7 @@
 //! nothing; only when that changes is it read, off the UI thread. Tests
 //! never read the real one: they hand in the forms and a reader of their own.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use platzwart_shell::{ClipboardFiles, ClipboardFormat, VirtualFile};
 
 use crate::clip_plan::Clip;
 use crate::model::{SharedTree, TreeHandle};
+use crate::value_filter::{self, Chosen, Popup};
 
 /// Bytes shown as hex at most.
 const MAX_HEX: usize = 64 * 1024;
@@ -53,6 +55,32 @@ impl Form {
     fn kind(&self) -> &str {
         self.mime.as_deref().unwrap_or(&self.name)
     }
+
+    /// What column `col`'s value filter compares: the format, the MIME type
+    /// ("–" without one), the size in ranges.
+    fn value(&self, col: usize) -> String {
+        match col {
+            0 => self.name.clone(),
+            1 => value_filter::or_dash(self.mime.clone().unwrap_or_default()),
+            _ => self.size.map_or_else(|| value_filter::or_dash(""), |size| value_filter::size_bucket(size as u64)),
+        }
+    }
+}
+
+/// The table's columns: format, MIME type, size.
+const COLUMNS: [usize; 3] = [0, 1, 2];
+
+fn column_title(col: usize) -> &'static str {
+    match col {
+        0 => tr!("Format"),
+        1 => tr!("MIME type"),
+        _ => tr!("Size"),
+    }
+}
+
+/// Whether `form` has one of the values chosen for each column filtered.
+fn passes(form: &Form, filters: &HashMap<usize, HashSet<String>>) -> bool {
+    filters.iter().all(|(&col, chosen)| chosen.contains(&form.value(col)))
 }
 
 /// The MIME type a clipboard format's content has, where it is known.
@@ -426,6 +454,13 @@ pub struct ClipboardView {
     /// Made when first shown (they need the window).
     editor: Option<Entity<EditorState>>,
     view: Option<Entity<TextViewState>>,
+    /// The values each filtered column of the forms' table is narrowed to
+    /// (see `value_filter`); they stay when the clipboard changes.
+    filters: HashMap<usize, HashSet<String>>,
+    /// The value filter open, if any.
+    value_popup: Option<Popup<usize>>,
+    /// The card's: where the keys go back when the value filter closes.
+    focus: FocusHandle,
     _watch: Option<Task<()>>,
 }
 
@@ -483,8 +518,38 @@ impl ClipboardView {
             source: false,
             editor: None,
             view: None,
+            filters: HashMap::new(),
+            value_popup: None,
+            focus: cx.focus_handle(),
             _watch: watch,
         }
+    }
+
+    fn set_filter(&mut self, col: usize, chosen: Chosen, cx: &mut Context<Self>) {
+        match chosen {
+            Some(chosen) => self.filters.insert(col, chosen),
+            None => self.filters.remove(&col),
+        };
+        cx.notify();
+    }
+
+    /// Opens the value filter of column `col` at `at`, the values of the
+    /// forms the other columns' filters let through counted.
+    fn open_value_filter(&mut self, col: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        fn slot(view: &mut ClipboardView) -> &mut Option<Popup<usize>> {
+            &mut view.value_popup
+        }
+        let chosen = self.filters.get(&col).cloned();
+        let apply = |view: &mut Self, col, chosen, cx: &mut Context<Self>| view.set_filter(col, chosen, cx);
+        let mut popup = Popup::open(col, column_title(col), chosen, at, slot, apply, window, cx);
+        let mut others = self.filters.clone();
+        others.remove(&col);
+        let forms = self.forms.clone();
+        let on_thread = forms.len() >= value_filter::THREAD_FROM;
+        let count = move || value_filter::count(forms.iter().filter(|form| passes(form, &others)).map(|form| form.value(col)));
+        popup.count(on_thread, count, |counts| counts, cx);
+        self.value_popup = Some(popup);
+        cx.notify();
     }
 
     pub fn set_tree(&mut self, tree: SharedTree, cx: &mut Context<Self>) {
@@ -627,9 +692,34 @@ impl ClipboardView {
         .detach();
     }
 
+    /// The forms' table: a right-click on a column's title opens its value
+    /// filter, a funnel marks a filtered one.
     fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let cell = |text: String, width: f32| div().w(px(width)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
+        let open = self.value_popup.as_ref().map(|popup| popup.key);
+        let title = |col: usize| {
+            let title = h_flex()
+                .id(("clipboard-head", col))
+                .debug_selector(move || format!("clipboard-head-{col}"))
+                .gap_1()
+                .overflow_hidden()
+                .when(open == Some(col), |this| this.text_color(theme.primary))
+                .child(column_title(col))
+                .when(self.filters.contains_key(&col), |this| this.child(Icon::new(IconName::Funnel).xsmall().text_color(theme.primary)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_value_filter(col, event.position, window, cx);
+                    }),
+                );
+            match col {
+                0 => title.w(px(150.)).flex_shrink_0(),
+                1 => title.w(px(110.)).flex_shrink_0(),
+                _ => title.flex_1().justify_end(),
+            }
+        };
         let head = h_flex()
             .px_2()
             .py_1()
@@ -638,10 +728,9 @@ impl ClipboardView {
             .text_color(theme.muted_foreground)
             .border_b_1()
             .border_color(theme.border)
-            .child(cell(tr!("Format").into(), 150.))
-            .child(cell(tr!("MIME type").into(), 110.))
-            .child(div().flex_1().text_right().child(tr!("Size")));
-        let rows = self.forms.iter().enumerate().map(|(ix, form)| {
+            .children(COLUMNS.map(title));
+        let shown = self.forms.iter().enumerate().filter(|(_, form)| passes(form, &self.filters));
+        let rows = shown.map(|(ix, form)| {
             let selected = self.selected == Some(ix);
             h_flex()
                 .id(("clipboard-form", ix))
@@ -675,6 +764,8 @@ impl ClipboardView {
             .border_color(theme.border)
             .child(head)
             .child(div().id("clipboard-forms").flex_1().min_h_0().overflow_y_scroll().p_1().children(rows).child(body))
+            // A column's value filter, over everything.
+            .children(self.value_popup.as_ref().map(|popup| popup.render()))
             .when(!self.forms.is_empty(), |this| {
                 // What the field says, with the hint on exclusions.
                 let summary = self.summary();
@@ -824,6 +915,12 @@ impl ClipboardView {
     }
 }
 
+impl Focusable for ClipboardView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for ClipboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -832,6 +929,7 @@ impl Render for ClipboardView {
         div().px_2().pb_2().border_b_1().border_color(theme.border).child(
             h_flex()
                 .debug_selector(|| "clipboard-card".into())
+                .track_focus(&self.focus)
                 .h(crate::zoom::scaled(280., cx))
                 .items_stretch()
                 .rounded_lg()
@@ -1067,5 +1165,59 @@ mod tests {
         view.update(cx, |v, cx| v.toggle(cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("clipboard-card").is_none());
+    }
+
+    /// A right-click on a column's title of the forms' table opens its value
+    /// filter – here the MIME types, with how many forms have each. Checked,
+    /// only those forms are listed, at once; the filter stays when the
+    /// clipboard changes, "Show all" lists them all again.
+    #[gpui_kit::test]
+    fn the_forms_filter_by_value(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        struct Root(gpui_kit::Entity<ClipboardView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let view = cx.new(|cx| ClipboardView::new(fake_reader, false, cx));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            Root(view.clone())
+        });
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        let forms = || vec![form(13, "CF_UNICODETEXT", 12), form(1, "CF_TEXT", 6), form(49_000, "HTML Format", 141), form(49_161, "Ole Private Data", 8)];
+        view.update(cx, |v, cx| v.show(forms(), None, None, cx));
+        cx.run_until_parked();
+        let listed = |cx: &mut gpui_kit::VisualTestContext| (0..4).filter(|ix| cx.debug_bounds(format!("clipboard-form-{ix}").leak()).is_some()).collect::<Vec<_>>();
+        assert_eq!(listed(cx), [0, 1, 2, 3]);
+
+        let head = cx.debug_bounds("clipboard-head-1").expect("the MIME type's title");
+        cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let filter = view.read_with(cx, |v, _| v.value_popup.as_ref().map(|p| p.filter().clone())).expect("open");
+        let shown = filter.read_with(cx, |f, cx| f.shown(cx));
+        assert_eq!(shown, [("text/plain".to_string(), 2), ("text/html".to_string(), 1), ("–".to_string(), 1)]);
+
+        let row = cx.debug_bounds("value-filter-row-0").expect("text/plain");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(listed(cx), [0, 1], "live");
+        assert!(cx.debug_bounds("clipboard-head-1").is_some());
+
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |v, _| v.value_popup.is_none()), "closed");
+        view.update(cx, |v, cx| v.show(forms(), None, None, cx));
+        cx.run_until_parked();
+        assert_eq!(listed(cx), [0, 1], "the clipboard read again: still filtered");
+
+        cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let all = cx.debug_bounds("value-filter-show-all").expect("Show all");
+        cx.simulate_click(all.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(listed(cx), [0, 1, 2, 3]);
     }
 }
