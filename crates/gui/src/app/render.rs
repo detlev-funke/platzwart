@@ -358,6 +358,7 @@ impl Platzwart {
         let address = self.render_address(window, cx);
         let search = self.render_search(window, cx);
         let commands = self.render_command_bar(window, cx);
+        let (back, forward) = (self.history_button(false, cx), self.history_button(true, cx));
         let theme = cx.theme();
 
         let top = h_flex()
@@ -365,14 +366,9 @@ impl Platzwart {
             .pt_2()
             .pb_1()
             .gap_1()
-            .child(
-                nav("back", IconName::ArrowLeft, tr!("Back (Alt+←)"), !self.back.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.go_history(false, window, cx))),
-            )
-            .child(
-                nav("forward", IconName::ArrowRight, tr!("Forward (Alt+→)"), !self.forward.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.go_history(true, window, cx))),
-            )
+            .child(back)
+            .child(forward)
+            .children(self.history_menu.as_ref().map(|open| open.overlay()))
             .child(
                 nav("up", IconName::ArrowUp, tr!("Parent folder (Alt+↑)"), has_parent)
                     .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),

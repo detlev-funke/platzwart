@@ -10,7 +10,7 @@
 //! Here: [`Platzwart`] with its fields and `new`, the types it keeps, small
 //! helpers. Each area of its work is a file of its own with an `impl
 //! Platzwart` block: [`file_views`], [`scanning`], [`navigation`],
-//! [`commands`], [`rename_undo`], [`searching`], [`archive`],
+//! [`history_menu`], [`commands`], [`rename_undo`], [`searching`], [`archive`],
 //! [`new_entries`], [`address_bar`], [`settings`], [`keys`], [`docks`], [`layout`],
 //! [`panel_kinds`] and [`render`] (with `Render`). The tests are in `tests/`.
 
@@ -83,6 +83,7 @@ mod archive;
 mod commands;
 mod docks;
 mod file_views;
+mod history_menu;
 mod keys;
 mod layout;
 mod navigation;
@@ -226,7 +227,9 @@ impl PanelButtons {
 }
 
 /// What [Esc] put aside: the search and the filters (see
-/// `Platzwart::toggle_filters`).
+/// `Platzwart::toggle_filters`) – and what a step of the history was shown
+/// with (see [`Visit`]).
+#[derive(Clone, Default)]
 struct Parked {
     /// What the search field held.
     search: SearchSnapshot,
@@ -235,6 +238,23 @@ struct Parked {
     scope: Option<NodeId>,
     /// A list from the details panel: where, its files and what it is.
     details: Option<(NodeId, Vec<NodeId>, String)>,
+}
+
+/// A step of the history (back and forward): the folder, and the search
+/// and the filters it was shown with – its menu opens it with them again
+/// (see [`history_menu`]). Handed over by the Platzwart that started this
+/// one, a step comes without them.
+#[derive(Clone)]
+struct Visit {
+    folder: NodeId,
+    filters: Rc<Parked>,
+}
+
+impl Visit {
+    /// `folder`, with no search and no filters known.
+    fn plain(folder: NodeId) -> Self {
+        Visit { folder, filters: Rc::default() }
+    }
 }
 
 /// One Files panel and its table.
@@ -326,9 +346,16 @@ pub struct Platzwart {
     flat_built: Option<Built>,
     /// "Flat" was switched on by a search (and goes off with it).
     flat_by_search: bool,
-    /// Folders shown before (back) and after going back (forward), like Explorer.
-    back: Vec<NodeId>,
-    forward: Vec<NodeId>,
+    /// Folders shown before (back) and after going back (forward), like
+    /// Explorer – each with the search and the filters it was shown with.
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+    /// The menu of Back or Forward, while it is open (see [`history_menu`]).
+    history_menu: Option<history_menu::Open>,
+    /// Back or Forward held down: held long enough, its menu opens.
+    history_press: history_menu::Press,
+    /// Where Back and Forward were drawn: their menus open below them.
+    history_buttons: Rc<history_menu::Buttons>,
     message: Option<SharedString>,
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
@@ -666,6 +693,9 @@ impl Platzwart {
             flat_by_search: false,
             back: Vec::new(),
             forward: Vec::new(),
+            history_menu: None,
+            history_press: Default::default(),
+            history_buttons: Rc::default(),
             message: None,
             exclusions: initial_exclusions,
             pending_select: None,

@@ -206,13 +206,7 @@ impl Platzwart {
     /// none set meanwhile) brings them back, the search where it was.
     pub(super) fn toggle_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.filters_on(cx) {
-            let search = self.search.as_ref();
-            self.parked = Some(Parked {
-                search: self.search_bar.read(cx).snapshot(cx),
-                exclusions_on: self.exclusion_editor.read(cx).is_active(),
-                scope: search.filter(|s| !s.from_details).map(|s| s.scope),
-                details: search.filter(|s| s.from_details).map(|s| (s.scope, s.hits.clone(), s.summary.clone())),
-            });
+            self.parked = Some(self.filters_now(cx));
             self.search_bar.update(cx, |bar, cx| bar.clear(window, cx));
             // Off, but kept as they are.
             self.exclusion_editor.update(cx, |e, cx| e.restore_active(false, cx));
@@ -221,30 +215,59 @@ impl Platzwart {
             self.clear_search(cx);
             self.message = Some(tr!("Search and filters off – Esc turns them on again").into());
         } else if let Some(parked) = self.parked.take() {
-            self.search_bar.update(cx, |bar, cx| bar.restore(parked.search, window, cx));
-            if parked.exclusions_on {
-                self.exclusion_editor.update(cx, |e, cx| e.restore_active(true, cx));
-            }
-            let tree_has = |node: NodeId| self.tree.as_ref().is_some_and(|t| !t.borrow().node(node).removed);
-            match parked.details.filter(|(scope, ..)| tree_has(*scope)) {
-                Some((scope, hits, summary)) => {
-                    self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true, by_name: None, reading: None, shown: false });
-                    self.flat_for_search();
-                    let (_, exclusions) = self.search_options(cx);
-                    self.apply_exclusions(exclusions, cx);
-                    self.apply_search_filter(cx);
-                }
-                None => {
-                    if let Some(scope) = parked.scope.filter(|&s| tree_has(s)) {
-                        self.search = Some(ActiveSearch { scope, hits: Vec::new(), contents: None, summary: String::new(), from_details: false, by_name: None, reading: None, shown: false });
-                    }
-                    // Also the exclusions alone (no search: none runs).
-                    self.refresh_filters(cx);
-                }
-            }
+            self.put_back(parked, window, cx);
             self.message = Some(tr!("Search and filters on again").into());
         }
         cx.notify();
+    }
+
+    /// The search and the filters as they are now: what [Esc] puts aside,
+    /// what a step of the history keeps.
+    pub(super) fn filters_now(&self, cx: &App) -> Parked {
+        let search = self.search.as_ref();
+        Parked {
+            search: self.search_bar.read(cx).snapshot(cx),
+            exclusions_on: self.exclusion_editor.read(cx).is_active(),
+            scope: search.filter(|s| !s.from_details).map(|s| s.scope),
+            details: search.filter(|s| s.from_details).map(|s| (s.scope, s.hits.clone(), s.summary.clone())),
+        }
+    }
+
+    /// Puts the search and the filters `parked` holds in place of those
+    /// there are: the search runs again where it ran, a list from the
+    /// details panel shows its files again – where those folders are still
+    /// there.
+    pub(super) fn put_back(&mut self, parked: Parked, window: &mut Window, cx: &mut Context<Self>) {
+        // The search there is ends first: its matches are not shown meanwhile.
+        if self.search.is_some() {
+            self.clear_search(cx);
+        }
+        self.search_bar.update(cx, |bar, cx| bar.restore(parked.search, window, cx));
+        self.exclusion_editor.update(cx, |e, cx| e.restore_active(parked.exclusions_on, cx));
+        let tree_has = |node: NodeId| self.tree.as_ref().is_some_and(|t| !t.borrow().node(node).removed);
+        match parked.details.filter(|(scope, ..)| tree_has(*scope)) {
+            Some((scope, hits, summary)) => {
+                self.search = Some(ActiveSearch { scope, hits, contents: None, summary, from_details: true, by_name: None, reading: None, shown: false });
+                self.flat_for_search();
+                let (_, exclusions) = self.search_options(cx);
+                self.apply_exclusions(exclusions, cx);
+                self.apply_search_filter(cx);
+            }
+            None => {
+                self.search = parked.scope.filter(|&s| tree_has(s)).map(|scope| ActiveSearch {
+                    scope,
+                    hits: Vec::new(),
+                    contents: None,
+                    summary: String::new(),
+                    from_details: false,
+                    by_name: None,
+                    reading: None,
+                    shown: false,
+                });
+                // Also the exclusions alone (no search: none runs).
+                self.refresh_filters(cx);
+            }
+        }
     }
 
     pub(super) fn reset_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

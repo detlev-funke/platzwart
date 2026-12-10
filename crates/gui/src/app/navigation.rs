@@ -211,7 +211,8 @@ impl Platzwart {
             self.folders.update(cx, |f, cx| f.record_visit(node, cx));
         }
         if origin != Origin::History && node != self.current {
-            self.back.push(self.current);
+            let here = self.visit_here(cx);
+            self.back.push(here);
             self.forward.clear();
         }
         // A list from the details panel ("JPG files in …") belongs to its
@@ -361,8 +362,8 @@ impl Platzwart {
             flat: self.flat && !self.flat_by_search,
             views,
             active: self.active,
-            back: self.back.iter().map(|&n| folder(n)).collect(),
-            forward: self.forward.iter().map(|&n| folder(n)).collect(),
+            back: self.back.iter().map(|v| folder(v.folder)).collect(),
+            forward: self.forward.iter().map(|v| folder(v.folder)).collect(),
         }
     }
 
@@ -455,11 +456,11 @@ impl Platzwart {
         };
         // Folders opened meanwhile come after those handed over.
         let navigated = !self.back.is_empty();
-        let mut back: Vec<NodeId> = arriving.back.iter().filter_map(find).collect();
+        let mut back: Vec<Visit> = arriving.back.iter().filter_map(find).map(Visit::plain).collect();
         back.append(&mut self.back);
         self.back = back;
         if !navigated {
-            self.forward = arriving.forward.iter().filter_map(find).collect();
+            self.forward = arriving.forward.iter().filter_map(find).map(Visit::plain).collect();
         }
         match arriving.scope {
             // The search again, where it was (unless one was started meanwhile).
@@ -484,16 +485,23 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         loop {
             let next = if forward { self.forward.pop() } else { self.back.pop() };
-            let Some(node) = next else { return };
+            let Some(Visit { folder: node, .. }) = next else { return };
             // Moved along when the folder above it was listed again.
             let node = tree.borrow().moved(node).unwrap_or(node);
             if tree.borrow().node(node).removed {
                 continue;
             }
-            if forward { self.back.push(self.current) } else { self.forward.push(self.current) }
+            let here = self.visit_here(cx);
+            if forward { self.back.push(here) } else { self.forward.push(here) }
             self.open_folder(node, Origin::History, window, cx);
             return;
         }
+    }
+
+    /// The folder shown, with the search and the filters it is shown with:
+    /// a step of the history.
+    pub(super) fn visit_here(&self, cx: &App) -> Visit {
+        Visit { folder: self.current, filters: Rc::new(self.filters_now(cx)) }
     }
 
     pub(super) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -506,14 +514,7 @@ impl Platzwart {
 
     pub(super) fn set_address(&self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
-        let text = {
-            let tree = tree.borrow();
-            if node == tree.root() || Some(node) == tree.network() {
-                crate::model::display_name(&tree, node).to_string()
-            } else {
-                tree.path(node).display().to_string()
-            }
-        };
+        let text = address_of(&tree.borrow(), node);
         // The whole path in the window title too.
         window.set_window_title(&format!("{text} – Platzwart"));
         self.address.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -790,6 +791,16 @@ impl Platzwart {
         } else {
             shell::open(&path, cx);
         }
+    }
+}
+
+/// What the address says for folder `node`: its path – "This PC" and the
+/// network by name.
+pub(super) fn address_of(tree: &TreeView, node: NodeId) -> String {
+    if node == tree.root() || Some(node) == tree.network() {
+        crate::model::display_name(tree, node).to_string()
+    } else {
+        tree.path(node).display().to_string()
     }
 }
 

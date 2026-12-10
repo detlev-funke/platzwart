@@ -9,6 +9,7 @@ mod command_bar;
 #[cfg(windows)]
 mod drag_out;
 mod esc;
+mod history_menu;
 mod lens;
 mod network;
 mod own_change;

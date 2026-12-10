@@ -12,6 +12,15 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Back and Forward list where they go.** Held down a moment – or
+  right-clicked, or with Shift+Alt+← and Shift+Alt+→ – Back and Forward
+  open a list of the folders they lead to, the nearest first. Below each
+  folder stands what was searched for and filtered while it was shown:
+  the words, the chips, the search options, a list from the details
+  panel, the exclusions. The folder chosen (with the mouse or the arrow
+  keys and Enter) opens in a new pinned tab, with that search and those
+  filters again; the way back and forward stays as it was. A click still
+  goes one step.
 - **Checks on macOS too:** the workflow that runs clippy and all tests for
   each push to `main` and each pull request now runs them on a Mac as
   well (macos-15), beside Windows and Linux. Until now macOS was only

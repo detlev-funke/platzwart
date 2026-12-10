@@ -22,6 +22,9 @@ impl Platzwart {
                     self.rescan(&[current], cx);
                 }
             }
+            // Shift+Alt+← / →: the menus of back and forward.
+            ("left", false, true, true) => self.open_history_menu(false, window, cx),
+            ("right", false, true, true) => self.open_history_menu(true, window, cx),
             // Alt+← / → / ↑: back, forward, up.
             ("left", false, _, true) => self.go_history(false, window, cx),
             ("right", false, _, true) => self.go_history(true, window, cx),

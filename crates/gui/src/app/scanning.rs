@@ -30,6 +30,7 @@ impl Platzwart {
         self.current = 0;
         self.back.clear();
         self.forward.clear();
+        self.history_menu = None;
         self.open_soon = None;
 
         let drives = self.drives.clone();
