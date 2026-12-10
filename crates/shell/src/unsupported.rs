@@ -1,9 +1,10 @@
-//! Fallbacks for what a platform has no shell backend for: everything on
-//! macOS (for now), on Linux what its desktops have nothing like (see
-//! `crate::linux`, which takes the rest from here).
+//! Fallbacks for what a platform has no shell backend for: on macOS
+//! everything but copy and move (for now; see `crate::macos`), on Linux
+//! what its desktops have nothing like (see `crate::linux`). Both take the
+//! rest from here.
 
-// Linux uses only some of it.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+// Linux and macOS use only some of it.
+#![cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
 
 use std::io;
 use std::path::{Path, PathBuf};

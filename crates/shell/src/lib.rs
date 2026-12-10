@@ -63,11 +63,17 @@
 //! uses the `trash` crate, which follows the
 //! FreeDesktop trash specification).
 //!
+//! # macOS
+//!
+//! [`file_operation`] and [`file_operation_each`] copy and move as on
+//! Linux: by themselves, without Finder's dialogs; a name taken gets a free
+//! one. The rest has no backend there yet.
+//!
 //! # Other platforms
 //!
 //! Everything compiles everywhere. What a platform has no backend for (on
-//! Linux: Explorer's menu and preview pane, the registry; on macOS still
-//! everything) returns `None`, `false` or an
+//! Linux: Explorer's menu and preview pane, the registry; on macOS
+//! everything but copy and move) returns `None`, `false` or an
 //! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
 //! `false`.
 
@@ -88,9 +94,14 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as sys;
+
 #[cfg(not(windows))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unsupported as sys;
 
 mod copy;
@@ -625,10 +636,11 @@ pub struct OpOutcome {
 
 /// Copies or moves `sources` (files and folders) into `dest_dir` with the
 /// Windows shell (`SHFileOperationW`, `FOF_ALLOWUNDO`), like a paste in
-/// Explorer. On Linux it does the work itself and shows nothing, whatever
-/// `ui` says: as with [`OpUi::Silent`] a name taken gets a free one
-/// (`a (2).txt`), nothing is replaced, the first error ends it; links are
-/// copied as links, and a move to another drive is a copy, then a delete.
+/// Explorer. On Linux and macOS it does the work itself and shows nothing,
+/// whatever `ui` says: as with [`OpUi::Silent`] a name taken gets a free
+/// one (`a (2).txt`), nothing is replaced, the first error ends it; links
+/// are copied as links, and a move to another drive is a copy, then a
+/// delete.
 ///
 /// Relative paths are made absolute against the current directory. A missing
 /// `dest_dir` is created first (so a single file is never copied *as*
@@ -973,6 +985,9 @@ mod tests {
         assert!(!needs_own_icon(Path::new(r"\")));
     }
 
+    /// No backend (on macOS: but for copy and move, see
+    /// `copies_and_moves_without_a_shell`): no icons, no file clipboard, no
+    /// Explorer menu.
     #[test]
     #[cfg(not(any(windows, target_os = "linux")))]
     fn everything_unsupported() {
@@ -980,13 +995,16 @@ mod tests {
         assert!(icon_for_extension("txt", IconSize::Small).is_none());
         assert!(folder_icon(IconSize::Small, false).is_none());
         assert!(files_from_clipboard().is_none());
-        let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(ShellMenu::new(&[PathBuf::from("/tmp")], 0).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
+        if cfg!(not(target_os = "macos")) {
+            let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        }
     }
 
-    /// Linux has no Explorer menus or previews; copy and move work (the
-    /// clipboard, the bus, xdg-open and the icon theme are never touched
-    /// here – the icons are `icon_theme`'s tests).
+    /// Linux has no Explorer menus or previews (the clipboard, the bus,
+    /// xdg-open and the icon theme are never touched here – the icons are
+    /// `icon_theme`'s tests).
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_without_a_shell() {
@@ -994,7 +1012,14 @@ mod tests {
         assert!(!PreviewPane::has_handler(Path::new("/tmp/a.pdf")));
         assert_eq!(ShellMenu::new(&[PathBuf::from("/tmp")], 0).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
         assert!(!can_paste_from_clipboard());
-        let dir = std::env::temp_dir().join(format!("platzwart-linux-op-{}", std::process::id()));
+    }
+
+    /// Linux and macOS copy and move themselves, whatever UI is asked for
+    /// (in detail: `copy`'s tests).
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn copies_and_moves_without_a_shell() {
+        let dir = std::env::temp_dir().join(format!("platzwart-own-op-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "a").unwrap();

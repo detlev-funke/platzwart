@@ -1,12 +1,12 @@
 //! Copy and move with the standard library alone, for desktops without a
-//! shell that does it (Linux): what Explorer's silent copy does – a name
-//! taken gets a new one (`a (2).txt`), nothing is ever replaced, and the
-//! first error ends the operation and is returned.
+//! shell that does it (Linux, macOS): what Explorer's silent copy does – a
+//! name taken gets a new one (`a (2).txt`), nothing is ever replaced, and
+//! the first error ends the operation and is returned.
 //!
 //! Compiled everywhere, so its tests run on every platform; only the Linux
-//! backend uses it.
+//! and macOS backends use it.
 
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use std::fs;
 use std::io;
@@ -313,7 +313,7 @@ mod tests {
     }
 
     /// Not here: that needs access lists (the half-copy case is checked on
-    /// Linux, where this code runs).
+    /// Linux and macOS, where this code runs).
     #[cfg(not(unix))]
     fn block_reading(_: &Path) -> bool {
         false

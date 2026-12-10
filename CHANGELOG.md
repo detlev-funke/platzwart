@@ -31,6 +31,13 @@ in the file properties of `platzwart.exe`.
   start volume (its APFS container's space, as Finder tells it) and the
   volumes in /Volumes; network volumes are not asked. Not yet tried on a
   Mac.
+- **macOS: copying and moving files.** Files and folders dropped on a
+  folder – from Finder or within Platzwart – are copied or moved, and
+  undoing a move to another drive moves them back; until now all of this
+  failed on a Mac. As on Linux, Platzwart does the work itself, without
+  Finder's dialogs: a name already taken gets a free one (`a (2).txt`),
+  nothing is replaced, and the first error ends it. Pasting with Ctrl+V
+  still waits for a file clipboard on macOS. Not yet tried on a Mac.
 - **Linux: previews of PDFs, videos and the like.** A file the preview
   shows no other way (no text, image, office document or archive) shows
   the picture the desktop's thumbnailers make of it, large – a PDF's
@@ -448,9 +455,8 @@ in the file properties of `platzwart.exe`.
   what runs on threads before changing the disk (a folder opened is
   compared first; photos are read before the order counts), take what
   macOS tells of a rename (something happened in the folder: listed
-  again), leave out moving back through the shell on macOS (it does not
-  move files there yet) and accept a folder an administrator may read
-  despite its permissions. The workflow now runs every crate's tests
+  again) and accept a folder an administrator may read despite its
+  permissions. The workflow now runs every crate's tests
   even after one failed.
 - **The sort arrow follows into another folder:** Each folder keeps its
   own sort order, but going from one folder into another left the arrow
