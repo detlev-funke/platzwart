@@ -336,14 +336,16 @@ impl Platzwart {
     /// the desktop or in any program – on Linux under X11 the shell's XDND
     /// (gpui does this itself on macOS and under Wayland: there this one
     /// stays out of the way, it sees the move first). Dropped back on the
-    /// window, they arrive as files from outside.
+    /// window, they arrive as files from outside. On Windows the right
+    /// button's drag goes on too (see `right_drag`): where it is dropped
+    /// asks what to do – Explorer, or this window again.
     pub(super) fn drag_past_edge(&mut self, event: &DragMoveEvent<DragEntries>, window: &mut Window, cx: &mut Context<Self>) {
         if cfg!(target_os = "linux") && cx.compositor_name() != "X11" {
             return;
         }
         let mouse = &event.event;
-        if mouse.pressed_button != Some(MouseButton::Left) || Bounds::new(Point::default(), window.viewport_size()).contains(&mouse.position)
-        {
+        let button = mouse.pressed_button == Some(MouseButton::Left) || (cfg!(windows) && mouse.pressed_button == Some(MouseButton::Right));
+        if !button || Bounds::new(Point::default(), window.viewport_size()).contains(&mouse.position) {
             return;
         }
         let paths: Vec<PathBuf> = event.drag(cx).paths().iter().map(|(path, _)| path.clone()).collect();
@@ -351,6 +353,7 @@ impl Platzwart {
             return;
         }
         cx.stop_active_drag(window);
+        crate::right_drag::handed_on();
         let handle = explorer_menu::window_handle(window);
         // Windows' drag runs a message loop of its own until the button is
         // let go: not inside this update, or the window's messages (painting,

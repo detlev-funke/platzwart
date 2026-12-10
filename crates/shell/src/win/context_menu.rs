@@ -80,9 +80,8 @@ impl ShellMenu {
             }
             return Err(to_io(filled.into()));
         }
-        let mut this = Self { menu, hmenu, entries: Vec::new(), folder };
-        this.entries = tidy(this.read(hmenu, 0));
-        Ok(this)
+        let entries = tidy(Filled { menu: &menu, first: FIRST, last: LAST }.read(hmenu, 0));
+        Ok(Self { menu, hmenu, entries, folder })
     }
 
     pub(crate) fn entries(&self) -> &[MenuEntry] {
@@ -90,7 +89,27 @@ impl ShellMenu {
     }
 
     pub(crate) fn invoke(&self, id: u32, window: isize) -> io::Result<()> {
-        let offset = id.checked_sub(FIRST).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such entry"))?;
+        Filled { menu: &self.menu, first: FIRST, last: LAST }.invoke(id, self.folder.as_deref(), window)
+    }
+}
+
+/// A shell menu handler (`IContextMenu`) that filled a Win32 menu with the
+/// command ids `first..=last`: what [`ShellMenu`] reads, and each of the
+/// drag-and-drop handlers of a drop menu (see `drop_menu`).
+pub(super) struct Filled<'a> {
+    pub(super) menu: &'a IContextMenu,
+    pub(super) first: u32,
+    pub(super) last: u32,
+}
+
+impl Filled<'_> {
+    /// Runs the entry with `id` (one the handler handed out) – in `folder`
+    /// (NUL-terminated UTF-16), the working folder of what it starts.
+    pub(super) fn invoke(&self, id: u32, folder: Option<&[u16]>, window: isize) -> io::Result<()> {
+        let offset = id
+            .checked_sub(self.first)
+            .filter(|_| id <= self.last)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such entry"))?;
         let info = CMINVOKECOMMANDINFOEX {
             cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: CMIC_MASK_UNICODE | CMIC_MASK_NOASYNC,
@@ -100,17 +119,17 @@ impl ShellMenu {
             lpVerbW: PCWSTR(offset as usize as *const u16),
             nShow: SW_SHOWNORMAL.0,
             // With CMIC_MASK_UNICODE the handlers read the wide fields.
-            lpDirectoryW: self.folder.as_ref().map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
+            lpDirectoryW: folder.map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
             ..Default::default()
         };
-        // SAFETY: the menu that handed out the id is alive (`self`), `info`
-        // is fully initialized and outlives the call, as does the folder
-        // it points to (`self`).
+        // SAFETY: the menu that handed out the id is alive (borrowed),
+        // `info` is fully initialized and outlives the call, as does the
+        // folder it points to (borrowed).
         unsafe { self.menu.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO).map_err(to_io) }
     }
 
     /// The entries of `hmenu` (at `depth`, to stop at silly nesting).
-    fn read(&self, hmenu: HMENU, depth: usize) -> Vec<MenuEntry> {
+    pub(super) fn read(&self, hmenu: HMENU, depth: usize) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
         // SAFETY: `hmenu` is the menu filled above or one of its submenus.
         let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
@@ -161,7 +180,7 @@ impl ShellMenu {
                 }
                 continue;
             }
-            if !(FIRST..=LAST).contains(&item.wID) {
+            if !(self.first..=self.last).contains(&item.wID) {
                 continue;
             }
             if self.verb(item.wID).is_some_and(|verb| OWN_VERBS.contains(&verb.to_lowercase().as_str())) {
@@ -174,11 +193,12 @@ impl ShellMenu {
 
     /// The language-independent verb of an entry (`open`, `edit`, …), if it has one.
     fn verb(&self, id: u32) -> Option<String> {
+        let offset = id.checked_sub(self.first).filter(|_| id <= self.last)?;
         let mut buffer = [0u16; 128];
         // SAFETY: GCS_VERBW writes at most `cchmax` UTF-16 units into `buffer`.
         unsafe {
             self.menu
-                .GetCommandString((id - FIRST) as usize, GCS_VERBW, None, PSTR(buffer.as_mut_ptr() as *mut u8), buffer.len() as u32 - 1)
+                .GetCommandString(offset as usize, GCS_VERBW, None, PSTR(buffer.as_mut_ptr() as *mut u8), buffer.len() as u32 - 1)
                 .ok()?;
         }
         let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
@@ -251,7 +271,7 @@ fn clean_label(label: &str) -> String {
 }
 
 /// No separators at the ends or twice in a row (left by dropped entries).
-fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+pub(super) fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
         let entry = match entry {

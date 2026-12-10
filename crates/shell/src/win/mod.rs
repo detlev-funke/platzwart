@@ -4,10 +4,12 @@ mod clipboard;
 mod com;
 mod context_menu;
 mod drag;
+mod drop_menu;
 mod files;
 mod fileop;
 pub(crate) mod icon;
 mod launch;
+mod link;
 mod network;
 mod paste;
 mod path;
@@ -22,6 +24,8 @@ pub(crate) use launch::{
 
 pub(crate) use context_menu::ShellMenu;
 pub(crate) use drag::drag_out;
+pub(crate) use drop_menu::DropMenu;
+pub(crate) use link::create_link;
 pub(crate) use preview::PreviewPane;
 pub(crate) use program::program_name;
 pub(crate) use clipboard::{

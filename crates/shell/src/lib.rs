@@ -601,6 +601,95 @@ impl ShellMenu {
     }
 }
 
+/// What installed programs add to Explorer's menu of a drop with the right
+/// mouse button (7-Zip's "Extract here", WinRAR, Git …): the shell's
+/// drag-and-drop handlers for the target folder, each told what is
+/// dropped. Only on Windows; elsewhere [`DropMenu::new`] fails with
+/// [`io::ErrorKind::Unsupported`].
+///
+/// Holds the handlers, so keep it on the thread that made it until an entry
+/// was run or the menu closed; making it loads the programs' extensions.
+pub struct DropMenu {
+    #[cfg(windows)]
+    inner: win::DropMenu,
+}
+
+impl DropMenu {
+    /// The entries for `paths` dropped into the folder `dest`, the handlers'
+    /// one after the other with separators between them (none at all is no
+    /// error).
+    pub fn new(paths: &[PathBuf], dest: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        return Ok(Self { inner: win::DropMenu::new(paths, dest)? });
+        #[cfg(not(windows))]
+        {
+            let _ = (paths, dest);
+            Err(io::Error::new(io::ErrorKind::Unsupported, "only Windows has drag-and-drop handlers"))
+        }
+    }
+
+    /// The entries, as the handlers gave them.
+    pub fn entries(&self) -> &[MenuEntry] {
+        #[cfg(windows)]
+        return self.inner.entries();
+        #[cfg(not(windows))]
+        &[]
+    }
+
+    /// Runs the entry with `id` (from [`MenuEntry::Item`]) in the handler
+    /// that offered it. `window`: the owner window's handle for what it
+    /// shows, or 0.
+    pub fn invoke(&self, id: u32, window: isize) -> io::Result<()> {
+        #[cfg(windows)]
+        return self.inner.invoke(id, window);
+        #[cfg(not(windows))]
+        {
+            let _ = (id, window);
+            Err(io::Error::new(io::ErrorKind::Unsupported, "only Windows has drag-and-drop handlers"))
+        }
+    }
+}
+
+/// Makes a link to `target` in the folder `folder`, as "Create shortcuts
+/// here" does, and returns where: on Windows a shortcut (`.lnk`) with the
+/// name Explorer gives it (a shortcut dropped is copied instead); elsewhere
+/// a symbolic link named like the target, a free name with a number if the
+/// name is taken. Nothing is ever replaced.
+pub fn create_link(target: &Path, folder: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    return win::create_link(target, folder);
+    #[cfg(unix)]
+    {
+        let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no name to link"))?;
+        let wanted = folder.join(name);
+        let mut number = 1;
+        loop {
+            let link = if number == 1 { wanted.clone() } else { numbered(&wanted, number) };
+            match std::os::unix::fs::symlink(target, &link) {
+                Ok(()) => return Ok(link),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists && number < 10_000 => number += 1,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (target, folder);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no links here"))
+    }
+}
+
+/// `a/Bericht.txt` → `a/Bericht (2).txt` (number 2).
+#[cfg(any(unix, test))]
+fn numbered(path: &Path, number: u32) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    path.with_file_name(format!("{stem} ({number}){ext}"))
+}
+
 // ---------------------------------------------------------------------------
 // File operations
 // ---------------------------------------------------------------------------
@@ -1028,6 +1117,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("ziel/a.txt")).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(dir.join("ziel/b.txt")).unwrap(), "a");
         assert!(!dir.join("a.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A taken name gets a number before its ending.
+    #[test]
+    fn numbered_names() {
+        assert_eq!(numbered(Path::new("a/Bericht.txt"), 2), Path::new("a/Bericht (2).txt"));
+        assert_eq!(numbered(Path::new("a/.profile"), 3), Path::new("a/.profile (3)"));
+        assert_eq!(numbered(Path::new("a/Ordner"), 2), Path::new("a/Ordner (2)"));
+    }
+
+    /// Off Windows a link is a symbolic link named like its target; a name
+    /// taken gets a number, nothing is replaced.
+    #[test]
+    #[cfg(unix)]
+    fn links_are_symbolic_links() {
+        let dir = std::env::temp_dir().join(format!("platzwart-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ziel")).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::write(dir.join("ziel/a.txt"), "schon da").unwrap();
+        let link = create_link(&dir.join("a.txt"), &dir.join("ziel")).unwrap();
+        assert_eq!(link, dir.join("ziel/a (2).txt"));
+        assert_eq!(std::fs::read_link(&link).unwrap(), dir.join("a.txt"));
+        assert_eq!(std::fs::read_to_string(dir.join("ziel/a.txt")).unwrap(), "schon da");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

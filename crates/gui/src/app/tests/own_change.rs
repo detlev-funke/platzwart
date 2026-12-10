@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-fn tick(cx: &mut VisualTestContext) {
+pub(super) fn tick(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(crate::app::TICK);
     cx.run_until_parked();
 }
@@ -62,7 +62,7 @@ fn names(list: &[&str]) -> Vec<OsString> {
 
 /// Ticks until `done`, making sure – right away and on every tick – that
 /// the rows `stay` are in the list.
-fn until(app: &Entity<Platzwart>, cx: &mut VisualTestContext, stay: &[&str], what: &str, done: impl Fn(&mut VisualTestContext) -> bool) {
+pub(super) fn until(app: &Entity<Platzwart>, cx: &mut VisualTestContext, stay: &[&str], what: &str, done: impl Fn(&mut VisualTestContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let list = shown(app, cx, false);

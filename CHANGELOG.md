@@ -12,6 +12,18 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Dragging with the right mouse button asks what to do,** as in
+  Explorer. Let go on a folder – in the list, the tiles or the folder
+  tree – and a menu offers: copy here, move here, create shortcuts here
+  (links on Linux and macOS), and for the archives among what was
+  dragged "Extract here" and "Extract to “fotos/”" – for several
+  "Extract to “*/”", each into a folder of its own. On Windows the menu
+  also has what installed programs add to Explorer's menu for such a
+  drop (7-Zip, WinRAR, Git …), and files dragged in from Explorer or the
+  desktop with the right button get the same menu; dragged past the
+  window's edge, Explorer asks where they land. Cancel, Esc or a click
+  elsewhere do nothing. A right click without moving still opens the
+  context menu – now as the button goes up, as in Explorer.
 - **Back and Forward list where they go.** Held down a moment – or
   right-clicked, or with Shift+Alt+← and Shift+Alt+→ – Back and Forward
   open a list of the folders they lead to, the nearest first. Below each

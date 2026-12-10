@@ -848,15 +848,21 @@ impl Render for Platzwart {
                     this.drag_past_edge(event, window, cx)
                 }))
             })
+            // Files from outside: dragged with the right button, a menu asks.
+            .on_drag_move::<ExternalPaths>(|_, _, _| crate::right_drag::outside_moved())
             .bg(theme.background)
             .text_color(theme.foreground)
             // First, so its capture listener sees Ctrl + wheel before any list.
             .child(zoom::wheel_listener())
+            // Before any list, too: holds right presses back (see `right_drag`).
+            .child(crate::right_drag::listener())
             .child(toolbar)
             .children(search_card)
             .when(self.clipboard.read(cx).expanded(), |this| this.child(self.clipboard.clone()))
             .child(div().flex_1().min_h(px(0.)).child(self.dock.clone()))
             .child(status_bar)
+            // The menu of a drop with the right mouse button.
+            .children(self.drop_menu.as_ref().map(|open| open.overlay()))
             // The menu about a context menu entry, above everything.
             .child(crate::menu_custom::overlay(window))
             .into_any_element()

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, Context, Global, Window};
-use platzwart_shell::{MenuEntry, ShellMenu};
+use platzwart_shell::{DropMenu, MenuEntry, ShellMenu};
 
 use crate::icons;
 use crate::menu_custom::{self, Entry};
@@ -33,10 +33,18 @@ const LOOK_FOR: Duration = Duration::from_secs(20);
 /// Menus kept, for the last few selections.
 const KEEP: usize = 4;
 
+#[derive(Clone, Debug, PartialEq)]
 enum Request {
     Prepare(Vec<PathBuf>),
     Run { paths: Vec<PathBuf>, id: u32, window: isize },
+    /// The entries programs add for `paths` dropped into `dest` (a drop
+    /// with the right mouse button, see `app::drop_menu`).
+    PrepareDrop { paths: Vec<PathBuf>, dest: PathBuf },
+    RunDrop { paths: Vec<PathBuf>, dest: PathBuf, id: u32, window: isize },
 }
+
+/// A drop: what is dropped, and where.
+type DropKey = (Vec<PathBuf>, PathBuf);
 
 /// The entries read for some paths (`None`: they could not be read).
 type Entries = (Vec<PathBuf>, Option<Arc<Vec<MenuEntry>>>);
@@ -45,6 +53,8 @@ type Entries = (Vec<PathBuf>, Option<Arc<Vec<MenuEntry>>>);
 struct Ready {
     /// The menus prepared last.
     menus: Vec<Entries>,
+    /// The entries for the drops prepared last (`None`: not to be read).
+    drops: Vec<(DropKey, Option<Arc<Vec<MenuEntry>>>)>,
 }
 
 struct Menus {
@@ -105,7 +115,8 @@ pub fn items(
     match read(&ready, &paths) {
         Some(Some(entries)) => {
             let owner = window_handle(window);
-            to_items(&entries, &Rc::new(paths), owner, None, window, cx)
+            let run: Run = Rc::new(move |id| Request::Run { paths: paths.clone(), id, window: owner });
+            to_items(&entries, &run, None, window, cx)
         }
         Some(None) => Vec::new(),
         None => {
@@ -127,6 +138,81 @@ pub fn items(
     }
 }
 
+/// What programs add to the menu of a drop with the right mouse button:
+/// `paths` dropped into the folder `dest` – as [`items`] does it, with a
+/// line saying they are loading until they are read (then the menu is
+/// built anew by `again`); empty where there are none.
+pub fn drop_items(
+    paths: Vec<PathBuf>,
+    dest: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    again: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Vec<PopupMenuItem> {
+    if !SUPPORTED || paths.is_empty() {
+        return Vec::new();
+    }
+    let key: DropKey = (paths, dest);
+    let ready = menus(cx).ready.clone();
+    let read = |ready: &Mutex<Ready>, key: &DropKey| -> Option<Option<Arc<Vec<MenuEntry>>>> {
+        let ready = ready.lock().ok()?;
+        ready.drops.iter().find(|(k, _)| k == key).map(|(_, entries)| entries.clone())
+    };
+    match read(&ready, &key) {
+        Some(Some(entries)) => {
+            let owner = window_handle(window);
+            let (paths, dest) = key;
+            let run: Run = Rc::new(move |id| Request::RunDrop { paths: paths.clone(), dest: dest.clone(), id, window: owner });
+            to_items(&entries, &run, None, window, cx)
+        }
+        Some(None) => Vec::new(),
+        None => {
+            let _ = menus(cx).requests.send(Request::PrepareDrop { paths: key.0.clone(), dest: key.1.clone() });
+            let menu = cx.weak_entity();
+            let started = Instant::now();
+            cx.spawn_in(window, async move |_, cx| {
+                while read(&ready, &key).is_none() {
+                    if menu.upgrade().is_none() || started.elapsed() > LOOK_FOR {
+                        return;
+                    }
+                    cx.background_executor().timer(LOOK_EVERY).await;
+                }
+                menu.update_in(cx, |menu, window, cx| menu.rebuild(window, cx, again)).ok();
+            })
+            .detach();
+            vec![PopupMenuItem::new(tr!("Explorer menu is still loading …")).disabled(true)]
+        }
+    }
+}
+
+/// Tests: the entries programs add for `paths` dropped into `dest`, as if
+/// read (`None`: could not be).
+#[cfg(test)]
+pub fn pretend_drop_read(paths: Vec<PathBuf>, dest: PathBuf, entries: Option<Vec<MenuEntry>>, cx: &mut App) {
+    let ready = menus(cx).ready.clone();
+    ready.lock().unwrap().drops.push(((paths, dest), entries.map(Arc::new)));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the entries chosen in tests asked the menus' thread to run.
+    static RAN: std::cell::RefCell<Vec<Request>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests: the drop entries chosen so far – (what was dropped, where, the
+/// entry's id).
+#[cfg(test)]
+pub fn drops_run() -> Vec<(Vec<PathBuf>, PathBuf, u32)> {
+    RAN.with_borrow(|ran| {
+        ran.iter()
+            .filter_map(|request| match request {
+                Request::RunDrop { paths, dest, id, .. } => Some((paths.clone(), dest.clone(), *id)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// Tests: the entries for `paths` as if read (`None`: could not be).
 #[cfg(test)]
 pub fn pretend_read(paths: Vec<PathBuf>, entries: Option<Vec<MenuEntry>>, cx: &mut App) {
@@ -134,12 +220,14 @@ pub fn pretend_read(paths: Vec<PathBuf>, entries: Option<Vec<MenuEntry>>, cx: &m
     ready.lock().unwrap().menus.push((paths, entries.map(Arc::new)));
 }
 
+/// What running the entry with an id asks the menus' thread.
+type Run = Rc<dyn Fn(u32) -> Request>;
+
 /// The entries as menu items, without those the user hid; `within`: the
 /// submenu they are in.
 fn to_items(
     entries: &[MenuEntry],
-    paths: &Rc<Vec<PathBuf>>,
-    owner: isize,
+    run: &Run,
     within: Option<&str>,
     window: &mut Window,
     cx: &mut App,
@@ -150,18 +238,21 @@ fn to_items(
             MenuEntry::Separator => Some(PopupMenuItem::separator()),
             MenuEntry::Item { label, .. } | MenuEntry::Submenu { label, .. } if menu_custom::explorer_hidden(label) => None,
             MenuEntry::Item { id, label, icon, enabled } => {
-                let (paths, id) = (paths.clone(), *id);
+                let (run, id) = (run.clone(), *id);
                 // Windows' own picture, put into the column of the symbols.
                 let picture = icon.clone().map(icons::to_image);
                 let item = menu_custom::item(Entry::explorer(label, within), label.clone(), None, picture);
                 Some(item.disabled(!enabled).on_click(move |_, _, cx| {
-                    let _ = menus(cx).requests.send(Request::Run { paths: paths.to_vec(), id, window: owner });
+                    let request = run(id);
+                    #[cfg(test)]
+                    RAN.with_borrow_mut(|ran| ran.push(request.clone()));
+                    let _ = menus(cx).requests.send(request);
                 }))
             }
             MenuEntry::Submenu { label, entries, .. } => {
-                let (entries, paths, name) = (entries.clone(), paths.clone(), label.clone());
+                let (entries, run, name) = (entries.clone(), run.clone(), label.clone());
                 let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                    to_items(&entries, &paths, owner, Some(&name), window, cx).into_iter().fold(menu, |menu, item| {
+                    to_items(&entries, &run, Some(&name), window, cx).into_iter().fold(menu, |menu, item| {
                         if matches!(item, PopupMenuItem::Separator) { menu.separator() } else { menu.item(item) }
                     })
                 });
@@ -186,6 +277,7 @@ pub fn window_handle(window: &Window) -> isize {
 /// window messages shell extensions may rely on meanwhile.
 fn worker(requests: Receiver<Request>, ready: Arc<Mutex<Ready>>) {
     let mut menus: Vec<(Vec<PathBuf>, ShellMenu)> = Vec::new();
+    let mut drops: Vec<(DropKey, DropMenu)> = Vec::new();
     loop {
         pump_messages();
         let request = match requests.recv_timeout(Duration::from_millis(20)) {
@@ -224,6 +316,33 @@ fn worker(requests: Receiver<Request>, ready: Arc<Mutex<Ready>>) {
                 Request::Prepare(_) => {}
                 Request::Run { paths, id, window } => {
                     if let Some((_, menu)) = menus.iter().find(|(p, _)| *p == paths) {
+                        let _ = menu.invoke(id, window);
+                    }
+                }
+                Request::PrepareDrop { paths, dest } => {
+                    let key = (paths, dest);
+                    if drops.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    let menu = DropMenu::new(&key.0, &key.1).ok();
+                    let entries = menu.as_ref().map(|m| Arc::new(m.entries().to_vec()));
+                    if let Some(menu) = menu {
+                        drops.push((key.clone(), menu));
+                        if drops.len() > KEEP {
+                            drops.remove(0);
+                        }
+                    }
+                    if let Ok(mut r) = ready.lock() {
+                        r.drops.retain(|(k, _)| *k != key);
+                        r.drops.push((key, entries));
+                        if r.drops.len() > KEEP {
+                            r.drops.remove(0);
+                        }
+                    }
+                }
+                Request::RunDrop { paths, dest, id, window } => {
+                    let key = (paths, dest);
+                    if let Some((_, menu)) = drops.iter().find(|(k, _)| *k == key) {
                         let _ = menu.invoke(id, window);
                     }
                 }

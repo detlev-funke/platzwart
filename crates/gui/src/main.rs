@@ -36,6 +36,7 @@ mod i18n;
 mod panels;
 
 mod rename_panel;
+mod right_drag;
 mod undo;
 mod default_explorer;
 

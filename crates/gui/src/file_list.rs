@@ -1754,6 +1754,8 @@ impl TableDelegate for FileList {
                     )
                     .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
                     .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
+                    // Dragged with the right button: a menu asks at the drop.
+                    .capture_any_mouse_down(crate::right_drag::press)
                     .child(icons::icon_element(
                         self.icons.as_ref().and_then(|i| IconCache::for_node(i, &tree, node_id, false, cx)),
                         model::icon_for(&tree, node_id, false),

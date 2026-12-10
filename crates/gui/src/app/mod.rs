@@ -10,7 +10,7 @@
 //! Here: [`Platzwart`] with its fields and `new`, the types it keeps, small
 //! helpers. Each area of its work is a file of its own with an `impl
 //! Platzwart` block: [`file_views`], [`scanning`], [`navigation`],
-//! [`history_menu`], [`commands`], [`rename_undo`], [`searching`], [`archive`],
+//! [`history_menu`], [`commands`], [`drop_menu`], [`rename_undo`], [`searching`], [`archive`],
 //! [`new_entries`], [`address_bar`], [`settings`], [`keys`], [`docks`], [`layout`],
 //! [`panel_kinds`] and [`render`] (with `Render`). The tests are in `tests/`.
 
@@ -82,6 +82,7 @@ mod address_bar;
 mod archive;
 mod commands;
 mod docks;
+mod drop_menu;
 mod file_views;
 mod history_menu;
 mod keys;
@@ -356,6 +357,9 @@ pub struct Platzwart {
     history_press: history_menu::Press,
     /// Where Back and Forward were drawn: their menus open below them.
     history_buttons: Rc<history_menu::Buttons>,
+    /// The menu of a drop with the right mouse button, while it is open
+    /// (see [`drop_menu`]).
+    drop_menu: Option<drop_menu::Open>,
     message: Option<SharedString>,
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
@@ -696,6 +700,7 @@ impl Platzwart {
             history_menu: None,
             history_press: Default::default(),
             history_buttons: Rc::default(),
+            drop_menu: None,
             message: None,
             exclusions: initial_exclusions,
             pending_select: None,

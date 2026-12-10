@@ -8,6 +8,7 @@ mod background;
 mod command_bar;
 #[cfg(windows)]
 mod drag_out;
+mod drop_menu;
 mod esc;
 mod history_menu;
 mod lens;

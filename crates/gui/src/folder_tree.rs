@@ -915,6 +915,12 @@ impl FolderTree {
         (self.making.is_some(), self.thread_makes)
     }
 
+    /// Which row the folder `node` is (where it stands, not a visit; tests).
+    #[cfg(test)]
+    pub fn row_of(&self, node: NodeId) -> Option<usize> {
+        self.rows.iter().position(|row| matches!(row, Row::Node { node: n, .. } if *n == node))
+    }
+
     /// The value filter open, if any (tests).
     #[cfg(test)]
     fn value_filter(&self) -> Option<Entity<value_filter::ValueFilter>> {
@@ -1499,6 +1505,10 @@ impl FolderTree {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    // A drag with the right button starts: it opens nothing.
+                    if crate::right_drag::starting() {
+                        return;
+                    }
                     this.focus.focus(window, cx);
                     this.activate_row(Row::Visit(node), cx);
                 }),
@@ -1510,6 +1520,8 @@ impl FolderTree {
             // Into Quick access to pin it – or anywhere a folder goes.
             .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
             .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
+            // Dragged with the right button: a menu asks at the drop.
+            .capture_any_mouse_down(crate::right_drag::press)
             .into_any_element()
     }
 
@@ -1603,6 +1615,10 @@ impl FolderTree {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // A drag with the right button starts: it opens nothing.
+                    if crate::right_drag::starting() {
+                        return;
+                    }
                     this.focus.focus(window, cx);
                     if event.click_count >= 2 {
                         this.toggle(node_id, via, cx);
@@ -1620,6 +1636,8 @@ impl FolderTree {
             .when(is_folder, |this| {
                 this.on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| DragPreview::at_pointer(entries.label(), grabbed)))
                     .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
+                    // Dragged with the right button: a menu asks at the drop.
+                    .capture_any_mouse_down(crate::right_drag::press)
             })
             .when(node_id != tree.root(), |this| {
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))

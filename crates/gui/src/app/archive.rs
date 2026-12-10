@@ -70,16 +70,42 @@ impl Platzwart {
 
     /// Unpacks the archives among `targets` next to them, or each into a new
     /// folder named after it (with a free name).
-    pub(super) fn extract_archives(&mut self, targets: &[NodeId], into_folder: bool, cx: &mut Context<Self>) {
+    pub(super) fn extract_archives(&mut self, targets: &[NodeId], into_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let archives: Vec<PathBuf> = targets
             .iter()
             .map(|&n| tree.borrow().path(n))
             .filter(|p| platzwart_archive::ExtractKind::of(p).is_some())
             .collect();
-        for archive in archives {
-            let Some(dir) = archive.parent().map(PathBuf::from) else { continue };
-            let dest = if into_folder { platzwart_core::rename::unique_path(&dir.join(platzwart_archive::ExtractKind::stem(&archive))) } else { dir };
+        self.extract_into(archives, None, into_folder, window, cx);
+    }
+
+    /// Unpacks `archives` into the folder `dest` – without one, each into
+    /// the folder it is in –: right there, or (`into_folder`) each into a
+    /// new folder named after it (a free name). Where each goes is found on
+    /// a thread: it looks at the disk.
+    pub(super) fn extract_into(
+        &mut self,
+        archives: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        into_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if archives.is_empty() {
+            return;
+        }
+        let plan = cx.background_executor().spawn(async move { extract_plan(archives, dest.as_deref(), into_folder) });
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = plan.await;
+            this.update(cx, |this, cx| this.start_extracts(plan, into_folder, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Extracts each archive into its folder, a job each (see `extract_plan`).
+    fn start_extracts(&mut self, plan: Vec<(PathBuf, PathBuf)>, into_folder: bool, cx: &mut Context<Self>) {
+        for (archive, dest) in plan {
             let progress = Arc::new(ArchiveProgress::new());
             let work = cx.background_executor().spawn({
                 let (progress, archive, dest) = (progress.clone(), archive.clone(), dest.clone());
@@ -279,4 +305,27 @@ impl Platzwart {
         }
         cx.notify();
     }
+}
+
+/// Where each of `archives` is extracted: into `dest` (without one, the
+/// folder it is in) – or, `into_folder`, into a new folder there named
+/// after it, a name neither on disk nor chosen for one of the others
+/// ("Fotos", "Fotos (2)" …). Looks at the disk: for a thread.
+pub(super) fn extract_plan(archives: Vec<PathBuf>, dest: Option<&std::path::Path>, into_folder: bool) -> Vec<(PathBuf, PathBuf)> {
+    let mut chosen: Vec<PathBuf> = Vec::new();
+    archives
+        .into_iter()
+        .filter_map(|archive| {
+            let dir = dest.map(std::path::Path::to_path_buf).or_else(|| archive.parent().map(PathBuf::from))?;
+            if !into_folder {
+                return Some((archive, dir));
+            }
+            let name = platzwart_archive::ExtractKind::stem(&archive);
+            let folder = std::iter::once(dir.join(&name))
+                .chain((2..).map(|n| dir.join(format!("{name} ({n})"))))
+                .find(|folder| !chosen.contains(folder) && std::fs::symlink_metadata(folder).is_err())?;
+            chosen.push(folder.clone());
+            Some((archive, folder))
+        })
+        .collect()
 }

@@ -80,7 +80,7 @@ impl Platzwart {
                 }
             }
             Command::Archive => self.open_archive_dialog(&targets, window, cx),
-            Command::Extract { into_folder } => self.extract_archives(&targets, into_folder, cx),
+            Command::Extract { into_folder } => self.extract_archives(&targets, into_folder, window, cx),
             Command::New(kind) => {
                 let folder = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
                 self.new_entry_in(kind, folder, window, cx);
@@ -390,6 +390,10 @@ impl Platzwart {
     pub(super) fn dropped(&mut self, target: DropTarget, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let DropTarget::Folder(dest) = target;
+        // Dragged with the right mouse button: a menu asks what to do.
+        if crate::right_drag::take_drop() {
+            return self.open_drop_menu(dest, paths, window, cx);
+        }
         let dest_path = tree.borrow().path(dest);
         // Dropping something into the folder it already is in does nothing.
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.parent() != Some(dest_path.as_path())).collect();

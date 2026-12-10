@@ -981,6 +981,8 @@ impl FilesPanel {
             })
             .on_drag(drag, |entries, grabbed, _, cx| cx.new(|_| crate::model::DragPreview::at_pointer(entries.label(), grabbed)))
             .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
+            // Dragged with the right button: a menu asks at the drop.
+            .capture_any_mouse_down(crate::right_drag::press)
             .when(is_dir, |this| {
                 let (table, table2, table3) = (table.clone(), table.clone(), table.clone());
                 this.drag_over::<DragEntries>(move |style, _, _, _| style.bg(accent))
