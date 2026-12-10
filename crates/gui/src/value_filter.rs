@@ -22,6 +22,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::format;
 
+/// From this many rows on, a view counts the values on a thread: below,
+/// it takes no time worth one, and the table would say "Loading …" for a
+/// moment.
+pub const THREAD_FROM: usize = 2_000;
+
 /// The values chosen; `None`: none – everything is shown.
 pub type Chosen = Option<HashSet<String>>;
 
@@ -60,6 +65,12 @@ pub fn size_bucket(size: u64) -> String {
         s if s < 1 << 30 => format!("100 {mb} – 1 {gb}"),
         _ => format!("≥ 1 {gb}"),
     }
+}
+
+/// An empty cell's value: "–", so it can be told and chosen.
+pub fn or_dash(text: impl Into<String>) -> String {
+    let text = text.into();
+    if text.is_empty() { "–".to_string() } else { text }
 }
 
 /// A column of the popup's table.
@@ -605,7 +616,7 @@ impl<K: Copy + 'static> Popup<K> {
 
 #[cfg(test)]
 mod pure_tests {
-    use super::{count, first_letter};
+    use super::{count, first_letter, or_dash};
 
     #[test]
     fn values_counted_most_frequent_first() {
@@ -613,6 +624,8 @@ mod pure_tests {
         assert_eq!(counts, [("b".to_string(), 3), ("a".to_string(), 2), ("c".to_string(), 1)]);
         assert_eq!(first_letter("äpfel.txt"), "Ä");
         assert_eq!(first_letter(""), "–");
+        assert_eq!(or_dash(""), "–");
+        assert_eq!(or_dash("x"), "x");
     }
 }
 

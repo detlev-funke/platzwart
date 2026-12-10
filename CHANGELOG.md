@@ -186,6 +186,14 @@ in the file properties of `platzwart.exe`.
   notices now list the crates of the Linux build too.
 - **Checks on every push:** A workflow runs clippy and all tests on
   Windows and Linux for each push to `main` and each pull request.
+- **An archive's table filters by its columns' values:** In the preview
+  of an archive, a right-click on a column's title – name, folder, type,
+  size – opens the same table of values as in the file list: each value
+  with how many entries have it, a search field and a checkbox in each
+  row; the table follows each check at once. Names are offered by their
+  first letter, sizes in ranges. The line above the table says how many
+  entries of how many are shown. A long archive's values are counted on a
+  thread.
 
 ### Changed
 

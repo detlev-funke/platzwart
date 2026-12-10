@@ -331,6 +331,10 @@ impl PreviewPanel {
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             return;
         }
+        // An archive column's value filter open: the keys are its own.
+        if self.archive_table.as_ref().is_some_and(|table| table.read(cx).delegate().filter_open()) {
+            return;
+        }
         // [^], [1] … [9]: the file shown on that list, or off it.
         if let Some(list) = crate::marks::list_of_key(&k.key) {
             if let Some(path) = self.shown.clone() {
@@ -1080,6 +1084,13 @@ impl PreviewPanel {
         } else {
             summary
         };
+        let summary = match table.read(cx).delegate().filtered() {
+            Some((shown, total)) => {
+                let shown = tr!("{n} of {total} shown", n = format::count(shown as u64), total = format::count(total as u64));
+                format!("{summary} · {shown}")
+            }
+            None => summary,
+        };
         let row = crate::zoom::scaled(ARCHIVE_ROW, cx);
         v_flex()
             .size_full()
@@ -1644,6 +1655,41 @@ mod tests {
             assert!(matches!(&p.content, Content::Text { rendered: false, editor: Some(_), .. }), "source drawn");
         });
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// While an archive column's value filter is open, the keys are its
+    /// own: [F] goes into its search field, not to full screen. Escape
+    /// closes it, and [F] is the preview's again.
+    #[gpui_kit::test]
+    fn an_archive_filter_has_the_keys(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, px, size};
+        use platzwart_archive::{ArchiveEntry, Contents};
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(size(px(900.), px(500.)));
+        let entry = |path: &str| ArchiveEntry { path: path.to_string(), size: 10, is_dir: false };
+        let contents = Contents { entries: vec![entry("foto.png"), entry("film.mp4"), entry("text.txt")], truncated: false };
+        panel.update(cx, |p, cx| {
+            p.content = Content::Archive(std::rc::Rc::new(contents));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let head = cx.debug_bounds("archive-head-2").expect("the type column's title");
+        cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |p, _| p.archive_table.clone().expect("the table made"));
+        let filter = table.read_with(cx, |t, _| t.delegate().popup().map(|p| p.filter().clone())).expect("open");
+
+        cx.simulate_input("f");
+        assert!(!panel.read_with(cx, |p, _| p.fullscreen), "no full screen");
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [], "searched for \"f\": no type has it");
+
+        cx.simulate_keystrokes("escape");
+        assert!(!table.read_with(cx, |t, _| t.delegate().filter_open()));
+        assert!(!panel.read_with(cx, |p, _| p.fullscreen));
+        cx.simulate_keystrokes("f");
+        assert!(panel.read_with(cx, |p, _| p.fullscreen), "the preview's key again");
     }
 
     /// An archive shows what it holds in a table like the Files panel's:

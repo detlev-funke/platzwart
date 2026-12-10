@@ -283,5 +283,6 @@
   "Search values": "Cerca valori",
   "No values match": "Nessun valore corrisponde",
   "Nothing chosen – all are shown": "Nulla di scelto – si vede tutto",
-  "{n} of {total} chosen": "{n} di {total} scelti"
+  "{n} of {total} chosen": "{n} di {total} scelti",
+  "{n} of {total} shown": "{n} di {total} mostrati"
 }
