@@ -370,7 +370,9 @@ fn an_undo_that_fails_stays(cx: &mut TestAppContext) {
 
 /// Back to another drive (here: the same, through the same way): the
 /// shell moves it, in the background; what went back is selected, and
-/// what did not stays to be undone again.
+/// what did not stays to be undone again. (macOS: the shell does not move
+/// files yet – see platzwart-shell's unsupported.rs.)
+#[cfg(any(windows, target_os = "linux"))]
 #[gpui_kit::test]
 fn back_to_another_drive_through_the_shell(cx: &mut TestAppContext) {
     let (app, mut cx, root) = app_on(cx, "change-undo-drive", &["Unter"], &["Unter/a.txt", "b.txt"]);

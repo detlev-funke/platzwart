@@ -440,6 +440,18 @@ in the file properties of `platzwart.exe`.
 
 ### Fixed
 
+- **The checks pass on Linux, macOS and GitHub's Windows too:** their
+  first run failed on all three. On Linux one test watched `/` with
+  everything below it – a watch for every folder of the system – and the
+  runner gave up; it now only names what it checks. Tests no longer
+  assume Windows paths (the archive name's date and counter), wait for
+  what runs on threads before changing the disk (a folder opened is
+  compared first; photos are read before the order counts), take what
+  macOS tells of a rename (something happened in the folder: listed
+  again), leave out moving back through the shell on macOS (it does not
+  move files there yet) and accept a folder an administrator may read
+  despite its permissions. The workflow now runs every crate's tests
+  even after one failed.
 - **The sort arrow follows into another folder:** Each folder keeps its
   own sort order, but going from one folder into another left the arrow
   in the list's head where the last folder had it – sorted by size there,

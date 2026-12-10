@@ -166,6 +166,12 @@ impl Follow {
         }
     }
 
+    /// Still comparing a folder opened with the disk.
+    #[cfg(test)]
+    pub fn comparing(&self) -> bool {
+        self.opened.is_some()
+    }
+
     /// The drives whole, and the folders shown that are not on one of
     /// them on their own.
     fn watch(&mut self) {
@@ -516,10 +522,19 @@ mod tests {
         assert!(follow.opened.is_none(), "watched whole: nothing to compare");
         follow.last_flush = Instant::now() - Duration::from_secs(60);
         follow.take_in(Change::Lost, &tree, Instant::now());
-        let mut dirs = listed_again(&mut follow, &tree);
+        // Taken until both came: what was made just before the watching
+        // began may still be reported (macOS: FSEvents lags behind), and
+        // such a folder waits to calm down – listed apart from the others.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut dirs = Vec::new();
+        while !(dirs.contains(&b) && dirs.contains(&c)) {
+            assert!(Instant::now() < deadline, "both listed again: {dirs:?}");
+            dirs.extend(listed_again(&mut follow, &tree));
+        }
         let top = tree.read().find_path(&root).unwrap();
         dirs.retain(|&d| d != top);
         dirs.sort_unstable();
+        dirs.dedup();
         let mut changed = [b, c];
         changed.sort_unstable();
         assert_eq!(dirs, changed, "not {a}");
@@ -586,7 +601,10 @@ mod tests {
     fn what_the_scan_leaves_out() {
         let mut follow = Follow::new().expect("a watcher");
         let p = |s: &str| Path::new(s).to_path_buf();
-        follow.follow_whole(vec![p("/"), p("/Volumes/Daten")], Vec::new(), vec![p("/Volumes"), p("/dev")]);
+        // Only told, not watched: "/" whole would be a watch on every
+        // folder of the system on Linux (inotify).
+        follow.whole = vec![p("/"), p("/Volumes/Daten")];
+        follow.excluded = vec![p("/Volumes"), p("/dev")];
         assert!(follow.ignored(Path::new("/dev/null")));
         assert!(follow.ignored(Path::new("/Volumes/Anderes/x")));
         assert!(!follow.ignored(Path::new("/Volumes/Daten/x")));

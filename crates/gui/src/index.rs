@@ -148,6 +148,12 @@ impl Index {
         }
     }
 
+    /// Still comparing a folder opened with the disk.
+    #[cfg(test)]
+    pub fn comparing(&self) -> bool {
+        self.follow.as_ref().is_some_and(Follow::comparing)
+    }
+
     /// Follows what other programs change on these drives (or folders):
     /// `whole` watched with everything below them; on those `checked` a
     /// folder opened is compared with the disk, with everything below it;

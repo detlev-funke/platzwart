@@ -758,10 +758,16 @@ mod stamp_tests {
     }
 
     /// `output` after the button `stamp`, the caret or selection at `at`.
+    /// A Windows path is taken as this system writes it – "\" divides on
+    /// Windows alone, "/" everywhere; one byte too, so the offsets stay –
+    /// and the result told back the same way (nothing stamped holds "/").
     fn after(output: &str, at: Range<usize>, stamp: Stamp, existing: &[&str]) -> String {
+        let windows_path = !cfg!(windows) && output.contains('\\');
+        let output = if windows_path { output.replace('\\', "/") } else { output.to_string() };
         let existing: Vec<String> = existing.iter().map(|s| s.to_string()).collect();
-        let (range, text) = stamped(output, at, stamp, now(), &existing);
-        format!("{}{text}{}", &output[..range.start], &output[range.end..])
+        let (range, text) = stamped(&output, at, stamp, now(), &existing);
+        let result = format!("{}{text}{}", &output[..range.start], &output[range.end..]);
+        if windows_path { result.replace('/', "\\") } else { result }
     }
 
     /// Date and time go to the end of the name, before the extension, set

@@ -2701,6 +2701,8 @@ mod photo_tests {
         };
         let photo = dir.join("b_neu.jpg");
         let modified = tree.borrow().node(tree.borrow().find_path(&photo).unwrap()).modified;
+        let other = dir.join("a_alt.jpg");
+        let other_modified = tree.borrow().node(tree.borrow().find_path(&other).unwrap()).modified;
         let builds = table.read_with(cx, |t, _| t.delegate().thread_builds());
         table.update(cx, |t, cx| {
             t.delegate_mut().sort_by_title("Date taken");
@@ -2720,7 +2722,12 @@ mod photo_tests {
                     cx.notify();
                 });
             }
-            if names(cx) == want {
+            // Until both are read and sorted in: before, the list is in the
+            // order the folder was read in, reversed – which may be the one
+            // wanted by chance (macOS does not list by name).
+            let read = !crate::photos::unknown(&photo, modified) && !crate::photos::unknown(&other, other_modified);
+            let settled = table.read_with(cx, |t, _| !t.delegate().is_building() && !t.delegate().photos_arrived());
+            if read && settled && names(cx) == want {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

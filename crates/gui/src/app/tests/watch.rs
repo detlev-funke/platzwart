@@ -67,7 +67,7 @@ fn a_new_folder_shows_up_by_itself(cx: &mut TestAppContext) {
 /// Watched whole, as a drive is: what another program makes deep down, in
 /// folders no window shows, comes into the tree and into the search by
 /// name that is on; what it deletes leaves both; a folder it renames
-/// keeps what is known below it.
+/// keeps what is known below it (on macOS it is read anew).
 #[gpui_kit::test]
 fn made_deep_down_it_is_found(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -120,7 +120,16 @@ fn made_deep_down_it_is_found(cx: &mut TestAppContext) {
 
     let neu = find(cx, "a/neu").unwrap();
     std::fs::rename(root.join("a/neu"), root.join("a/umbenannt")).unwrap();
-    until(cx, "renamed in place", &|cx| find(cx, "a/umbenannt") == Some(neu));
+    if cfg!(target_os = "macos") {
+        // macOS only tells that something happened in "a" (see
+        // `Change::Renamed`): that is listed again, the folder under its
+        // new name read whole.
+        until(cx, "listed again", &|cx| {
+            find(cx, "a/neu").is_none() && find(cx, "a/umbenannt/tiefer/bericht 2.txt").is_some() && hits(cx) == ["bericht 2.txt"]
+        });
+    } else {
+        until(cx, "renamed in place", &|cx| find(cx, "a/umbenannt") == Some(neu));
+    }
     assert!(find(cx, "a/umbenannt/tiefer/bericht 2.txt").is_some(), "what is below it stays");
     assert_eq!(hits(cx), ["bericht 2.txt"]);
     let _ = std::fs::remove_dir_all(&root);
@@ -146,6 +155,14 @@ fn opened_it_is_compared_with_the_disk(cx: &mut TestAppContext) {
     app.update(cx, |app, cx| app.index.update(cx, |index, _| index.follow_whole(Vec::new(), vec![root.clone()], Vec::new())));
     app.update_in(cx, |app, window, cx| app.open_folder(top, Origin::Other, window, cx));
     tick(cx);
+    // Opened, it is compared with the disk on a thread: done before the
+    // change, or the comparison could still find it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.read_with(cx, |app, cx| app.index.read(cx).comparing()) {
+        assert!(Instant::now() < deadline, "the folder opened is compared");
+        std::thread::sleep(Duration::from_millis(20));
+        tick(cx);
+    }
     // Folder times count in seconds: made in a later one.
     std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(root.join("a/b/neu.txt"), "neu").unwrap();
