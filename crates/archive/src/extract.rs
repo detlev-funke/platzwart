@@ -4,11 +4,15 @@
 //!
 //! Safe by construction: entry paths that would leave the target folder
 //! (absolute paths, `..`, drive letters) are skipped, links are not created,
-//! and existing files are never overwritten (they are reported as skipped).
-//! Cancelling, or an error, only stops: nothing after it is extracted, and
-//! what is written whole stays. The one file it broke off in – made just
-//! then by this call – is removed, so no cut-off file stays under a real
-//! name. Nothing else is ever deleted.
+//! and existing files are not overwritten (they are reported as skipped) –
+//! unless [`extract_choosing`] is told to replace them, or to put the new
+//! one beside them under a free name; [`conflicts`] tells beforehand which
+//! files are in the way. A replacement is written whole beside the file
+//! first, then put in its place. Cancelling, or an error, only stops:
+//! nothing after it is extracted, and what is written whole stays. The one
+//! file it broke off in – made just then by this call – is removed, so no
+//! cut-off file stays under a real name. Nothing else is ever deleted but
+//! what was chosen to be replaced.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -120,6 +124,10 @@ pub struct Extracted {
     pub created: Vec<PathBuf>,
     /// Entries left out, with the reason (exists already, unsafe path, link).
     pub skipped: Vec<(PathBuf, String)>,
+    /// Files that were there and were replaced, as chosen (see
+    /// [`extract_choosing`]) – not in `created`: undo cannot bring back
+    /// what they held.
+    pub replaced: Vec<PathBuf>,
 }
 
 /// An [`extract`] that stopped – cancelled ([`ArchiveError::Cancelled`]) or
@@ -132,12 +140,92 @@ pub struct Stopped {
     pub done: Extracted,
 }
 
-/// Extracts `archive` into the folder `dest` (created if missing).
+/// What [`extract_choosing`] does with a file of the archive whose place is
+/// taken by a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnConflict {
+    /// Leaves what is there; the entry is skipped (as [`extract`] does).
+    Skip,
+    /// Puts the entry in its place – written whole beside it first. What
+    /// was there is gone (see [`Extracted::replaced`]).
+    Replace,
+    /// Puts the entry beside it under a free name with a number
+    /// (`Bericht (2).txt`).
+    KeepBoth,
+}
+
+/// A file of an archive whose place is taken already (see [`conflicts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// Its path inside the archive, as written there.
+    pub entry: String,
+    /// Where it goes.
+    pub target: PathBuf,
+    /// Its unpacked size.
+    pub size: u64,
+    /// When it was changed last, as the archive says (if it says).
+    pub modified: Option<SystemTime>,
+    /// The size of what is there …
+    pub existing_size: u64,
+    /// … and when that was changed last.
+    pub existing_modified: Option<SystemTime>,
+    /// A folder is there: it stays, whatever is chosen.
+    pub existing_is_dir: bool,
+}
+
+/// The files of `archive` that, extracted into `dest`, would go where
+/// something is already – each place once, in the archive's order. A
+/// folder of the archive that is there already is none (what is in it is
+/// merged); what [`extract`] leaves out anyway (unsafe paths, links) is
+/// left out. Reads the table of contents (a tar archive: all of it).
+///
+/// Blocking; run it on a background thread.
+pub fn conflicts(archive: &Path, dest: &Path) -> Result<Vec<Conflict>, ArchiveError> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    walk(archive, &mut |entry| {
+        if entry.is_dir || entry.is_link {
+            return true;
+        }
+        let Some(relative) = safe_relative(&entry.path) else { return true };
+        let target = dest.join(relative);
+        if let Ok(there) = fs::metadata(&target)
+            && seen.insert(target.clone())
+        {
+            found.push(Conflict {
+                entry: entry.path,
+                target,
+                size: entry.size,
+                modified: entry.modified,
+                existing_size: if there.is_dir() { 0 } else { there.len() },
+                existing_modified: there.modified().ok(),
+                existing_is_dir: there.is_dir(),
+            });
+        }
+        true
+    })?;
+    Ok(found)
+}
+
+/// Extracts `archive` into the folder `dest` (created if missing); files
+/// there already stay (see [`extract_choosing`]).
 ///
 /// Blocking; run it on a background thread and watch `progress`: its bytes
 /// are those read from the archive file, against the archive's size.
-pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, Stopped> {
-    let stopped = |error: ArchiveError| Stopped { error, done: Extracted::default() };
+pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, Box<Stopped>> {
+    extract_choosing(archive, dest, progress, &|_| OnConflict::Skip)
+}
+
+/// As [`extract`], asking `choose` – with the path a file of the archive
+/// goes to – what to do where a file is there already. A folder in the
+/// way stays, whatever is chosen (the entry is skipped).
+pub fn extract_choosing(
+    archive: &Path,
+    dest: &Path,
+    progress: &Progress,
+    choose: &dyn Fn(&Path) -> OnConflict,
+) -> Result<Extracted, Box<Stopped>> {
+    let stopped = |error: ArchiveError| Box::new(Stopped { error, done: Extracted::default() });
     let kind = Kind::of(archive)
         .ok_or_else(|| stopped(ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display()))))?;
     let io_err = |path: &Path| {
@@ -151,7 +239,7 @@ pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extra
     let dest_existed = dest.exists();
     fs::create_dir_all(dest).map_err(io_err(dest))?;
 
-    let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default(), new_dirs: HashSet::new() };
+    let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default(), new_dirs: HashSet::new(), choose };
     let source = Counting { inner: file, progress };
     let result = match kind {
         Kind::Zip => read_zip(source, &mut out),
@@ -175,7 +263,7 @@ pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extra
             Ok(done)
         }
         // Cancelled or failed: what is written whole stays, as it is.
-        Err(error) => Err(Stopped { error, done }),
+        Err(error) => Err(Box::new(Stopped { error, done })),
     }
 }
 
@@ -206,6 +294,8 @@ struct Output<'a> {
     done: Extracted,
     /// The folders among `done.created`, to find what lies inside one.
     new_dirs: HashSet<PathBuf>,
+    /// What to do where a file is in the way.
+    choose: &'a dyn Fn(&Path) -> OnConflict,
 }
 
 impl Output<'_> {
@@ -271,28 +361,61 @@ impl Output<'_> {
     fn file(&mut self, name: &str, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<(), ArchiveError> {
         self.progress.check_cancel()?;
         let Some(path) = self.target(name) else { return Ok(()) };
+        let (mut replace, mut keep_both) = (false, false);
         if path.exists() {
-            self.done.skipped.push((path, "exists already".into()));
-            return Ok(());
+            // A folder in the way stays, whatever was chosen.
+            let choice = if path.is_dir() { OnConflict::Skip } else { (self.choose)(&path) };
+            match choice {
+                OnConflict::Skip => {
+                    self.done.skipped.push((path, "exists already".into()));
+                    return Ok(());
+                }
+                OnConflict::Replace => replace = true,
+                OnConflict::KeepBoth => keep_both = true,
+            }
         }
         self.make_parents(&path, false)?;
         self.progress.set_current(name.to_string());
-        let mut file = File::create_new(&path).map_err(|e| ArchiveError::Io(path.clone(), e))?;
-        self.note_created(&path, false);
-        let written = match write_entry(&mut file, reader, name, &path, self.progress) {
+        // Replacing: written whole beside it first, then put in its place –
+        // until then what is there stays as it was.
+        let (at, mut file) = if replace {
+            part_beside(&path).map_err(|e| ArchiveError::Io(path.clone(), e))?
+        } else {
+            match claim(&path, keep_both).map_err(|e| ArchiveError::Io(path.clone(), e))? {
+                Some((at, file)) => {
+                    self.note_created(&at, false);
+                    (at, file)
+                }
+                None => {
+                    self.done.skipped.push((path, "exists already".into()));
+                    return Ok(());
+                }
+            }
+        };
+        let written = match write_entry(&mut file, reader, name, &at, self.progress) {
             Ok(written) => written,
             Err(err) => {
                 // Cut off (cancelled, or the archive or the disk failed): this
                 // one file, made just now by `create_new`, goes again – the
-                // only thing extracting ever removes.
+                // only thing extracting ever removes but what it replaces.
                 drop(file);
-                let _ = fs::remove_file(&path);
-                self.done.created.retain(|p| p != &path);
+                let _ = fs::remove_file(&at);
+                self.done.created.retain(|p| p != &at);
                 return Err(err);
             }
         };
         if let Some(modified) = modified {
             let _ = file.set_modified(modified);
+        }
+        if replace {
+            drop(file);
+            if let Err(err) = fs::rename(&at, &path) {
+                // Not to be replaced (read-only, in use): it stays as it was.
+                let _ = fs::remove_file(&at);
+                self.done.skipped.push((path, format!("not replaced: {err}")));
+                return Ok(());
+            }
+            self.done.replaced.push(path);
         }
         self.done.files += 1;
         self.done.bytes += written;
@@ -301,6 +424,52 @@ impl Output<'_> {
 
     fn link(&mut self, name: &str) {
         self.done.skipped.push((PathBuf::from(name), "link".into()));
+    }
+}
+
+/// The first free `name (2).ext`, `name (3).ext` … beside `path` (a name
+/// without a dot, or starting with one, gets the number at its end).
+fn free_beside(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .expect("some number is free")
+}
+
+/// A new file at `path` – or (`keep_both`) at the first free name beside
+/// it –, made with `create_new`: nothing there is ever written over. None:
+/// `path` was taken meanwhile – by another archive extracted into the same
+/// folder at the same time, say; to keep both, the next free name is
+/// taken instead.
+fn claim(path: &Path, keep_both: bool) -> io::Result<Option<(PathBuf, File)>> {
+    let mut at = if keep_both { free_beside(path) } else { path.to_path_buf() };
+    for _ in 0..1000 {
+        match File::create_new(&at) {
+            Ok(file) => return Ok(Some((at, file))),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && keep_both => at = free_beside(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// A new file beside `path`, to write what replaces it into.
+fn part_beside(path: &Path) -> io::Result<(PathBuf, File)> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut n = 0u32;
+    loop {
+        let part = path.with_file_name(format!(".{name}.{n}.part"));
+        match File::create_new(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -371,25 +540,46 @@ pub struct Contents {
 /// The entries of `archive` (up to `limit`), without extracting anything:
 /// ZIP and 7z from their table of contents; tar is read through.
 pub fn list(archive: &Path, limit: usize) -> Result<Contents, ArchiveError> {
-    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
-    let open = || File::open(archive).map_err(|e| ArchiveError::Io(archive.to_path_buf(), e));
-    let failed = |e: &dyn std::fmt::Display| ArchiveError::Archive(e.to_string());
     let mut contents = Contents::default();
-    let mut add = |entry: ArchiveEntry| {
+    walk(archive, &mut |entry| {
         if contents.entries.len() >= limit {
             contents.truncated = true;
             return false;
         }
-        contents.entries.push(entry);
+        contents.entries.push(ArchiveEntry { path: entry.path, size: entry.size, is_dir: entry.is_dir });
         true
-    };
+    })?;
+    Ok(contents)
+}
+
+/// An entry as the table of contents gives it.
+struct Listed {
+    /// With `/`, as written in the archive.
+    path: String,
+    /// Unpacked size (0 for folders).
+    size: u64,
+    is_dir: bool,
+    is_link: bool,
+    modified: Option<SystemTime>,
+}
+
+/// Hands each entry of `archive` to `visit`, in order, until it says
+/// `false` – without extracting anything: ZIP and 7z from their table of
+/// contents; tar is read through (only its folders and files).
+fn walk(archive: &Path, visit: &mut dyn FnMut(Listed) -> bool) -> Result<(), ArchiveError> {
+    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
+    let open = || File::open(archive).map_err(|e| ArchiveError::Io(archive.to_path_buf(), e));
+    let failed = |e: &dyn std::fmt::Display| ArchiveError::Archive(e.to_string());
     match kind {
         Kind::Zip => {
             let mut zip = zip::ZipArchive::new(io::BufReader::new(open()?)).map_err(|e| failed(&e))?;
             for ix in 0..zip.len() {
                 let entry = zip.by_index_raw(ix).map_err(|e| failed(&e))?;
                 let path = entry.name().map_err(|e| failed(&e))?.into_owned();
-                if !add(ArchiveEntry { size: entry.size(), is_dir: entry.is_dir(), path }) {
+                let is_dir = entry.is_dir();
+                let listed =
+                    Listed { size: if is_dir { 0 } else { entry.size() }, is_dir, is_link: entry.is_symlink(), modified: zip_time(entry.last_modified()), path };
+                if !visit(listed) {
                     break;
                 }
             }
@@ -398,7 +588,9 @@ pub fn list(archive: &Path, limit: usize) -> Result<Contents, ArchiveError> {
             let reader = sevenz_rust2::ArchiveReader::new(open()?, sevenz_rust2::Password::empty()).map_err(|e| failed(&e))?;
             for entry in &reader.archive().files {
                 let is_dir = entry.is_directory();
-                if !add(ArchiveEntry { path: entry.name().to_string(), size: if is_dir { 0 } else { entry.size() }, is_dir }) {
+                let modified = entry.has_last_modified_date.then(|| nt_time(entry.last_modified_date.into())).flatten();
+                let listed = Listed { path: entry.name().to_string(), size: if is_dir { 0 } else { entry.size() }, is_dir, is_link: false, modified };
+                if !visit(listed) {
                     break;
                 }
             }
@@ -418,13 +610,27 @@ pub fn list(archive: &Path, limit: usize) -> Result<Contents, ArchiveError> {
                     continue;
                 }
                 let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-                if !add(ArchiveEntry { path, size: if kind.is_dir() { 0 } else { entry.size() }, is_dir: kind.is_dir() }) {
+                let modified = entry.header().mtime().ok().and_then(tar_time);
+                let listed = Listed { path, size: if kind.is_dir() { 0 } else { entry.size() }, is_dir: kind.is_dir(), is_link: false, modified };
+                if !visit(listed) {
                     break;
                 }
             }
         }
     }
-    Ok(contents)
+    Ok(())
+}
+
+/// A ZIP entry's time (DOS time, local time), if it has a valid one.
+fn zip_time(time: Option<zip::DateTime>) -> Option<SystemTime> {
+    time.and_then(|t| chrono::NaiveDateTime::try_from(t).ok())
+        .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+        .map(SystemTime::from)
+}
+
+/// A tar entry's time (seconds since 1970), if the system can hold it.
+fn tar_time(seconds: u64) -> Option<SystemTime> {
+    SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
 }
 
 fn read_zip<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
@@ -438,11 +644,7 @@ fn read_zip<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveEr
         } else if entry.is_symlink() {
             out.link(&name);
         } else {
-            let modified = entry
-                .last_modified()
-                .and_then(|t| chrono::NaiveDateTime::try_from(t).ok())
-                .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
-                .map(SystemTime::from);
+            let modified = zip_time(entry.last_modified());
             out.file(&name, &mut entry, modified)?;
         }
     }
@@ -493,7 +695,7 @@ fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
         if kind.is_dir() {
             out.dir(&name)?;
         } else if kind.is_file() || kind.is_contiguous() {
-            let modified = entry.header().mtime().ok().and_then(|s| SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s)));
+            let modified = entry.header().mtime().ok().and_then(tar_time);
             out.file(&name, &mut entry, modified)?;
         } else if kind.is_symlink() || kind.is_hard_link() {
             out.link(&name);
@@ -505,8 +707,9 @@ fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, extract, list, safe_relative};
+    use super::{Kind, OnConflict, claim, conflicts, extract, extract_choosing, list, safe_relative};
     use crate::{ArchiveSpec, Format, Progress, create};
+    use std::collections::HashSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -700,7 +903,7 @@ mod tests {
             let progress = Progress::new();
             let dest = dir.path().join(if cancel { "abgebrochen" } else { "kaputt" });
             fs::create_dir(&dest).unwrap();
-            let mut out = Output { dest: dest.clone(), progress: &progress, done: Default::default(), new_dirs: HashSet::new() };
+            let mut out = Output { dest: dest.clone(), progress: &progress, done: Default::default(), new_dirs: HashSet::new(), choose: &|_| OnConflict::Skip };
             out.file("ganz.txt", &mut "fertig".as_bytes(), None).unwrap();
             let mut reader = Breaking { chunks: 2, cancel: cancel.then_some(&progress) };
             let result = out.file("neu/halb.txt", &mut reader, None);
@@ -710,6 +913,147 @@ mod tests {
             assert_eq!(fs::read_to_string(dest.join("ganz.txt")).unwrap(), "fertig", "what is whole stays");
             assert!(dest.join("neu").is_dir(), "its folder stays");
             assert_eq!(out.done.created, [dest.join("ganz.txt"), dest.join("neu")]);
+        }
+    }
+
+    /// Replacing, cut off: what was there stays as it was, and nothing of
+    /// the new one (written beside it) is left.
+    #[test]
+    fn a_cut_off_replacement_leaves_the_old_file() {
+        use super::Output;
+        use std::collections::HashSet;
+        let dir = tempfile::tempdir().unwrap();
+        let progress = Progress::new();
+        fs::write(dir.path().join("x.txt"), "alt").unwrap();
+        let replace = |_: &Path| OnConflict::Replace;
+        let mut out = Output { dest: dir.path().to_path_buf(), progress: &progress, done: Default::default(), new_dirs: HashSet::new(), choose: &replace };
+        let mut reader = Breaking { chunks: 2, cancel: None };
+        assert!(out.file("x.txt", &mut reader, None).is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("x.txt")).unwrap(), "alt");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no part left");
+        assert!(out.done.replaced.is_empty() && out.done.created.is_empty());
+    }
+
+    /// An archive `name` in `dir` of `files` (path, content), made from a
+    /// folder of its own.
+    fn archive_of(dir: &Path, name: &str, format: Format, files: &[(&str, &str)]) -> PathBuf {
+        let src = dir.join(format!("{name}-quelle"));
+        for (file, content) in files {
+            let path = src.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let archive = dir.join(name);
+        let entries = files.iter().map(|(file, _)| src.join(file)).collect();
+        let spec = ArchiveSpec { output: archive.clone(), format, level: format.default_level(), base: src, entries };
+        create(&spec, None, &Progress::new()).unwrap();
+        archive
+    }
+
+    /// In every format: the files whose place is taken – by a file or a
+    /// folder – with their sizes and times and those of what is there;
+    /// not those whose place is free. Nothing is written.
+    #[test]
+    fn conflicts_are_the_places_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("a.txt", "neu a"), ("sub/b.txt", "neu b"), ("c.txt", "neu c"), ("d.txt", "neu d")];
+        for format in Format::ALL {
+            let archive = archive_of(dir.path(), &format!("p.{}", format.extension()), format, &files);
+            let dest = dir.path().join(format!("hier-{}", format.extension()));
+            fs::create_dir_all(dest.join("sub")).unwrap();
+            fs::write(dest.join("a.txt"), "alt").unwrap();
+            fs::write(dest.join("sub/b.txt"), "alt b, länger").unwrap();
+            fs::create_dir(dest.join("c.txt")).unwrap();
+            let mut found: Vec<_> = conflicts(&archive, &dest)
+                .unwrap()
+                .into_iter()
+                .map(|c| {
+                    assert!(c.modified.is_some() && c.existing_modified.is_some(), "{format:?}: {c:?}");
+                    (c.entry, c.target, c.size, c.existing_size, c.existing_is_dir)
+                })
+                .collect();
+            found.sort();
+            let expected = [
+                ("a.txt".to_string(), dest.join("a.txt"), 5, 3, false),
+                ("c.txt".to_string(), dest.join("c.txt"), 5, 0, true),
+                ("sub/b.txt".to_string(), dest.join("sub").join("b.txt"), 5, "alt b, länger".len() as u64, false),
+            ];
+            assert_eq!(found, expected, "{format:?}");
+            assert!(!dest.join("d.txt").exists(), "nothing written");
+            assert!(conflicts(&archive, &dir.path().join("leer")).unwrap().is_empty(), "a folder not there: none");
+        }
+    }
+
+    /// Each file in the way as chosen: replaced (written over, not in
+    /// `created` but in `replaced`), skipped, or kept beside the new one
+    /// under a free name with a number; a folder in the way stays, even if
+    /// "replace" was chosen. What is free comes out as ever.
+    #[test]
+    fn each_file_in_the_way_as_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("ersetzen.txt", "neu 1"), ("lassen.txt", "neu 2"), ("beide.txt", "neu 3"), ("ordner.txt", "neu 4"), ("frei.txt", "neu 5")];
+        let archive = archive_of(dir.path(), "p.zip", Format::Zip, &files);
+        let dest = dir.path().join("hier");
+        fs::create_dir_all(dest.join("ordner.txt")).unwrap();
+        for name in ["ersetzen.txt", "lassen.txt", "beide.txt"] {
+            fs::write(dest.join(name), "alt").unwrap();
+        }
+        let choose = |path: &Path| match path.file_name().and_then(|n| n.to_str()) {
+            Some("ersetzen.txt" | "ordner.txt") => OnConflict::Replace,
+            Some("beide.txt") => OnConflict::KeepBoth,
+            _ => OnConflict::Skip,
+        };
+        let done = extract_choosing(&archive, &dest, &Progress::new(), &choose).unwrap();
+        let read = |name: &str| fs::read_to_string(dest.join(name)).unwrap();
+        assert_eq!(read("ersetzen.txt"), "neu 1");
+        assert_eq!(read("lassen.txt"), "alt");
+        assert_eq!((read("beide.txt"), read("beide (2).txt")), ("alt".to_string(), "neu 3".to_string()));
+        assert!(dest.join("ordner.txt").is_dir());
+        assert_eq!(read("frei.txt"), "neu 5");
+        assert_eq!(done.files, 3);
+        assert_eq!(done.replaced, [dest.join("ersetzen.txt")]);
+        let mut created = done.created.clone();
+        created.sort();
+        assert_eq!(created, [dest.join("beide (2).txt"), dest.join("frei.txt")], "what is new, not what was replaced");
+        let mut skipped: Vec<_> = done.skipped.iter().map(|(path, _)| path.clone()).collect();
+        skipped.sort();
+        assert_eq!(skipped, [dest.join("lassen.txt"), dest.join("ordner.txt")]);
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 6, "no part left");
+
+        // Both kept once more: the next free number.
+        let again = extract_choosing(&archive, &dest, &Progress::new(), &|_| OnConflict::KeepBoth).unwrap();
+        assert_eq!(read("beide (3).txt"), "neu 3");
+        assert!(again.replaced.is_empty());
+    }
+
+    /// A place taken meanwhile – by another archive extracted into the same
+    /// folder at the same time, say – stays as it is and is no error; to
+    /// keep both, each gets a name of its own, also when many want one at
+    /// the same moment.
+    #[test]
+    fn a_place_taken_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("a.txt");
+        fs::write(&taken, "alt").unwrap();
+        assert!(claim(&taken, false).unwrap().is_none());
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "alt");
+        for round in 0..20 {
+            let wanted = dir.path().join(format!("r{round}.txt"));
+            fs::write(&wanted, "alt").unwrap();
+            let start = std::sync::Barrier::new(8);
+            let names: HashSet<PathBuf> = std::thread::scope(|threads| {
+                let each: Vec<_> = (0..8)
+                    .map(|_| {
+                        threads.spawn(|| {
+                            start.wait();
+                            claim(&wanted, true).unwrap().expect("a free name").0
+                        })
+                    })
+                    .collect();
+                each.into_iter().map(|thread| thread.join().unwrap()).collect()
+            });
+            assert_eq!(names.len(), 8, "round {round}: a name each");
+            assert!(!names.contains(&wanted));
         }
     }
 

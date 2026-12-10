@@ -24,6 +24,20 @@ in the file properties of `platzwart.exe`.
   window's edge, Explorer asks where they land. Cancel, Esc or a click
   elsewhere do nothing. A right click without moving still opens the
   context menu – now as the button goes up, as in Explorer.
+- **Extracting asks before files are replaced.** Where "Extract here"
+  would put files where files of the same name are, a dialog lists them
+  first: name, size and date in the archive, what is there (older, newer
+  or the same date, and its size), the folder it goes to and the
+  archive. It sorts by a click on a title, filters by value on a
+  right-click, and its columns are dragged wider or fitted like those of
+  the other tables. "Skip all" leaves what is there, "Replace all"
+  writes over it, "Keep both" gives what comes out a free name with a
+  number ("Bericht (2).txt"), and "Replace checked" replaces only the
+  rows checked – the box in the title checks all rows shown. Cancel
+  extracts nothing. A replacement is written beside the file first and
+  only then put in its place, so a broken archive leaves the old file;
+  a folder in the way always stays. What is replaced cannot be undone –
+  Ctrl+Z takes back what is new.
 - **Back and Forward list where they go.** Held down a moment – or
   right-clicked, or with Shift+Alt+← and Shift+Alt+→ – Back and Forward
   open a list of the folders they lead to, the nearest first. Below each

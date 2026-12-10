@@ -37,6 +37,7 @@ mod panels;
 
 mod rename_panel;
 mod right_drag;
+mod extract_conflicts;
 mod undo;
 mod default_explorer;
 

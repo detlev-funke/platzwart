@@ -89,6 +89,8 @@
   "Save": "Salva",
   "Extract to “{name}”": "Estrai in “{name}”",
   "Extract here": "Estrai qui",
+  "{n} files replaced": "{n} file sostituiti",
+  "{n} files replaced|one": "{n} file sostituito",
   "Copy here": "Copia qui",
   "Move here": "Sposta qui",
   "Create shortcuts here": "Crea collegamenti qui",

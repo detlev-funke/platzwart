@@ -89,6 +89,8 @@
   "Save": "Enregistrer",
   "Extract to “{name}”": "Extraire vers « {name} »",
   "Extract here": "Extraire ici",
+  "{n} files replaced": "{n} fichiers remplacés",
+  "{n} files replaced|one": "{n} fichier remplacé",
   "Copy here": "Copier ici",
   "Move here": "Déplacer ici",
   "Create shortcuts here": "Créer les raccourcis ici",

@@ -1,6 +1,7 @@
 //! Archives: packing the selection, extracting, the jobs and their progress.
 
 use super::*;
+use crate::extract_conflicts::Decisions;
 
 impl Platzwart {
     pub(super) fn open_archive_dialog(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
@@ -83,7 +84,9 @@ impl Platzwart {
     /// Unpacks `archives` into the folder `dest` – without one, each into
     /// the folder it is in –: right there, or (`into_folder`) each into a
     /// new folder named after it (a free name). Where each goes is found on
-    /// a thread: it looks at the disk.
+    /// a thread: it looks at the disk. Right there, files of the archives
+    /// may be in the way of files that are there: then a dialog asks first
+    /// what to do with them (see `extract_conflicts`).
     pub(super) fn extract_into(
         &mut self,
         archives: Vec<PathBuf>,
@@ -95,21 +98,53 @@ impl Platzwart {
         if archives.is_empty() {
             return;
         }
-        let plan = cx.background_executor().spawn(async move { extract_plan(archives, dest.as_deref(), into_folder) });
+        let work = cx.background_executor().spawn(async move {
+            let plan = extract_plan(archives, dest.as_deref(), into_folder);
+            // A folder of its own is a new one: nothing in the way there.
+            let conflicts: Vec<(PathBuf, platzwart_archive::Conflict)> = if into_folder {
+                Vec::new()
+            } else {
+                plan.iter()
+                    .flat_map(|(archive, dest)| {
+                        let found = platzwart_archive::conflicts(archive, dest).unwrap_or_default();
+                        found.into_iter().map(|conflict| (archive.clone(), conflict))
+                    })
+                    .collect()
+            };
+            (plan, conflicts)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let plan = plan.await;
-            this.update(cx, |this, cx| this.start_extracts(plan, into_folder, cx)).ok();
+            let (plan, conflicts) = work.await;
+            this.update_in(cx, |this, window, cx| {
+                if conflicts.is_empty() {
+                    return this.start_extracts(plan, into_folder, Decisions::default(), cx);
+                }
+                let weak = cx.entity().downgrade();
+                crate::extract_conflicts::ask(&conflicts, window, cx, move |decisions, _, cx| {
+                    let plan = plan.clone();
+                    weak.update(cx, |this, cx| this.start_extracts(plan, into_folder, decisions, cx)).ok();
+                });
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// Extracts each archive into its folder, a job each (see `extract_plan`).
-    fn start_extracts(&mut self, plan: Vec<(PathBuf, PathBuf)>, into_folder: bool, cx: &mut Context<Self>) {
+    /// Extracts each archive into its folder, a job each (see
+    /// `extract_plan`); files in the way as `decisions` say – skipped where
+    /// they say nothing.
+    fn start_extracts(&mut self, plan: Vec<(PathBuf, PathBuf)>, into_folder: bool, decisions: Decisions, cx: &mut Context<Self>) {
+        let decisions = Arc::new(decisions);
         for (archive, dest) in plan {
             let progress = Arc::new(ArchiveProgress::new());
             let work = cx.background_executor().spawn({
-                let (progress, archive, dest) = (progress.clone(), archive.clone(), dest.clone());
-                async move { platzwart_archive::extract(&archive, &dest, &progress) }
+                let (progress, archive, dest, decisions) = (progress.clone(), archive.clone(), dest.clone(), decisions.clone());
+                async move {
+                    let choose = |target: &std::path::Path| {
+                        decisions.get(&(archive.clone(), target.to_path_buf())).copied().unwrap_or(platzwart_archive::OnConflict::Skip)
+                    };
+                    platzwart_archive::extract_choosing(&archive, &dest, &progress, &choose)
+                }
             });
             let task = cx.spawn({
                 let (archive, dest) = (archive.clone(), dest.clone());
@@ -128,7 +163,7 @@ impl Platzwart {
         archive: &std::path::Path,
         dest: &std::path::Path,
         into_folder: bool,
-        result: Result<platzwart_archive::Extracted, platzwart_archive::Stopped>,
+        result: Result<platzwart_archive::Extracted, Box<platzwart_archive::Stopped>>,
         cx: &mut Context<Self>,
     ) {
         self.archive_jobs.retain(|job| job.extracting.as_deref() != Some(archive));
@@ -145,7 +180,13 @@ impl Platzwart {
         // What it made comes into the list of the folder it went into,
         // selected – extracted into a folder of its own, that folder.
         let parent = if into_folder { dest.parent() } else { Some(dest) };
-        let change = parent.map(|dir| crate::own_change::created(dir, created));
+        // What was replaced changed: it is selected too, its folder read again.
+        let replaced = match &result {
+            Ok(done) => &done.replaced,
+            Err(stopped) => &stopped.done.replaced,
+        };
+        let changed: Vec<PathBuf> = created.iter().chain(replaced).cloned().collect();
+        let change = parent.map(|dir| crate::own_change::created(dir, &changed));
         self.message = Some(match result {
             Ok(done) => {
                 let mut text = trn!(
@@ -155,6 +196,10 @@ impl Platzwart {
                     name = name,
                     size = format::bytes(done.bytes)
                 );
+                if !done.replaced.is_empty() {
+                    text.push_str(" · ");
+                    text.push_str(&trn!(done.replaced.len(), "{n} file replaced", "{n} files replaced"));
+                }
                 if !done.skipped.is_empty() {
                     text.push_str(" · ");
                     text.push_str(&trn!(

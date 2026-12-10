@@ -16,21 +16,30 @@ use gpui_kit::{Entity, ExternalPaths, FileDropEvent, Modifiers, MouseButton, Pix
 /// name) and the ZIP archives `zips` ("fotos.zip" holds "fotos.txt"),
 /// scanned, the app on it, the list showing it.
 fn app_on(cx: &mut TestAppContext, name: &str, dirs: &[&str], files: &[&str], zips: &[&str]) -> (Entity<Platzwart>, VisualTestContext, PathBuf) {
+    app_on_made(cx, name, |root| {
+        for dir in dirs {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in files {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        for zip in zips {
+            let stem = Path::new(zip).file_stem().unwrap().to_string_lossy().into_owned();
+            zip_of(&root.join(zip), &[(&format!("{stem}.txt"), &stem)]);
+        }
+    })
+}
+
+/// A fresh folder under %TEMP%, filled by `make`, scanned, the app on it,
+/// the list showing it.
+pub(super) fn app_on_made(cx: &mut TestAppContext, name: &str, make: impl FnOnce(&Path)) -> (Entity<Platzwart>, VisualTestContext, PathBuf) {
     cx.update(gpui_kit::init);
     // The scan, the watcher and the work chosen run on threads of their own.
     cx.executor().allow_parking();
     let root = std::env::temp_dir().join(format!("platzwart-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    for dir in dirs {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-    }
-    for file in files {
-        std::fs::write(root.join(file), file).unwrap();
-    }
-    for zip in zips {
-        make_zip(&root.join(zip));
-    }
+    make(&root);
     let tree = platzwart_core::scan(&root).unwrap();
     let top = tree.find_path(&root).unwrap();
     let (app, mut cx) = app_in_window(cx, tree);
@@ -40,26 +49,26 @@ fn app_on(cx: &mut TestAppContext, name: &str, dirs: &[&str], files: &[&str], zi
     (app, cx, root)
 }
 
-/// A ZIP archive at `path` with one file in it: "<its stem>.txt".
-fn make_zip(path: &Path) {
-    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+/// A ZIP archive at `path` of `files` (name, content).
+pub(super) fn zip_of(path: &Path, files: &[(&str, &str)]) {
     let source = path.with_extension("source");
     std::fs::create_dir_all(&source).unwrap();
-    let inner = source.join(format!("{stem}.txt"));
-    std::fs::write(&inner, &stem).unwrap();
+    for (name, content) in files {
+        std::fs::write(source.join(name), content).unwrap();
+    }
     let spec = platzwart_archive::ArchiveSpec {
         output: path.to_path_buf(),
         format: platzwart_archive::Format::Zip,
         level: 0,
         base: source.clone(),
-        entries: vec![inner],
+        entries: files.iter().map(|(name, _)| source.join(name)).collect(),
     };
     platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
     std::fs::remove_dir_all(&source).unwrap();
 }
 
 /// Draws the window anew (what opened meanwhile).
-fn drawn(cx: &mut VisualTestContext) {
+pub(super) fn drawn(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();

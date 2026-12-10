@@ -89,6 +89,8 @@
   "Save": "Opslaan",
   "Extract to “{name}”": "Uitpakken naar “{name}”",
   "Extract here": "Hier uitpakken",
+  "{n} files replaced": "{n} bestanden vervangen",
+  "{n} files replaced|one": "{n} bestand vervangen",
   "Copy here": "Hierheen kopiëren",
   "Move here": "Hierheen verplaatsen",
   "Create shortcuts here": "Hier snelkoppelingen maken",

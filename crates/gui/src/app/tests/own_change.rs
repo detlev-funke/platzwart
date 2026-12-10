@@ -267,7 +267,7 @@ fn an_extraction_keeps_the_rows(cx: &mut TestAppContext) {
     let cx = &mut cx;
     std::fs::write(root.join("neu.txt"), "neu").unwrap();
     std::fs::write(root.join("Da/x.txt"), "x").unwrap();
-    let done = platzwart_archive::Extracted { files: 2, bytes: 4, created: vec![root.join("neu.txt"), root.join("Da/x.txt")], skipped: Vec::new() };
+    let done = platzwart_archive::Extracted { files: 2, bytes: 4, created: vec![root.join("neu.txt"), root.join("Da/x.txt")], skipped: Vec::new(), ..Default::default() };
     app.update(cx, |app, cx| app.finish_extract(&root.join("paket.zip"), &root, false, Ok(done), cx));
 
     let stay = ["Da", "a.txt", "paket.zip"];
