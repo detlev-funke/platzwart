@@ -278,5 +278,10 @@
   "Original": "Original",
   "Preview: read files up to": "Aperçu : lire les fichiers jusqu’à",
   "Full screen (Space)": "Plein écran (Espace)",
-  "Into a panel of its own": "Dans un panneau à part"
+  "Into a panel of its own": "Dans un panneau à part",
+  "Count": "Nombre",
+  "Search values": "Rechercher des valeurs",
+  "No values match": "Aucune valeur ne correspond",
+  "Nothing chosen – all are shown": "Rien de choisi – tout est affiché",
+  "{n} of {total} chosen": "{n} sur {total} choisis"
 }

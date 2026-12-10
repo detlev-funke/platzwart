@@ -302,5 +302,10 @@
   "Original": "Oryginał",
   "Preview: read files up to": "Podgląd: czytaj pliki do",
   "Full screen (Space)": "Pełny ekran (spacja)",
-  "Into a panel of its own": "Do osobnego panelu"
+  "Into a panel of its own": "Do osobnego panelu",
+  "Count": "Liczba",
+  "Search values": "Szukaj wartości",
+  "No values match": "Brak pasujących wartości",
+  "Nothing chosen – all are shown": "Nic nie wybrano – widać wszystko",
+  "{n} of {total} chosen": "Wybrano {n} z {total}"
 }

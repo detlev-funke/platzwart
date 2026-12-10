@@ -278,5 +278,10 @@
   "Original": "Origineel",
   "Preview: read files up to": "Voorbeeld: bestanden lezen tot",
   "Full screen (Space)": "Volledig scherm (spatiebalk)",
-  "Into a panel of its own": "In een eigen paneel"
+  "Into a panel of its own": "In een eigen paneel",
+  "Count": "Aantal",
+  "Search values": "Waarden zoeken",
+  "No values match": "Geen overeenkomende waarden",
+  "Nothing chosen – all are shown": "Niets gekozen – alles wordt getoond",
+  "{n} of {total} chosen": "{n} van {total} gekozen"
 }

@@ -214,6 +214,10 @@ impl FilesPanel {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // While a column's value filter is open, the keys are its own.
+        if self.table.read(cx).delegate().value_filter_open() {
+            return;
+        }
         // While a name is edited in place, the keys belong to its text field;
         // Escape stops editing.
         if self.table.read(cx).delegate().is_editing() {
@@ -1132,6 +1136,51 @@ mod tests {
         assert_eq!(selected, 2);
         let _ = point(px(0.), px(0.));
         tiles::set_view(tiles::View::default());
+    }
+
+    /// While a column's value filter is open, the keys are its own: a
+    /// letter goes into its search field, not to the list's jump to a
+    /// name. Escape closes it and the keys are the list's again.
+    #[gpui_kit::test]
+    fn the_value_filter_has_the_keys(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["apfel.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let birne = tree.find_path(&Path::new(root).join("birne.txt")).unwrap();
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(800.), px(500.)));
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |p, _| p.table.clone());
+        let head = cx.debug_bounds("th-0").expect("the name column's head");
+        cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        assert!(table.read_with(cx, |t, _| t.delegate().value_filter_open()));
+        cx.simulate_input("b");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().cursor()), None, "the list did not jump");
+        let shown = table.read_with(cx, |t, cx| t.delegate().value_filter_values(cx));
+        assert_eq!(shown, ["B"], "searched in the filter");
+
+        cx.simulate_keystrokes("escape");
+        assert!(!table.read_with(cx, |t, _| t.delegate().value_filter_open()));
+        cx.simulate_keystrokes("b");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().cursor()), Some(birne), "the list's keys again");
     }
 
     /// In "This PC" a drive opens as a folder does: a click selects it, a

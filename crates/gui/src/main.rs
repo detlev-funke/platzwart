@@ -96,6 +96,7 @@ mod type_ahead;
 mod trash_dialog;
 mod dialog_choices;
 mod treemap_view;
+mod value_filter;
 mod version;
 mod win_e;
 mod visits;

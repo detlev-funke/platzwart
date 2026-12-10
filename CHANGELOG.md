@@ -195,6 +195,18 @@ in the file properties of `platzwart.exe`.
   until now nothing happened then. In a one-line text field it does the
   main action, as Enter does; a text area keeps Shift+Enter as its line
   break.
+- **A column's value filter is a table:** A right-click on a column's
+  title in the file list – a folder, the flat list, a search's matches –
+  opens a table of the column's values with how many entries have each,
+  a search field above it that narrows the values, and a checkbox in each
+  row: several values can be chosen at once, and the list follows each
+  check at once. A click on "Name" or "Count" sorts the table by it,
+  another the other way round. The checkbox in the head chooses all
+  values shown, Enter after a search exactly those found, "Show all"
+  none. All values are offered, not only the 40 most frequent. A long
+  list's values are counted on a thread instead of step by step in the
+  window. Filtered by what photos tell, the photos are read and the list
+  filters anew as they come.
 - **The index can be read by threads:** Long work on it – searching,
   sorting, counting – can run beside the window instead of in it. While
   such a thread reads, what scans and other programs changed waits a

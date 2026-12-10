@@ -5,11 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
@@ -24,6 +23,7 @@ use crate::entry_menu;
 use crate::icons::{self, IconCache, SharedIcons};
 use crate::folder_views;
 use crate::column_fit::{self, widest};
+use crate::value_filter::{self, Chosen};
 use crate::model::{
     self, Command, CommandHandler, DateGroup, DragEntries, DragPreview, DropHandler, DropTarget, NewNamedHandler, RenameHandler,
     SharedTree,
@@ -226,12 +226,18 @@ pub struct FileList {
     folder_order: Vec<Col>,
     flat_order: Vec<Col>,
     widths: HashMap<Col, Pixels>,
-    /// Per column, the values to show (from the header's context menu).
+    /// Per column, the values to show (chosen in its value filter).
     value_filters: HashMap<Col, HashSet<String>>,
+    /// The value filter open (a right-click on a column's title).
+    value_popup: Option<value_filter::Popup<Col>>,
+    /// How often a value filter counted on a thread (tests).
+    #[cfg(test)]
+    thread_counts: u64,
     /// Sorted by what photos tell: the photos' generation then (more
     /// arrived since: sorted anew).
     photo_generation: u64,
-    /// The folder's entries before the value filters, for the menu counts.
+    /// The folder's entries before the value filters, for the counts in
+    /// the value filter.
     unfiltered: Vec<NodeId>,
     collapsed: HashSet<DateGroup>,
     selection: Selected,
@@ -321,6 +327,9 @@ impl FileList {
             flat_order: FLAT_COLUMNS.to_vec(),
             widths: HashMap::new(),
             value_filters: HashMap::new(),
+            value_popup: None,
+            #[cfg(test)]
+            thread_counts: 0,
             photo_generation: 0,
             unfiltered: Vec::new(),
             collapsed: HashSet::new(),
@@ -939,15 +948,15 @@ impl FileList {
         self.entries.iter().any(|&n| !tree.node(n).is_dir() && platzwart_core::photo::is_photo(tree.name(n)))
     }
 
-    /// Sorted by what photos tell, and more of them have been read since:
-    /// time to sort anew.
+    /// Sorted or filtered by what photos tell, and more of them have been
+    /// read since: time to sort and filter anew.
     pub fn photos_arrived(&self) -> bool {
-        self.sort.col.is_photo() && photos::generation() != self.photo_generation
+        self.sorts_by_photos() && photos::generation() != self.photo_generation
     }
 
-    /// Sorted by what photos tell (they are read meanwhile).
+    /// Sorted or filtered by what photos tell (they are read meanwhile).
     pub fn sorts_by_photos(&self) -> bool {
-        self.sort.col.is_photo()
+        self.sort.col.is_photo() || self.value_filters.keys().any(|col| col.is_photo())
     }
 
     /// Sort by a column, given by its id (`"Name"`, `"Folder"`, `"Size"`,
@@ -970,37 +979,32 @@ impl FileList {
         self.rebuild();
     }
 
-    /// See [`filter_value`].
-    fn filter_value(&self, tree: &TreeView, node: NodeId, col: Col) -> String {
-        filter_value(tree, node, col, self.matched.as_deref())
+    /// Shows only the values `chosen` of column `col` (`None`: all) – at
+    /// once, as they are checked in its value filter.
+    fn set_value_filter(&mut self, col: Col, chosen: Chosen) {
+        match chosen {
+            Some(chosen) => self.value_filters.insert(col, chosen),
+            None => self.value_filters.remove(&col),
+        };
+        self.rebuild();
     }
 
-    /// Counts the values of column `col` among `entries`, from `from` on,
-    /// for a while ([`COUNT_STEP`]) – long lists take several steps, so the
-    /// menu asking stays responsive. Entries other columns' filters leave
-    /// out are not counted. Returns where the next step starts.
-    fn count_values(&self, col: Col, entries: &[NodeId], from: usize, counts: &mut HashMap<String, usize>) -> usize {
-        let Some(tree) = &self.tree else { return entries.len() };
-        let tree = tree.borrow();
-        let started = Instant::now();
-        let mut ix = from;
-        while ix < entries.len() {
-            let node = entries[ix];
-            ix += 1;
-            let others_pass = self
-                .value_filters
-                .iter()
-                .filter(|(c, _)| **c != col)
-                .all(|(&c, allowed)| allowed.contains(&self.filter_value(&tree, node, c)));
-            if others_pass {
-                *counts.entry(self.filter_value(&tree, node, col)).or_default() += 1;
-            }
-            // Check the clock now and then only.
-            if ix.is_multiple_of(256) && started.elapsed() >= COUNT_STEP {
-                break;
-            }
-        }
-        ix
+    /// Whether a column's value filter is open: the keys are its own.
+    pub fn value_filter_open(&self) -> bool {
+        self.value_popup.is_some()
+    }
+
+    /// The value filter open, if any (tests).
+    #[cfg(test)]
+    fn value_popup(&self) -> Option<&value_filter::Popup<Col>> {
+        self.value_popup.as_ref()
+    }
+
+    /// The values the open value filter shows (tests).
+    #[cfg(test)]
+    pub fn value_filter_values(&self, cx: &App) -> Vec<String> {
+        let shown = self.value_popup.as_ref().map(|popup| popup.filter().read(cx).shown(cx));
+        shown.unwrap_or_default().into_iter().map(|(value, _)| value).collect()
     }
 
     /// What [`Self::fit_column`] measures of `col`: each entry's cell, as
@@ -1161,18 +1165,6 @@ impl Col {
     }
 }
 
-fn size_bucket(size: u64) -> String {
-    let [_, kb, mb, gb, ..] = format::style_for(crate::i18n::language()).units;
-    match size {
-        0 => tr!("empty").to_string(),
-        s if s < 1 << 10 => format!("< 1 {kb}"),
-        s if s < 1 << 20 => format!("1 {kb} – 1 {mb}"),
-        s if s < 100 << 20 => format!("1 – 100 {mb}"),
-        s if s < 1 << 30 => format!("100 {mb} – 1 {gb}"),
-        _ => format!("≥ 1 {gb}"),
-    }
-}
-
 /// What a photo tells, for column `col`.
 fn photo_text(photo: &platzwart_core::photo::Photo, col: Col) -> String {
     match col {
@@ -1246,19 +1238,14 @@ fn on_disk_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId,
 
 /// The value a column filter compares: what the cell shows, coarsened
 /// for sizes, dates and names so the values are worth choosing from. What
-/// photos tell only on the window's thread (see `photos`).
+/// photos tell as far as read (also on a thread): unread ones are "…".
 fn filter_value(tree: &TreeView, node: NodeId, col: Col, matched: Option<&HashMap<NodeId, Matched>>) -> String {
     let n = tree.node(node);
     match col {
-        Col::Name => tree
-            .display_name(node)
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default(),
+        Col::Name => value_filter::first_letter(tree.display_name(node)),
         Col::Folder => tree.path(n.parent).display().to_string(),
-        Col::Size => size_bucket(size_counted(tree, node, matched)),
-        Col::OnDisk => size_bucket(on_disk_counted(tree, node, matched)),
+        Col::Size => value_filter::size_bucket(size_counted(tree, node, matched)),
+        Col::OnDisk => value_filter::size_bucket(on_disk_counted(tree, node, matched)),
         Col::Share => {
             let share = share_counted(tree, node, matched);
             match share {
@@ -1282,7 +1269,6 @@ fn filter_value(tree: &TreeView, node: NodeId, col: Col, matched: Option<&HashMa
         Col::Files => count_bucket(files_counted(tree, node, matched)),
         Col::Taken | Col::Camera | Col::Dimensions => {
             let path = tree.path(node);
-            photos::want(&path, n.modified);
             match photos::known(&path, n.modified) {
                 None if platzwart_core::photo::is_photo(tree.name(node)) => "…".to_string(),
                 None | Some(None) => "–".to_string(),
@@ -1309,99 +1295,89 @@ fn share_counted(tree: &TreeView, id: NodeId, matched: Option<&HashMap<NodeId, M
     if whole == 0 { 0.0 } else { size_counted(tree, id, matched) as f64 / whole as f64 }
 }
 
-/// How long one step of counting a column's values may take.
-const COUNT_STEP: Duration = Duration::from_millis(8);
-/// The values a column's menu offers at most (the most frequent).
-const MENU_VALUES: usize = 40;
-
-/// A column head's context menu: open at once, with "Loading …" while the
-/// values of the column are counted step by step; then the values with
-/// their counts. A click on one shows only that value (or adds it to others
-/// already chosen); "Show all" lifts the filter.
-fn value_menu(
-    col: Col,
-    entries: Rc<Vec<NodeId>>,
-    menu: PopupMenu,
-    table: WeakEntity<TableState<FileList>>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let active = table.upgrade().and_then(|t| t.read(cx).delegate().value_filters.get(&col).cloned());
-    let loading = value_items(col, None, active, menu, table.clone());
-    cx.spawn_in(window, async move |menu, cx| {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut done = 0;
-        while done < entries.len() {
-            // Gone (the table, or the menu closed): stop.
-            if menu.upgrade().is_none() {
-                return;
-            }
-            match table.read_with(cx, |t, _| t.delegate().count_values(col, &entries, done, &mut counts)) {
-                Ok(next) => done = next,
-                Err(_) => return,
-            }
-            // Let the window draw and take input before the next step.
-            cx.background_executor().timer(Duration::from_millis(1)).await;
+/// A right-click on column `col`'s title: its value filter opens at `at`,
+/// at once; the values are counted meanwhile – among what the list holds
+/// before this column's own filter, with the other columns' filters –, a
+/// long list on a thread. What is checked filters the list at once.
+fn open_value_filter(table: &mut TableState<FileList>, col: Col, at: Point<Pixels>, window: &mut Window, cx: &mut Context<TableState<FileList>>) {
+    fn slot(table: &mut TableState<FileList>) -> &mut Option<value_filter::Popup<Col>> {
+        &mut table.delegate_mut().value_popup
+    }
+    let list = table.delegate();
+    let chosen = list.value_filters.get(&col).cloned();
+    let mut popup = value_filter::Popup::open(
+        col,
+        col.title(),
+        chosen,
+        at,
+        slot,
+        |table: &mut TableState<FileList>, col, chosen, cx| {
+            table.delegate_mut().set_value_filter(col, chosen);
+            cx.notify();
+        },
+        window,
+        cx,
+    );
+    let list = table.delegate();
+    if let Some(tree) = list.tree.as_ref().map(|t| t.handle()) {
+        let entries = list.unfiltered.clone();
+        let others: HashMap<Col, HashSet<String>> = list.value_filters.iter().filter(|(c, _)| **c != col).map(|(c, v)| (*c, v.clone())).collect();
+        let matched = list.matched.clone();
+        let on_thread = entries.len() >= list.thread_from;
+        #[cfg(test)]
+        if on_thread {
+            table.delegate_mut().thread_counts += 1;
         }
-        let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
-        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        counts.truncate(MENU_VALUES);
-        let Ok(active) = table.read_with(cx, |t, _| t.delegate().value_filters.get(&col).cloned()) else { return };
-        menu.update_in(cx, |menu, window, cx| {
-            menu.rebuild(window, cx, |menu, _, _| value_items(col, Some(counts), active, menu, table));
-        })
-        .ok();
-    })
-    .detach();
-    loading
+        popup.count(
+            on_thread,
+            move || count_values(&tree.view(), col, &entries, &others, matched.as_deref()),
+            // The photos not read yet are asked for on the window's thread.
+            |counted: Counted| {
+                for (path, modified) in counted.unread {
+                    photos::want(&path, modified);
+                }
+                counted.counts
+            },
+            cx,
+        );
+    }
+    table.delegate_mut().value_popup = Some(popup);
+    cx.notify();
 }
 
-/// The menu's items: the head, "Show all", and the values counted (`None`:
-/// still counting).
-fn value_items(
+/// What [`count_values`] found.
+struct Counted {
+    /// Each value with how many have it.
+    counts: Vec<(String, usize)>,
+    /// The photos not read yet, with when they were modified.
+    unread: Vec<(PathBuf, i64)>,
+}
+
+/// The values of column `col` among `entries` with how many have each –
+/// of those the other columns' filters leave –, and the photos among them
+/// not read yet (for a photo column).
+fn count_values(
+    tree: &TreeView,
     col: Col,
-    counts: Option<Vec<(String, usize)>>,
-    active: Option<HashSet<String>>,
-    menu: PopupMenu,
-    table: WeakEntity<TableState<FileList>>,
-) -> PopupMenu {
-    let clear = table.clone();
-    let menu = menu
-        .label(tr!("Filter by \"{column}\"", column = col.title()))
-        .item(PopupMenuItem::new(tr!("Show all")).checked(active.is_none()).on_click(move |_, _, cx| {
-            clear
-                .update(cx, |t, cx| {
-                    t.delegate_mut().value_filters.remove(&col);
-                    t.delegate_mut().rebuild();
-                    cx.notify();
-                })
-                .ok();
-        }))
-        .separator();
-    let Some(counts) = counts else {
-        return menu.item(PopupMenuItem::new(tr!("Loading …")).disabled(true));
-    };
-    counts.into_iter().fold(menu, |menu, (value, count)| {
-        let checked = active.as_ref().is_some_and(|a| a.contains(&value));
-        let table = table.clone();
-        menu.item(PopupMenuItem::new(format!("{value}  ({})", format::count(count as u64))).checked(checked).on_click(move |_, _, cx| {
-            let value = value.clone();
-            table
-                .update(cx, |t, cx| {
-                    let list = t.delegate_mut();
-                    let set = list.value_filters.entry(col).or_default();
-                    if !set.remove(&value) {
-                        set.insert(value);
-                    }
-                    if set.is_empty() {
-                        list.value_filters.remove(&col);
-                    }
-                    list.rebuild();
-                    cx.notify();
-                })
-                .ok();
-        }))
-    })
+    entries: &[NodeId],
+    others: &HashMap<Col, HashSet<String>>,
+    matched: Option<&HashMap<NodeId, Matched>>,
+) -> Counted {
+    let mut unread = Vec::new();
+    let values = entries
+        .iter()
+        .filter(|&&node| others.iter().all(|(&c, chosen)| chosen.contains(&filter_value(tree, node, c, matched))))
+        .map(|&node| {
+            if col.is_photo() {
+                let (path, modified) = (tree.path(node), tree.node(node).modified);
+                if photos::unknown(&path, modified) {
+                    unread.push((path, modified));
+                }
+            }
+            filter_value(tree, node, col, matched)
+        });
+    let counts = value_filter::count(values);
+    Counted { counts, unread }
 }
 
 /// How an arrow key treats the selection.
@@ -1503,11 +1479,13 @@ impl TableDelegate for FileList {
         }
     }
 
-    /// The whole title area sorts on click; right-click offers the values.
+    /// The whole title area sorts on click; a right-click opens the
+    /// column's value filter.
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let col = self.col_at(col_ix);
         let filtered = self.value_filters.contains_key(&col);
-        let table = cx.entity().downgrade();
+        // Its value filter open: the title stands out.
+        let open = self.value_popup.as_ref().is_some_and(|popup| popup.key == col);
         let theme = cx.theme();
         h_flex()
             .id(("th", col_ix))
@@ -1516,6 +1494,7 @@ impl TableDelegate for FileList {
             .gap_1()
             .cursor_pointer()
             .when(matches!(col, Col::Size | Col::OnDisk | Col::Files), |this| this.justify_end())
+            .when(open, |this| this.text_color(theme.primary))
             .child(col.title())
             .when(filtered, |this| {
                 this.child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Funnel).xsmall().text_color(theme.primary))
@@ -1526,14 +1505,13 @@ impl TableDelegate for FileList {
                 table.refresh(cx);
                 cx.notify();
             }))
-            .context_menu(move |menu, window, cx| match table.upgrade() {
-                Some(t) => {
-                    // What the folder holds before this column's own filter.
-                    let entries = Rc::new(t.read(cx).delegate().unfiltered.clone());
-                    value_menu(col, entries, menu, table.clone(), window, cx)
-                }
-                None => menu,
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    open_value_filter(table, col, event.position, window, cx);
+                }),
+            )
     }
 
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
@@ -1606,6 +1584,8 @@ impl TableDelegate for FileList {
             MouseButton::Left,
             cx.listener(|table, _: &MouseDownEvent, _, _| table.delegate_mut().press_handled = true),
         )
+        // The value filter open, over everything.
+        .children(self.value_popup.as_ref().map(|popup| popup.render()))
     }
 
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
@@ -2199,17 +2179,16 @@ mod tests {
 
 #[cfg(test)]
 mod menu_tests {
-    use super::{FileList, ListMode};
+    use super::{Col, FileList, ListMode, open_value_filter};
+    use crate::value_filter::{self, ValueFilter};
     use gpui_kit::component::table::{DataTable, TableState};
-    use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext,
-        Window, div, px, size,
+        AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
     use platzwart_core::scan::Entry;
     use platzwart_core::{FsTree, Listing, NodeKind};
     use std::path::Path;
-    use std::time::Duration;
 
     struct Host(Entity<TableState<FileList>>);
 
@@ -2219,19 +2198,18 @@ mod menu_tests {
         }
     }
 
-    /// A right click on a column's head opens its value menu at once, with
-    /// "Loading …"; the values with their counts follow a moment later
-    /// (counted step by step, in a window never shown).
-    #[gpui_kit::test]
-    fn the_value_menu_opens_at_once_and_fills_later(cx: &mut TestAppContext) {
+    /// A folder of four files (`anker.txt` is larger), shown in a list in
+    /// a window never shown.
+    fn list_window(cx: &mut TestAppContext) -> (Entity<TableState<FileList>>, crate::model::SharedTree, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let mut tree = FsTree::new([(Path::new(root), "System")]);
-        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
-        tree.apply(Listing { token: 0, entries: ["apfel.txt", "anker.txt", "birne.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let file = |(name, size): (&str, u64)| Entry { name: name.to_string(), kind: NodeKind::File, size, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
+        let files = [("apfel.txt", 10), ("anker.txt", 5000), ("birne.txt", 10), ("citrone.txt", 10)];
+        tree.apply(Listing { token: 0, entries: files.into_iter().map(file).collect(), errors: 0, relist: false });
         let folder = tree.find_path(Path::new(root)).unwrap();
         let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
-        let (_host, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
             table.update(cx, |t, cx| {
                 let list = t.delegate_mut();
@@ -2244,22 +2222,98 @@ mod menu_tests {
         });
         cx.simulate_resize(size(px(900.), px(500.)));
         cx.run_until_parked();
-        let head = cx.debug_bounds("th-0").expect("the name column's head");
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        (table, tree, cx)
+    }
+
+    fn names(table: &Entity<TableState<FileList>>, tree: &crate::model::SharedTree, cx: &mut VisualTestContext) -> Vec<String> {
+        table.read_with(cx, |t, _| {
+            let tree = tree.borrow();
+            t.delegate().entries().iter().map(|&n| tree.name(n).to_string()).collect()
+        })
+    }
+
+    fn popup_filter(table: &Entity<TableState<FileList>>, cx: &mut VisualTestContext) -> Option<Entity<ValueFilter>> {
+        table.read_with(cx, |t, _| t.delegate().value_popup().map(|p| p.filter().clone()))
+    }
+
+    fn right_click(cx: &mut VisualTestContext, head: &'static str) {
+        let head = cx.debug_bounds(head).expect("the column's head");
         cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let shown = |cx: &mut gpui_kit::VisualTestContext, label: &str| cx.update(|window, _| window.try_find_by_label(label).is_some());
-        assert!(shown(cx, "Loading …"), "open at once, still counting");
-        assert!(!shown(cx, "A  (2)"));
+    }
 
-        cx.executor().advance_clock(Duration::from_millis(50));
+    fn click(cx: &mut VisualTestContext, selector: &str) {
+        let bounds = cx.debug_bounds(selector.to_string().leak()).unwrap_or_else(|| panic!("{selector} drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
+    }
+
+    /// A right-click on a column's head opens its value filter, a table of
+    /// the values with their counts. Each value checked filters the list at
+    /// once – several at once –, unchecked it is back; the other columns'
+    /// filters narrow what is counted. Closed, the filter stays and is
+    /// checked when opened again; "Show all" lifts it.
+    #[gpui_kit::test]
+    fn the_value_filter_filters_live(cx: &mut TestAppContext) {
+        let (table, tree, cx) = list_window(cx);
+        right_click(cx, "th-0");
+        let filter = popup_filter(&table, cx).expect("open");
+        assert!(cx.debug_bounds("value-filter").is_some(), "drawn");
+        let shown = filter.read_with(cx, |f, cx| f.shown(cx));
+        assert_eq!(shown, [("A".to_string(), 2), ("B".to_string(), 1), ("C".to_string(), 1)], "counted at once (a short list)");
+
+        click(cx, "value-filter-row-1");
+        assert_eq!(names(&table, &tree, cx), ["birne.txt"], "live");
+        click(cx, "value-filter-row-2");
+        assert_eq!(names(&table, &tree, cx), ["birne.txt", "citrone.txt"], "two values");
+        click(cx, "value-filter-row-1");
+        assert_eq!(names(&table, &tree, cx), ["citrone.txt"], "unchecked: gone again");
+        assert!(table.read_with(cx, |t, _| t.delegate().value_filters.contains_key(&Col::Name)));
+
+        cx.simulate_keystrokes("escape");
+        assert!(popup_filter(&table, cx).is_none(), "closed");
+        let focused = cx.update(|window, cx| table.read(cx).focus_handle(cx).is_focused(window));
+        assert!(focused, "the keys back with the list");
+        assert_eq!(names(&table, &tree, cx), ["citrone.txt"], "the filter stays");
+
+        // The size column counts only what the name filter leaves.
+        let size_head = (0..6).find(|&ix| table.read_with(cx, |t, _| t.delegate().col_at(ix)) == Col::Size).unwrap();
+        right_click(cx, format!("th-{size_head}").leak());
+        let filter = popup_filter(&table, cx).expect("open");
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [(value_filter::size_bucket(10), 1)]);
+        cx.simulate_keystrokes("escape");
+
+        right_click(cx, "th-0");
+        let filter = popup_filter(&table, cx).expect("open again");
+        assert_eq!(filter.read_with(cx, |f, cx| f.chosen(cx)), ["C"], "checked as left");
+        click(cx, "value-filter-show-all");
+        assert_eq!(names(&table, &tree, cx), ["anker.txt", "apfel.txt", "birne.txt", "citrone.txt"]);
+        assert!(table.read_with(cx, |t, _| t.delegate().value_filters.is_empty()));
+    }
+
+    /// The value filter opens at once; a long list's values are counted on
+    /// a thread meanwhile ("Loading …"), a short one's right away.
+    #[gpui_kit::test]
+    fn the_value_filter_opens_at_once_and_fills_later(cx: &mut TestAppContext) {
+        let (table, _, cx) = list_window(cx);
+        table.update(cx, |t, _| t.delegate_mut().build_on_threads_from(1));
+        let open = |cx: &mut VisualTestContext| {
+            table.update_in(cx, |t, window, cx| open_value_filter(t, Col::Name, point(px(40.), px(10.)), window, cx));
+            popup_filter(&table, cx).expect("open at once")
+        };
+        let filter = open(cx);
+        assert!(filter.read_with(cx, |f, cx| f.is_counting(cx)), "counting on a thread");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().thread_counts), 1);
         cx.run_until_parked();
-        assert!(shown(cx, "A  (2)") && shown(cx, "B  (1)"), "the values, counted");
-        assert!(!shown(cx, "Loading …"));
+        assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)));
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)).len(), 3, "A, B, C");
+
+        table.update(cx, |t, _| t.delegate_mut().build_on_threads_from(super::build::THREAD_FROM));
+        let filter = open(cx);
+        assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)), "a short list: counted right away");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().thread_counts), 1);
     }
 
     /// A click on a column's title sorts by it (again: the other way round);

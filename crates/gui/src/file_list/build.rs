@@ -84,9 +84,12 @@ impl Recipe {
         }
         // Sorted by what photos tell: all of them are to be read (what is
         // known sorts now; the window asks for the others, see `take`).
+        // Filtered by what they tell: all before the filter (one not read
+        // yet is left out until it is).
         let mut photos_wanted = Vec::new();
-        if self.sort.col.is_photo() {
-            for &node in &entries {
+        let filtered_by_photos = self.value_filters.keys().any(|col| col.is_photo());
+        if self.sort.col.is_photo() || filtered_by_photos {
+            for &node in if filtered_by_photos { &unfiltered } else { &entries } {
                 let (path, modified) = (tree.path(node), tree.node(node).modified);
                 if photos::unknown(&path, modified) {
                     photos_wanted.push((path, modified));
@@ -257,7 +260,7 @@ impl FileList {
         self.anchor = self.anchor.map(follow);
         let recipe = self.recipe();
         // Sorted by what photos tell: as known now (a thread too).
-        if recipe.sort.col.is_photo() {
+        if recipe.sort.col.is_photo() || recipe.value_filters.keys().any(|col| col.is_photo()) {
             self.photo_generation = photos::generation();
         }
         if self.builder.is_none() || recipe.size(&tree) < self.thread_from {
