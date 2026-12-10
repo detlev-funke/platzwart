@@ -61,6 +61,28 @@ pub fn drives() -> Vec<DriveInfo> {
     platform::drives()
 }
 
+/// Whether all of `sources` are on the drive `dest` is on – what decides
+/// whether a drop moves (same drive) or copies (another). On Windows by
+/// the drive the path names (`C:`, `\\server\share`), as Explorer does. On
+/// Linux and macOS every path starts at `/`, so the file system each is on
+/// decides, as for Finder and GNOME Files: a stick in /media or /Volumes, a
+/// network share, a /home of its own are drives of their own. There one
+/// `stat` each, perhaps on the network: call it off the UI thread. What
+/// cannot be asked counts as another drive – a copy loses nothing.
+pub fn same_drive(sources: &[PathBuf], dest: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let Ok(there) = fs::metadata(dest) else { return false };
+        // A link itself is where its folder is: that is what a move renames.
+        sources.iter().all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.dev() == there.dev()))
+    }
+    #[cfg(not(unix))]
+    {
+        sources.iter().all(|p| p.components().next() == dest.components().next())
+    }
+}
+
 /// The computers network drives are connected to (`nas` for `Z:` on
 /// `\\NAS\Daten`), in lower case – also of those remembered but not
 /// connected right now. Asks only the local connection list, never the
@@ -714,6 +736,26 @@ mod tests {
         assert_eq!(root.root, Path::new("/"));
         let (total, free) = (root.total.expect("its size"), root.free.expect("what is free"));
         assert!(total > 0 && free <= total, "{free} of {total}");
+    }
+
+    /// A file and a folder beside it are on one drive; another drive is
+    /// not (Windows: a share; Linux and macOS: /dev, a file system of its
+    /// own on both), and there what is not there counts as another drive.
+    #[test]
+    fn same_drive_or_another() {
+        let dir = std::env::temp_dir().join(format!("platzwart-same-drive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("ziel")).unwrap();
+        fs::write(dir.join("a.txt"), "a").unwrap();
+        let a = [dir.join("a.txt")];
+        assert!(same_drive(&a, &dir.join("ziel")));
+        let elsewhere = if cfg!(windows) { PathBuf::from(r"\\server\share\ziel") } else { PathBuf::from("/dev") };
+        assert!(!same_drive(&a, &elsewhere));
+        if cfg!(unix) {
+            assert!(!same_drive(&[dir.join("a.txt"), dir.join("weg.txt")], &dir.join("ziel")));
+            assert!(!same_drive(&a, &dir.join("weg")));
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

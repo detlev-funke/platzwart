@@ -447,6 +447,12 @@ in the file properties of `platzwart.exe`.
 
 ### Fixed
 
+- **Linux and macOS: a drop from another drive copies.** Files dropped on
+  a folder from a USB stick, a network share or another disk were moved,
+  as if they were on the same drive – there every path starts at `/`,
+  and only that was compared. Now the file system each is on decides,
+  as in Finder and GNOME Files: another one copies, the same one moves.
+  Ctrl still copies, Shift still moves. On Windows nothing changes.
 - **The checks pass on Linux, macOS and GitHub's Windows too:** their
   first run failed on all three. On Linux one test watched `/` with
   everything below it – a watch for every folder of the system – and the

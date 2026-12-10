@@ -385,7 +385,8 @@ impl Platzwart {
     }
 
     /// Explorer's rule: same drive moves, another drive copies; Ctrl forces
-    /// copy, Shift forces move.
+    /// copy, Shift forces move. Which drive each is on is asked on a thread
+    /// (on Linux and macOS the disk – see `browse::same_drive`).
     pub(super) fn dropped(&mut self, target: DropTarget, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let DropTarget::Folder(dest) = target;
@@ -396,15 +397,25 @@ impl Platzwart {
             return;
         }
         let modifiers = window.modifiers();
-        let same_drive = paths.iter().all(|p| p.components().next() == dest_path.components().next());
-        let op = if modifiers.control {
-            FileOp::Copy
-        } else if modifiers.shift || same_drive {
-            FileOp::Move
-        } else {
-            FileOp::Copy
-        };
-        self.transfer(op, paths, None, dest, false, cx);
+        if modifiers.control || modifiers.shift {
+            let op = if modifiers.control { FileOp::Copy } else { FileOp::Move };
+            return self.transfer(op, paths, None, dest, false, cx);
+        }
+        let same_drive = cx.background_executor().spawn({
+            let (paths, dest_path) = (paths.clone(), dest_path.clone());
+            async move { platzwart_core::browse::same_drive(&paths, &dest_path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let op = if same_drive.await { FileOp::Move } else { FileOp::Copy };
+            this.update(cx, |this, cx| {
+                // Unless the folder went meanwhile.
+                if this.tree.as_ref().is_some_and(|tree| tree.borrow().path(dest) == dest_path) {
+                    this.transfer(op, paths, None, dest, false, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Renames in place in the active list, if `node` is in it – `fresh`:

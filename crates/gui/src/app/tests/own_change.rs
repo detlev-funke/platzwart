@@ -368,6 +368,24 @@ fn an_undo_that_fails_stays(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Dropped on a folder of the same drive with nothing held down: moved
+/// there, not copied – which drive it is, asked on a thread – and the move
+/// can be undone.
+#[gpui_kit::test]
+fn a_drop_on_the_same_drive_moves(cx: &mut TestAppContext) {
+    let (app, mut cx, root) = app_on(cx, "change-drop", &["Unter"], &["a.txt", "b.txt"]);
+    let cx = &mut cx;
+    let unter = app.read_with(cx, |app, _| app.tree.clone().unwrap().whole().find_path(&root.join("Unter")).unwrap());
+    let dropped = vec![root.join("a.txt")];
+    app.update_in(cx, |app, window, cx| app.dropped(crate::model::DropTarget::Folder(unter), dropped, window, cx));
+
+    until(&app, cx, &["Unter", "b.txt"], "moved, not copied", |_| root.join("Unter/a.txt").is_file() && !root.join("a.txt").exists());
+    until(&app, cx, &["Unter", "b.txt"], "the folder dropped on is selected", |cx| shown(&app, cx, true) == ["Unter"]);
+    let undo = app.update(cx, |app, _| app.history.pop());
+    assert!(matches!(undo, Some((_, crate::undo::Entry::Moved(_)))), "a move to undo");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Back to another drive (here: the same, through the same way): the
 /// shell moves it, in the background; what went back is selected, and
 /// what did not stays to be undone again.
