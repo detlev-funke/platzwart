@@ -8,7 +8,8 @@
 //! Del moves to the Recycle Bin (Ctrl+Z brings it back) – the question
 //! offers "Delete for good" too, on the left –, Shift+Del deletes for good.
 //! The main action is marked at first; ← and → mark another button, Enter
-//! does the marked one, Esc leaves everything as it is.
+//! (or Shift+Enter, Shift still held from Shift+Del) does the marked one,
+//! Esc leaves everything as it is.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -504,6 +505,33 @@ mod tests {
         assert_eq!((focused[0], done), (Some(1), Some(true)));
         let (focused, done) = answer(cx, erase, &["left", "enter"]);
         assert_eq!((focused[1], done), (Some(0), None));
+    }
+
+    /// Shift+Enter does what Enter does – who deletes for good with
+    /// Shift+Del often still holds Shift: the marked button, also one marked
+    /// with ← or Tab. Alt+Enter is no Enter: the question stays.
+    #[gpui_kit::test]
+    fn shift_enter_does_what_is_marked(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        // For good (Shift+Del): [Cancel] [for good].
+        let erase = Question { erase: true, ..sample() };
+        let (focused, done) = answer(cx, erase.clone(), &["shift-enter"]);
+        assert_eq!((focused[0], done), (Some(1), Some(true)), "deleted for good");
+        let (focused, done) = answer(cx, erase.clone(), &["left", "shift-enter"]);
+        assert_eq!((focused[1], done), (Some(0), None), "Cancel marked: nothing goes");
+        let (focused, done) = answer(cx, erase.clone(), &["tab", "shift-enter"]);
+        assert_eq!((focused[1], done), (Some(0), None), "Tab to Cancel: nothing goes");
+        let (focused, done) = answer(cx, erase.clone(), &["alt-enter", "escape"]);
+        assert_eq!((focused[1], done), (Some(1), None), "Alt+Enter: nothing goes");
+
+        // To the Recycle Bin: [for good] … [Cancel] [Recycle Bin].
+        let (focused, done) = answer(cx, sample(), &["shift-enter"]);
+        assert_eq!((focused[0], done), (Some(2), Some(false)), "to the Recycle Bin");
+        let (focused, done) = answer(cx, sample(), &["left", "shift-enter"]);
+        assert_eq!((focused[1], done), (Some(1), None), "Cancel marked: nothing goes");
+        let (focused, done) = answer(cx, sample(), &["left", "left", "shift-enter"]);
+        assert_eq!((focused[2], done), (Some(0), Some(true)), "for good, as marked");
     }
 
     /// A click on "Delete for good" in the question about the Recycle Bin

@@ -180,6 +180,12 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- **Shift+Enter in a dialog is Enter:** It does the button that is marked
+  – the main action, or the one marked with ←, → or Tab. Who deletes for
+  good with Shift+Del often still holds Shift for the Enter after it;
+  until now nothing happened then. In a one-line text field it does the
+  main action, as Enter does; a text area keeps Shift+Enter as its line
+  break.
 - **The index can be read by threads:** Long work on it – searching,
   sorting, counting – can run beside the window instead of in it. While
   such a thread reads, what scans and other programs changed waits a

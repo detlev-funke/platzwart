@@ -4,7 +4,8 @@
 //! focus in the field, where Enter does the main action too, as in Windows'
 //! dialogs. ← and → (and Tab) give the focus to another button, which then
 //! is the active one; Enter or Space does it. A click runs a button
-//! directly; Esc closes the dialog.
+//! directly; Esc closes the dialog. Shift+Enter is Enter here – except in a
+//! text area, where it breaks the line.
 //!
 //! Without this a dialog's Enter did "OK" while the focus ring could sit on
 //! "Cancel" – what was marked and what happened differed.
@@ -117,6 +118,7 @@ impl Choices {
     }
 
     fn make(choices: Vec<Choice>, main: usize, take_focus: bool, cx: &mut App) -> Rc<Self> {
+        bind_shift_enter(cx);
         let focus = choices.iter().map(|_| cx.focus_handle()).collect();
         let main = main.min(choices.len().saturating_sub(1));
         Rc::new(Self { choices, focus, main, take_focus, built: Cell::new(false) })
@@ -224,6 +226,21 @@ impl Choices {
             false
         }
     }
+}
+
+/// Shift+Enter in a dialog does what Enter does: who deletes for good with
+/// Shift+Del often still holds Shift for the Enter after it. Bound as Enter
+/// is (`Confirm` in the dialog), so it reaches the active button. A text
+/// area keeps Shift+Enter as its line break – its own binding lies deeper
+/// and comes first –, a one-line field passes it on, as it passes Enter.
+fn bind_shift_enter(cx: &mut App) {
+    struct Bound;
+    impl Global for Bound {}
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    cx.bind_keys([KeyBinding::new("shift-enter", Confirm { secondary: false }, Some("Dialog"))]);
 }
 
 /// A dialog with [`Choices`] as its buttons – call in the dialog's builder.
@@ -458,6 +475,40 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(done.get() && !dialog_open(cx));
+    }
+
+    /// Shift+Enter is Enter: in a one-line field the main action. In a
+    /// text area it stays a line break, and the dialog stays open.
+    #[gpui_kit::test]
+    fn shift_enter_is_enter_but_breaks_lines_in_a_text_area(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::{Textarea, TextareaState};
+        let cx = &mut open(cx);
+        let (_, done) = ask_name(cx);
+        cx.simulate_input("neu");
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        assert_eq!(done.get(), 1, "in the field: the main action");
+        assert!(!dialog_open(cx), "and closed");
+
+        let done = Rc::new(Cell::new(0));
+        let count = done.clone();
+        let area = cx.update(|window, cx| {
+            let area = cx.new(|cx| TextareaState::new(window, cx));
+            let ok = Choice::new("OK", Kind::Plain, move |_, _| count.set(count.get() + 1));
+            let choices = Choices::beside_input(vec![Choice::cancel("Cancel"), ok], 1, cx);
+            let field = area.clone();
+            window.open_dialog(cx, move |dialog, window, cx| dialog.child(Textarea::new(&field)).choices(&choices, window, cx));
+            window.focus(&area.focus_handle(cx), cx);
+            area
+        });
+        cx.run_until_parked();
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("b");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| area.read(cx).value().to_string()), "a\nb", "a line break");
+        assert!(dialog_open(cx), "the dialog stays");
+        assert_eq!(done.get(), 0, "OK not done");
     }
 
     /// From the field Tab goes to the buttons; the one it reaches is what
