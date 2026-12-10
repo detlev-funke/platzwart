@@ -6,7 +6,7 @@
 //! Connecting asks what it needs: whether to trust an unknown host (its
 //! key's fingerprint), a password, a key's passphrase.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +26,7 @@ use platzwart_remote::{Credentials, Entry, Error, Profile, Session, join, known_
 use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::model::{DragEntries, DragPreview};
 use crate::type_ahead::TypeAhead;
+use crate::value_filter::{self, Chosen, Popup};
 
 mod keys;
 mod marquee;
@@ -61,6 +62,14 @@ pub struct RemotePanel {
     typing: TypeAhead,
     /// What the list is sorted by (folders first either way).
     sort: Sort,
+    /// The values each filtered column is narrowed to (see `value_filter`);
+    /// they stay from folder to folder, as in the Files panel.
+    filters: HashMap<SortBy, HashSet<String>>,
+    /// The folder or the search hits the filters let through (`None`: not
+    /// filtered); `shown` gives it.
+    filtered: Option<Vec<Entry>>,
+    /// The value filter open, if any.
+    value_popup: Option<Popup<SortBy>>,
     /// The folders left, the latest last (Back goes there).
     back: Vec<String>,
     /// The folders gone back from (Forward goes there).
@@ -105,6 +114,7 @@ impl RemotePanel {
                     let text = input.read(cx).value().trim().to_string();
                     if text.is_empty() {
                         this.hits = None;
+                        this.refilter();
                         cx.notify();
                     } else {
                         this.run_search(text, cx);
@@ -125,6 +135,9 @@ impl RemotePanel {
             cursor: None,
             typing: TypeAhead::default(),
             sort: Sort::default(),
+            filters: HashMap::new(),
+            filtered: None,
+            value_popup: None,
             back: Vec::new(),
             forward: Vec::new(),
             address,
@@ -299,6 +312,7 @@ impl RemotePanel {
         self.path = path;
         self.entries = entries;
         self.hits = None;
+        self.refilter();
         self.selected.clear();
         self.anchor = None;
         self.cursor = None;
@@ -336,6 +350,7 @@ impl RemotePanel {
             (this.anchor, this.cursor) = (None, None);
             sort_entries(&mut hits, this.sort, true);
             this.hits = Some(hits);
+            this.refilter();
             cx.notify();
         });
     }
@@ -394,9 +409,68 @@ impl RemotePanel {
         cx.notify();
     }
 
-    /// What the list shows: search hits or the folder.
+    /// What the list shows: search hits or the folder – what the value
+    /// filters let through.
     fn shown(&self) -> &[Entry] {
+        self.filtered.as_deref().or(self.hits.as_deref()).unwrap_or(&self.entries)
+    }
+
+    /// The hits or the folder, before the value filters.
+    fn listed(&self) -> &[Entry] {
         self.hits.as_deref().unwrap_or(&self.entries)
+    }
+
+    /// Filters the hits or the folder anew (they or the filters changed).
+    fn refilter(&mut self) {
+        self.filtered = (!self.filters.is_empty()).then(|| {
+            let today = chrono::Local::now().date_naive();
+            self.listed().iter().filter(|e| passes(e, &self.filters, today)).cloned().collect()
+        });
+    }
+
+    /// How many the value filters let through, of how many (`None`: not
+    /// filtered).
+    fn filtered_counts(&self) -> Option<(usize, usize)> {
+        self.filtered.as_ref().map(|shown| (shown.len(), self.listed().len()))
+    }
+
+    fn set_filter(&mut self, by: SortBy, chosen: Chosen, cx: &mut Context<Self>) {
+        match chosen {
+            Some(chosen) => self.filters.insert(by, chosen),
+            None => self.filters.remove(&by),
+        };
+        self.refilter();
+        cx.notify();
+    }
+
+    /// Opens the value filter of column `by` at `at`: open at once, the
+    /// values of what the other columns' filters let through counted – on a
+    /// thread for many entries.
+    fn open_value_filter(&mut self, by: SortBy, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        fn slot(panel: &mut RemotePanel) -> &mut Option<Popup<SortBy>> {
+            &mut panel.value_popup
+        }
+        let chosen = self.filters.get(&by).cloned();
+        let apply = |panel: &mut Self, by, chosen, cx: &mut Context<Self>| panel.set_filter(by, chosen, cx);
+        let mut popup = Popup::open(by, by.title(), chosen, at, slot, apply, window, cx);
+        let entries = self.listed().to_vec();
+        let mut others = self.filters.clone();
+        others.remove(&by);
+        let on_thread = entries.len() >= value_filter::THREAD_FROM;
+        let count = move || {
+            let today = chrono::Local::now().date_naive();
+            let passing = entries.iter().filter(|e| passes(e, &others, today));
+            value_filter::count(passing.map(|e| value_of(e, by, today)))
+        };
+        popup.count(on_thread, count, |counts| counts, cx);
+        self.value_popup = Some(popup);
+        cx.notify();
+    }
+
+    /// Whether a column's value filter is open (tests).
+    #[cfg(test)]
+    fn value_filter(&self) -> Option<Entity<value_filter::ValueFilter>> {
+        self.value_popup.as_ref().map(|popup| popup.filter().clone())
     }
 
     /// Where the entry at `path` is in the list.
@@ -784,6 +858,7 @@ impl RemotePanel {
         if let Some(hits) = self.hits.as_mut() {
             sort_entries(hits, self.sort, true);
         }
+        self.refilter();
         if let Some(ix) = self.cursor.as_deref().and_then(|c| self.index_of(c)) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
         }
@@ -791,25 +866,38 @@ impl RemotePanel {
     }
 
     /// The column titles above the rows: a click sorts by the column, the
-    /// next one the other way round; an arrow beside the one sorted by.
+    /// next one the other way round; an arrow beside the one sorted by. A
+    /// right-click opens the column's value filter; a funnel marks a
+    /// filtered one.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let sort = self.sort;
-        let title = |by: SortBy, label: &'static str, id: &'static str| {
+        let open = self.value_popup.as_ref().map(|popup| popup.key);
+        let title = |by: SortBy, id: &'static str| {
             let arrow = (sort.by == by).then(|| Icon::new(if sort.descending { IconName::ChevronDown } else { IconName::ChevronUp }).xsmall());
+            let funnel = self.filters.contains_key(&by).then(|| Icon::new(IconName::Funnel).xsmall().text_color(theme.primary));
             h_flex()
                 .id(id)
                 .debug_selector(move || id.to_string())
                 .gap_1()
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme.foreground))
-                .child(label)
+                .when(open == Some(by), |this| this.text_color(theme.primary))
+                .child(by.title())
                 .children(arrow)
+                .children(funnel)
                 .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_value_filter(by, event.position, window, cx);
+                    }),
+                )
         };
-        let name = title(SortBy::Name, tr!("Name"), "remote-sort-name");
-        let size = title(SortBy::Size, tr!("Size"), "remote-sort-size");
-        let modified = title(SortBy::Modified, tr!("Date modified"), "remote-sort-modified");
+        let name = title(SortBy::Name, "remote-sort-name");
+        let size = title(SortBy::Size, "remote-sort-size");
+        let modified = title(SortBy::Modified, "remote-sort-modified");
         // Lined up with the rows (their padding and frame).
         h_flex()
             .w_full()
@@ -986,6 +1074,11 @@ impl Render for RemotePanel {
             }
         };
         let status = self.busy.clone().or_else(|| self.status.clone()).unwrap_or_default();
+        // Filtered by a column's values: how many are shown.
+        let status = match self.filtered_counts().filter(|_| self.busy.is_none()) {
+            Some((shown, total)) => format!("{status} · {}", tr!("{n} of {total} shown", n = shown, total = total)),
+            None => status,
+        };
         // The rubber band, over everything.
         let band = self.band().map(|bounds| {
             deferred(
@@ -1050,6 +1143,8 @@ impl Render for RemotePanel {
                     .child(status),
             )
             .children(band)
+            // A column's value filter, over everything.
+            .children(self.value_popup.as_ref().map(|popup| popup.render()))
     }
 }
 
@@ -1160,11 +1255,38 @@ enum Visit {
 }
 
 /// A column of the remote list.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum SortBy {
     Name,
     Size,
     Modified,
+}
+
+impl SortBy {
+    fn title(self) -> &'static str {
+        match self {
+            SortBy::Name => tr!("Name"),
+            SortBy::Size => tr!("Size"),
+            SortBy::Modified => tr!("Date modified"),
+        }
+    }
+}
+
+/// What column `by`'s value filter compares: names by their first letter,
+/// sizes in ranges (a folder's, not shown, as "–"), dates in Explorer's
+/// groups.
+fn value_of(entry: &Entry, by: SortBy, today: chrono::NaiveDate) -> String {
+    match by {
+        SortBy::Name => value_filter::first_letter(&entry.name),
+        SortBy::Size if entry.is_dir => value_filter::or_dash(""),
+        SortBy::Size => value_filter::size_bucket(entry.size),
+        SortBy::Modified => crate::model::DateGroup::of(entry.modified, today).label().to_string(),
+    }
+}
+
+/// Whether `entry` has one of the values chosen for each column filtered.
+fn passes(entry: &Entry, filters: &HashMap<SortBy, HashSet<String>>, today: chrono::NaiveDate) -> bool {
+    filters.iter().all(|(&by, chosen)| chosen.contains(&value_of(entry, by, today)))
 }
 
 /// What the remote list is sorted by, which way.
@@ -1627,6 +1749,112 @@ mod tests {
         panel.update(cx, |p, cx| p.refresh(cx));
         assert!(ready(&panel, cx));
         assert_eq!(names(cx), ["docs", "liesmich.txt", "a.txt", "z.txt"], "read again: sorted the same");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A right-click on a column's title opens its value filter – here the
+    /// sizes, in ranges, with how many entries have each. Each range checked
+    /// narrows the list at once, several at once; the sort goes on within
+    /// it, the folder read again stays filtered, the status says how many
+    /// are shown. While the filter is open, letters go into its search –
+    /// the list does not jump –, Escape gives the keys back to the list;
+    /// "Show all" lifts it.
+    #[gpui_kit::test]
+    fn the_value_filter_narrows_the_list(cx: &mut TestAppContext) {
+        use crate::value_filter::size_bucket;
+        use gpui_kit::{MouseButton, px, size};
+        let (panel, mut cx, dir, root) = on_test_server(cx, "value-filter");
+        let cx = &mut cx;
+        for (name, len) in [("a.txt", 100), ("bild.png", 2_000_000)] {
+            std::fs::File::create(root.join(name)).unwrap().set_len(len).unwrap();
+        }
+        cx.simulate_resize(size(px(800.), px(500.)));
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        let names = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.shown_folder().1);
+        assert_eq!(names(cx), ["docs", "a.txt", "bild.png", "liesmich.txt"]);
+
+        let title = cx.debug_bounds("remote-sort-size").expect("the title drawn");
+        cx.simulate_mouse_down(title.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(title.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let filter = panel.read_with(cx, |p, _| p.value_filter()).expect("open");
+        let mut expected = vec![(size_bucket(5), 2), (size_bucket(2_000_000), 1), ("–".to_string(), 1)];
+        expected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let shown = filter.read_with(cx, |f, cx| f.shown(cx));
+        assert_eq!(shown, expected);
+        let row_of = |value: &str| shown.iter().position(|(v, _)| v == value).unwrap();
+
+        cx.simulate_input("l");
+        assert_eq!(panel.read_with(cx, |p, _| p.cursor.clone()), None, "the list did not jump to liesmich.txt");
+        cx.simulate_keystrokes("backspace");
+
+        let click = |cx: &mut VisualTestContext, selector: String| {
+            let bounds = cx.debug_bounds(selector.clone().leak()).unwrap_or_else(|| panic!("{selector} drawn"));
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        click(cx, format!("value-filter-row-{}", row_of(&size_bucket(5))));
+        assert_eq!(names(cx), ["a.txt", "liesmich.txt"], "live");
+        click(cx, format!("value-filter-row-{}", row_of(&size_bucket(2_000_000))));
+        assert_eq!(names(cx), ["a.txt", "bild.png", "liesmich.txt"], "two ranges");
+        assert_eq!(panel.read_with(cx, |p, _| p.filtered_counts()), Some((3, 4)));
+
+        cx.simulate_keystrokes("escape");
+        assert!(panel.read_with(cx, |p, _| p.value_filter().is_none()), "closed");
+        let focused = cx.update(|window, cx| panel.read(cx).focus_handle(cx).is_focused(window));
+        assert!(focused, "the keys back with the list");
+        cx.simulate_keystrokes("l");
+        assert_eq!(panel.read_with(cx, |p, _| p.selected_names()), ["liesmich.txt"], "letters jump again");
+
+        let sort = cx.debug_bounds("remote-sort-name").expect("the title drawn");
+        cx.simulate_click(sort.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(names(cx), ["liesmich.txt", "bild.png", "a.txt"], "sorted within the filter");
+        panel.update(cx, |p, cx| p.refresh(cx));
+        assert!(ready(&panel, cx));
+        assert_eq!(names(cx), ["liesmich.txt", "bild.png", "a.txt"], "read again: still filtered");
+
+        cx.simulate_mouse_down(title.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(title.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        click(cx, "value-filter-show-all".to_string());
+        assert_eq!(names(cx).len(), 4);
+        assert_eq!(panel.read_with(cx, |p, _| p.filtered_counts()), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Many entries' values are counted on a thread ("Loading …"
+    /// meanwhile), a few right away; dates in Explorer's groups.
+    #[gpui_kit::test]
+    fn many_entries_are_counted_on_a_thread(cx: &mut TestAppContext) {
+        use super::SortBy;
+        use gpui_kit::{point, px};
+        let (panel, mut cx, dir, _) = on_test_server(cx, "value-count");
+        let cx = &mut cx;
+        let entry = |n: usize| platzwart_remote::Entry {
+            name: format!("teil{n}.dat"),
+            path: format!("/viele/teil{n}.dat"),
+            is_dir: false,
+            size: 10,
+            modified: 0,
+        };
+        let many = crate::value_filter::THREAD_FROM;
+        panel.update(cx, |p, cx| p.show_dir("/viele".into(), (0..many).map(entry).collect(), cx));
+        let open = |cx: &mut VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| p.open_value_filter(SortBy::Modified, point(px(40.), px(10.)), window, cx));
+            panel.read_with(cx, |p, _| p.value_filter()).expect("open at once")
+        };
+        let filter = open(cx);
+        assert!(filter.read_with(cx, |f, cx| f.is_counting(cx)), "counting on a thread");
+        cx.run_until_parked();
+        let unknown = crate::model::DateGroup::Unknown.label().to_string();
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [(unknown.clone(), many)]);
+
+        panel.update(cx, |p, cx| p.show_dir("/wenige".into(), (0..3).map(entry).collect(), cx));
+        let filter = open(cx);
+        assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)), "a few: counted right away");
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [(unknown, 3)]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

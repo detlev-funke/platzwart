@@ -106,6 +106,7 @@ impl RemotePanel {
                 if self.hits.is_some() {
                     // The folder again, the search field emptied.
                     self.hits = None;
+                    self.refilter();
                     (self.anchor, self.cursor) = (None, None);
                     self.selected.clear();
                     self.search.update(cx, |input, cx| input.set_value("", window, cx));

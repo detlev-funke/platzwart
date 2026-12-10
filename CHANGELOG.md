@@ -201,6 +201,13 @@ in the file properties of `platzwart.exe`.
   cannot be. The filter stays while the rule is typed; other entries start
   without. The line below the table says how many rows are shown;
   renaming still takes all entries.
+- **The remote panel filters by its columns' values:** A right-click on
+  "Name", "Size" or "Date modified" above a host's list opens the same
+  table of values – names by their first letter, sizes in ranges, dates
+  in Explorer's groups ("Today", "Last week" …). The list follows each
+  check at once, the folder or the search hits alike; the filter stays
+  from folder to folder, as in the Files panel, and the status line says
+  how many entries are shown. Long lists are counted on a thread.
 
 ### Changed
 
