@@ -194,6 +194,13 @@ in the file properties of `platzwart.exe`.
   first letter, sizes in ranges. The line above the table says how many
   entries of how many are shown. A long archive's values are counted on a
   thread.
+- **"Rename many" filters its table by the columns' values:** A
+  right-click on a column's title – current name, new name, folder,
+  status – opens the same table of values: with the status chosen, say,
+  only the entries that will be renamed are listed, or only those that
+  cannot be. The filter stays while the rule is typed; other entries start
+  without. The line below the table says how many rows are shown;
+  renaming still takes all entries.
 
 ### Changed
 

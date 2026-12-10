@@ -17,7 +17,9 @@
 //! Without a selection the panel takes the files the list shows (the
 //! matches of a search, say) and follows them while in the preview.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,6 +30,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::rename::{self, Applied, Options, Planned, Rule, RuleError, Status};
+
+use crate::value_filter::{self, Chosen, Popup};
 
 dock_panel!(RenamePanel, "rename", tr!("Rename many"));
 
@@ -129,6 +133,8 @@ impl RenamePanel {
             return;
         }
         self.entries = entries;
+        // Other entries: their own filters.
+        self.table.update(cx, |table, _| table.delegate_mut().clear_filters());
         self.replan(cx);
     }
 
@@ -386,12 +392,62 @@ struct PreviewRow {
 /// The table's columns: current name, new name, folder, status.
 const COLUMNS: usize = 4;
 
+/// What each column's value filter compares: the names by their first
+/// letter, an empty folder or status as "–".
+fn values_of(row: &PreviewRow) -> [String; COLUMNS] {
+    [
+        value_filter::first_letter(&row.old),
+        value_filter::first_letter(&row.new),
+        value_filter::or_dash(row.folder.as_str()),
+        value_filter::or_dash(row.status.text()),
+    ]
+}
+
+/// Whether a row's values hold one of those chosen for each column filtered.
+fn passes(values: &[String; COLUMNS], filters: &HashMap<usize, HashSet<String>>) -> bool {
+    filters.iter().all(|(&col, chosen)| chosen.contains(&values[col]))
+}
+
+/// Opens the value filter of column `col` at `at`: open at once, the values
+/// of the rows the other columns' filters let through counted – on a
+/// thread for many entries.
+fn open_filter(table: &mut TableState<Preview>, col: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<TableState<Preview>>) {
+    fn slot(table: &mut TableState<Preview>) -> &mut Option<Popup<usize>> {
+        &mut table.delegate_mut().popup
+    }
+    let preview = table.delegate();
+    let chosen = preview.filters.get(&col).cloned();
+    let values = preview.values.clone();
+    let mut others = preview.filters.clone();
+    others.remove(&col);
+    let apply = |table: &mut TableState<Preview>, col, chosen, cx: &mut Context<TableState<Preview>>| {
+        table.delegate_mut().set_filter(col, chosen);
+        table.refresh(cx);
+        cx.notify();
+    };
+    let mut popup = Popup::open(col, Preview::title(col), chosen, at, slot, apply, window, cx);
+    let on_thread = values.len() >= value_filter::THREAD_FROM;
+    let count = move || value_filter::count(values.iter().filter(|row| passes(row, &others)).map(|row| row[col].clone()));
+    popup.count(on_thread, count, |counts| counts, cx);
+    table.delegate_mut().popup = Some(popup);
+    cx.notify();
+}
+
 /// The table under the rule: like the Files panel's, a column's border drags
-/// it wider and a click on its title sorts by it.
+/// it wider and a click on its title sorts by it; a right-click on a title
+/// opens the column's value filter.
 #[derive(Default)]
 struct Preview {
     rows: Vec<PreviewRow>,
-    /// Indexes into `rows`, in the order shown.
+    /// Each row's values, as the value filters compare them (shared with
+    /// the thread that counts them).
+    values: Arc<Vec<[String; COLUMNS]>>,
+    /// The values each filtered column is narrowed to; they stay while the
+    /// rule is typed, new entries start without.
+    filters: HashMap<usize, HashSet<String>>,
+    /// The value filter open, if any.
+    popup: Option<Popup<usize>>,
+    /// Indexes into `rows`, in the order shown – those the filters let through.
     order: Vec<usize>,
     /// Sorted by this column (and whether the other way round); none: in
     /// the entries' own order, the one [#] numbers them in.
@@ -404,8 +460,30 @@ struct Preview {
 
 impl Preview {
     fn set_rows(&mut self, rows: Vec<PreviewRow>) {
+        self.values = Arc::new(rows.iter().map(values_of).collect());
         self.rows = rows;
         self.sort_rows();
+    }
+
+    /// Other entries: no column filtered any more.
+    fn clear_filters(&mut self) {
+        self.filters.clear();
+        self.popup = None;
+        self.sort_rows();
+    }
+
+    fn set_filter(&mut self, col: usize, chosen: Chosen) {
+        match chosen {
+            Some(chosen) => self.filters.insert(col, chosen),
+            None => self.filters.remove(&col),
+        };
+        self.sort_rows();
+    }
+
+    /// How many rows the filters let through, of how many (`None`: not
+    /// filtered).
+    fn filtered(&self) -> Option<(usize, usize)> {
+        (!self.filters.is_empty()).then_some((self.order.len(), self.rows.len()))
     }
 
     fn sort_rows(&mut self) {
@@ -420,6 +498,10 @@ impl Preview {
             let keys: Vec<_> = self.rows.iter().map(key).collect();
             // Stable both ways: equal rows keep the entries' order.
             order.sort_by(|&a, &b| if descending { keys[b].cmp(&keys[a]) } else { keys[a].cmp(&keys[b]) });
+        }
+        if !self.filters.is_empty() {
+            let values = &self.values;
+            order.retain(|&ix| values.get(ix).is_some_and(|row| passes(row, &self.filters)));
         }
         self.order = order;
     }
@@ -480,19 +562,38 @@ impl TableDelegate for Preview {
         }
     }
 
-    /// The whole title sorts on click.
+    /// The whole title sorts on click; a right-click opens the column's
+    /// value filter. A filtered column shows a funnel.
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let filtered = self.filters.contains_key(&col_ix);
+        let open = self.popup.as_ref().is_some_and(|popup| popup.key == col_ix);
+        let primary = cx.theme().primary;
         h_flex()
             .id(("rename-head", col_ix))
             .debug_selector(move || format!("rename-head-{col_ix}"))
             .size_full()
+            .gap_1()
             .cursor_pointer()
+            .when(open, |this| this.text_color(primary))
             .child(Self::title(col_ix))
+            .when(filtered, |this| this.child(Icon::new(IconName::Funnel).xsmall().text_color(primary)))
             .on_click(cx.listener(move |table, _: &ClickEvent, _, cx| {
                 table.delegate_mut().sort_by(col_ix);
                 table.refresh(cx);
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    open_filter(table, col_ix, event.position, window, cx);
+                }),
+            )
+    }
+
+    /// The value filter open, over everything.
+    fn render_header(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        div().id("header").children(self.popup.as_ref().map(|popup| popup.render()))
     }
 
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
@@ -656,6 +757,11 @@ impl Render for RenamePanel {
             }
         };
 
+        // Filtered by a column's values: how many rows are shown.
+        let summary = match self.table.read(cx).delegate().filtered() {
+            Some((shown, total)) => format!("{summary} · {}", tr!("{n} of {total} shown", n = shown, total = total)),
+            None => summary,
+        };
         let editing = matches!(self.stage, Stage::Preview);
         v_flex()
             .size_full()
@@ -760,6 +866,100 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A right-click on a column's title opens its value filter – here the
+    /// status, with how many rows have each. Checked, the table shows only
+    /// those rows at once and the line below says how many; the filter
+    /// stays while the rule is typed on, other entries start without.
+    #[gpui_kit::test]
+    fn the_value_filter_narrows_the_rows(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = std::env::temp_dir().join(format!("platzwart-rename-filter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries = vec![dir.join("alt-a.txt"), dir.join("alt-b.txt"), dir.join("neu.txt")];
+        for entry in &entries {
+            std::fs::write(entry, "").unwrap();
+        }
+        let (panel, cx) = cx.add_window_view(RenamePanel::new);
+        panel.update_in(cx, |panel, window, cx| panel.set_entries(entries.clone(), window, cx));
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        cx.run_until_parked();
+        cx.simulate_input("alt-");
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |panel, _| panel.table.clone());
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            table.read_with(cx, |t, _| (0..t.delegate().order.len()).map(|row| t.delegate().text(row, 0)).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(cx), ["alt-a.txt", "alt-b.txt", "neu.txt"]);
+
+        let head = cx.debug_bounds("rename-head-3").expect("the status's title");
+        cx.simulate_mouse_down(head.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(head.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let filter = table.read_with(cx, |t, _| t.delegate().popup.as_ref().map(|p| p.filter().clone())).expect("open");
+        let renamed = tr!("will be renamed").to_string();
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [(renamed, 2), ("–".to_string(), 1)]);
+
+        let row = cx.debug_bounds("value-filter-row-1").expect("the unchanged ones");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["neu.txt"], "live");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().filtered()), Some((1, 3)));
+
+        cx.simulate_keystrokes("escape");
+        assert!(table.read_with(cx, |t, _| t.delegate().popup.is_none()), "closed");
+        // The rule changes no name any more: all unchanged, all shown.
+        panel.update_in(cx, |panel, window, cx| {
+            panel.find.update(cx, |input, cx| input.set_value("zzz", window, cx));
+            // Set by hand, the field tells no change.
+            panel.replan(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["alt-a.txt", "alt-b.txt", "neu.txt"], "the filter stays with the new rule");
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().filtered()), Some((3, 3)));
+
+        panel.update(cx, |panel, cx| panel.follow_entries(entries[..2].to_vec(), cx));
+        cx.run_until_parked();
+        assert_eq!(table.read_with(cx, |t, _| t.delegate().filtered()), None, "other entries: unfiltered");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Many rows' values are counted on a thread ("Loading …" meanwhile),
+    /// a few right away; names are offered by their first letter.
+    #[gpui_kit::test]
+    fn many_rows_are_counted_on_a_thread(cx: &mut TestAppContext) {
+        use super::{Preview, PreviewRow, RowStatus, open_filter};
+        use gpui_kit::component::table::{DataTable, TableState};
+        use gpui_kit::{AppContext as _, Entity, ParentElement as _, Styled as _};
+        struct Host(Entity<TableState<Preview>>);
+        impl gpui_kit::Render for Host {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+                gpui_kit::div().size_full().child(DataTable::new(&self.0))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let row = |n: usize| PreviewRow { old: format!("datei{n}.txt"), new: format!("bild{n}.txt"), folder: String::new(), status: RowStatus::Rename };
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(Preview::default(), window, cx));
+            table.update(cx, |t, _| t.delegate_mut().set_rows((0..crate::value_filter::THREAD_FROM).map(row).collect()));
+            Host(table)
+        });
+        cx.run_until_parked();
+        let table = host.read_with(cx, |h, _| h.0.clone());
+        let open = |cx: &mut gpui_kit::VisualTestContext, col: usize| {
+            table.update_in(cx, |t, window, cx| open_filter(t, col, point(px(40.), px(10.)), window, cx));
+            table.read_with(cx, |t, _| t.delegate().popup.as_ref().map(|p| p.filter().clone())).expect("open at once")
+        };
+        let filter = open(cx, 1);
+        assert!(filter.read_with(cx, |f, cx| f.is_counting(cx)), "counting on a thread");
+        cx.run_until_parked();
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [("B".to_string(), crate::value_filter::THREAD_FROM)]);
+
+        table.update(cx, |t, _| t.delegate_mut().set_rows((0..3).map(row).collect()));
+        let filter = open(cx, 0);
+        assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)), "a few: counted right away");
+        assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [("D".to_string(), 3)]);
     }
 
     /// A click on a column's title sorts by it, again the other way round,
