@@ -301,5 +301,10 @@
   "Binary file: its characters": "Binärdatei: ihre Zeichen",
   "Wrap lines": "Zeilen umbrechen",
   "Rendered": "Ansicht",
-  "Source": "Quelltext"
+  "Source": "Quelltext",
+  "{n} lines": "{n} Zeilen",
+  "{n} lines|one": "{n} Zeile",
+  "{n} rows selected": "{n} Zeilen ausgewählt",
+  "{n} rows selected|one": "{n} Zeile ausgewählt",
+  "Counting the lines … {percent} % ({lines} so far)": "Zeilen werden gezählt … {percent} % (bisher {lines})"
 }

@@ -51,6 +51,7 @@ use platzwart_shell::{PreviewPane, PreviewStatus};
 use crate::explorer_menu;
 use crate::archive_table::ArchiveTable;
 use crate::hex_view::HexView;
+use crate::line_view::{LineView, Source};
 
 pub enum PreviewEvent {
     /// In full screen an arrow key: the next (1) or previous (-1) file of the list.
@@ -249,8 +250,11 @@ struct TextInfo {
     line_ending: LineEnding,
 }
 
-/// A binary file shown as text: its first bytes, this many.
-const MAX_BINARY_TEXT: u64 = 256 * 1024;
+/// Text up to this size (and the size set) goes into the editor; larger
+/// text is shown in the line view – read-only, but whole.
+const MAX_EDIT: u64 = 8 * 1024 * 1024;
+/// How much of a file tells whether it is text.
+const SNIFF: u64 = 64 * 1024;
 /// Height of the strip above a previewer's native window, for the buttons
 /// at the top right (the window would cover them).
 const NATIVE_STRIP: f32 = 28.0;
@@ -285,6 +289,9 @@ enum Content {
     Archive(Rc<Contents>),
     /// The bytes, in hex (the view is made when first shown: it needs the window).
     Hex { path: PathBuf, len: u64, view: Option<Entity<HexView>> },
+    /// Text too large for the editor, or a binary file's characters: in
+    /// the line view (made when first shown).
+    Lines { source: Source, view: Option<Entity<LineView>> },
     /// Not readable.
     Other(PathBuf),
 }
@@ -466,7 +473,7 @@ impl PreviewPanel {
             cx.stop_propagation();
             return;
         }
-        let text = matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. });
+        let text = matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. } | Content::Lines { .. });
         match k.key.as_str() {
             "f" => self.set_fullscreen(!self.fullscreen, window, cx),
             "space" if !self.fullscreen => self.set_fullscreen(true, window, cx),
@@ -586,7 +593,7 @@ impl PreviewPanel {
 
     /// The content has a bar of its own at the top (the buttons are at its end).
     fn has_bar(&self) -> bool {
-        matches!(self.content, Content::Hex { .. } | Content::Text { .. })
+        matches!(self.content, Content::Hex { .. } | Content::Text { .. } | Content::Lines { .. })
     }
 
     /// The bar above text: its encoding (another can be chosen), how its
@@ -594,34 +601,11 @@ impl PreviewPanel {
     fn render_text_bar(&self, info: Option<TextInfo>, form: Option<Form>, rendered: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let mut items = Vec::new();
-        match info {
-            Some(info) => {
-                let weak = cx.entity().downgrade();
-                let current = info.encoding;
-                items.push(
-                    Button::new("preview-encoding")
-                        .debug_selector(|| "preview-encoding".into())
-                        .xsmall()
-                        .ghost()
-                        .label(current.name())
-                        .dropdown_caret(true)
-                        .tooltip(tr!("Read as another encoding"))
-                        .dropdown_menu(move |menu, _, _| {
-                            Encoding::choices().into_iter().fold(menu, |menu, encoding| {
-                                let weak = weak.clone();
-                                menu.item(PopupMenuItem::new(encoding.name()).checked(encoding == current).on_click(move |_, _, cx| {
-                                    weak.update(cx, |this, cx| this.set_encoding(encoding, cx)).ok();
-                                }))
-                            })
-                        })
-                        .into_any_element(),
-                );
-                if info.line_ending != LineEnding::None {
-                    items.push(div().debug_selector(|| "preview-line-ending".into()).text_color(muted).child(info.line_ending.name()).into_any_element());
-                }
+        if let Some(info) = info {
+            items.push(self.encoding_button(info.encoding, cx));
+            if info.line_ending != LineEnding::None {
+                items.push(line_ending_label(info.line_ending, muted));
             }
-            None if form.is_none() => items.push(div().text_color(muted).child(tr!("Binary file: its characters")).into_any_element()),
-            None => {}
         }
         // The editor (not what is rendered) wraps its lines or not.
         if !rendered || form.is_some_and(Form::is_code) {
@@ -638,6 +622,46 @@ impl PreviewPanel {
             );
         }
         self.render_bar(items, cx)
+    }
+
+    /// The bar above the line view: how its text is written – or that it
+    /// is a binary file's – and the buttons.
+    fn render_lines_bar(&self, view: &Entity<LineView>, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let mut items = Vec::new();
+        if let Content::Lines { source, .. } = &self.content {
+            if source.binary {
+                items.push(div().text_color(muted).child(tr!("Binary file: its characters")).into_any_element());
+            } else {
+                items.push(self.encoding_button(source.encoding, cx));
+                let ending = view.read(cx).line_ending();
+                if ending != LineEnding::None {
+                    items.push(line_ending_label(ending, muted));
+                }
+            }
+        }
+        self.render_bar(items, cx)
+    }
+
+    /// The encoding text is read as; another can be chosen (for the file shown).
+    fn encoding_button(&self, current: Encoding, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        Button::new("preview-encoding")
+            .debug_selector(|| "preview-encoding".into())
+            .xsmall()
+            .ghost()
+            .label(current.name())
+            .dropdown_caret(true)
+            .tooltip(tr!("Read as another encoding"))
+            .dropdown_menu(move |menu, _, _| {
+                Encoding::choices().into_iter().fold(menu, |menu, encoding| {
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(encoding.name()).checked(encoding == current).on_click(move |_, _, cx| {
+                        weak.update(cx, |this, cx| this.set_encoding(encoding, cx)).ok();
+                    }))
+                })
+            })
+            .into_any_element()
     }
 
     /// Preview, text, bytes: what of the file shown this preview shows.
@@ -956,6 +980,7 @@ impl PreviewPanel {
                     Found::Archive(contents) => Content::Archive(Rc::new(contents)),
                     Found::Picture(picture) => Content::Image(picture),
                     Found::Hex { len } => Content::Hex { path, len, view: None },
+                    Found::Lines { start, encoding, binary } => Content::Lines { source: Source { path, start, encoding, binary }, view: None },
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -1034,6 +1059,11 @@ impl PreviewPanel {
     }
 }
 
+/// How the lines of text end, in the bar above it.
+fn line_ending_label(ending: LineEnding, color: Hsla) -> AnyElement {
+    div().debug_selector(|| "preview-line-ending".into()).text_color(color).child(ending.name()).into_any_element()
+}
+
 fn ending(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
@@ -1052,6 +1082,9 @@ enum Found {
     Picture(PathBuf),
     /// None of these: its bytes, `len` of them.
     Hex { len: u64 },
+    /// Text for the line view, from `start`: too large for the editor, or
+    /// a binary file's characters.
+    Lines { start: u64, encoding: Encoding, binary: bool },
     /// Not readable.
     Nothing,
 }
@@ -1064,11 +1097,18 @@ fn find(path: &Path, native: bool, limit: u64, encoding: Option<Encoding>) -> Fo
     let previewer = native && PreviewPane::has_handler(path);
     let as_text = !NOT_TEXT.contains(&ending.as_str()) && !(previewer && RENDERED.contains(&ending.as_str()));
     let form = Form::of(path);
-    let limit = form.map_or(limit, |f| f.limit(limit));
-    if as_text && let Some((decoded, truncated)) = read_text(path, limit, encoding) {
-        let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
-        let pretty = form.and_then(|f| f.laid_out(&decoded.text));
-        return Found::Text { text: decoded.text, truncated, form, pretty, limit, info };
+    if as_text && let Some((len, Some((written, start)))) = sniff(path, encoding) {
+        // Too large for the editor: whole, in the line view – but what is
+        // rendered is rendered from its start.
+        if len > limit.min(MAX_EDIT) && form.is_none_or(Form::is_code) {
+            return Found::Lines { start, encoding: written, binary: false };
+        }
+        let limit = form.map_or(limit, |f| f.limit(limit));
+        if let Some((decoded, truncated)) = read_text(path, limit, encoding) {
+            let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
+            let pretty = form.and_then(|f| f.laid_out(&decoded.text));
+            return Found::Text { text: decoded.text, truncated, form, pretty, limit, info };
+        }
     }
     if previewer {
         return Found::Native;
@@ -1099,38 +1139,46 @@ fn find(path: &Path, native: bool, limit: u64, encoding: Option<Encoding>) -> Fo
     find_hex(path)
 }
 
-/// The file's text (blocking), whatever it is: up to `limit` (as
-/// `encoding`, if one was chosen); a binary file's first characters,
-/// control characters as `·`.
+/// The file's text (blocking), whatever it is: in the editor up to
+/// `limit` (as `encoding`, if one was chosen), larger in the line view; a
+/// binary file's characters in the line view, control characters as `·`.
 fn find_text(path: &Path, limit: u64, encoding: Option<Encoding>) -> Found {
-    let form = Form::of(path);
-    if let Some((decoded, truncated)) = read_text(path, limit, encoding) {
-        let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
-        return Found::Text { text: decoded.text, truncated, form, pretty: None, limit, info };
-    }
-    match read_start(path, MAX_BINARY_TEXT) {
-        Some((bytes, len)) => Found::Text {
-            text: binary_text(&bytes),
-            truncated: len > MAX_BINARY_TEXT,
-            form: None,
-            pretty: None,
-            limit: MAX_BINARY_TEXT,
-            info: None,
+    let binary = Found::Lines { start: 0, encoding: Encoding::fallback(), binary: true };
+    match sniff(path, encoding) {
+        Some((len, Some((written, start)))) if len > limit.min(MAX_EDIT) => Found::Lines { start, encoding: written, binary: false },
+        Some((_, Some(_))) => match read_text(path, limit, encoding) {
+            Some((decoded, truncated)) => {
+                let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
+                Found::Text { text: decoded.text, truncated, form: Form::of(path), pretty: None, limit, info }
+            }
+            None => binary,
         },
+        Some((_, None)) => binary,
         None => Found::Nothing,
     }
+}
+
+/// What the start of a file tells (blocking): its size, and – if it is text
+/// or `encoding` was chosen – how it is written and where its text begins
+/// (after a byte order mark). `None` if it cannot be read.
+fn sniff(path: &Path, encoding: Option<Encoding>) -> Option<(u64, Option<(Encoding, u64)>)> {
+    let (bytes, len) = read_start(path, SNIFF)?;
+    let found = text::detect(&bytes);
+    let bom = |encoding: Encoding| match encoding {
+        Encoding::Utf8 => 3,
+        Encoding::Utf16Le | Encoding::Utf16Be => 2,
+        _ => 0,
+    };
+    let written = match encoding {
+        Some(chosen) => Some((chosen, if found == Some((chosen, true)) { bom(chosen) } else { 0 })),
+        None => found.map(|(written, has_bom)| (written, if has_bom { bom(written) } else { 0 })),
+    };
+    Some((len, written))
 }
 
 /// The file's bytes (blocking: its size is looked up).
 fn find_hex(path: &Path) -> Found {
     std::fs::File::open(path).and_then(|file| file.metadata()).map_or(Found::Nothing, |meta| Found::Hex { len: meta.len() })
-}
-
-/// A binary file's bytes as characters (of the system's code page),
-/// control characters but tabs and line breaks as `·`.
-fn binary_text(bytes: &[u8]) -> String {
-    let decoded = text::decode_as(bytes, Encoding::fallback()).text;
-    decoded.chars().map(|c| if c.is_control() && !matches!(c, '\t' | '\n' | '\r') { '·' } else { c }).collect()
 }
 
 /// An office document's text as Markdown, its text kept literally. List
@@ -1468,6 +1516,20 @@ impl Render for PreviewPanel {
             );
             v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
         });
+        let lines = match &mut self.content {
+            Content::Lines { source, view } => Some(
+                view.get_or_insert_with(|| {
+                    let source = source.clone();
+                    cx.new(|cx| LineView::new(source, cx))
+                })
+                .clone(),
+            ),
+            _ => None,
+        };
+        let mut lines = lines.map(|view| {
+            let bar = self.render_lines_bar(&view, cx);
+            v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
+        });
         let (mut text_bar, wrap) = match &self.content {
             Content::Text { info, form, rendered, .. } => (Some(self.render_text_bar(*info, *form, *rendered, cx)), self.wraps(*form)),
             _ => (None, false),
@@ -1570,6 +1632,7 @@ impl Render for PreviewPanel {
             }
             Content::Archive(_) => archive.take().unwrap_or_else(|| div().into_any_element()),
             Content::Hex { .. } => hex.take().unwrap_or_else(|| div().into_any_element()),
+            Content::Lines { .. } => lines.take().unwrap_or_else(|| div().into_any_element()),
             Content::Other(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let open = path.clone();
@@ -1592,7 +1655,7 @@ impl Render for PreviewPanel {
                 .into_any_element()
             }
         };
-        let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. });
+        let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. } | Content::Lines { .. });
         // Full screen shows pictures on black, as a slide show (text and
         // archive tables keep the theme's ground).
         let ground = if self.fullscreen && double_click_toggles { black() } else { theme.background };
@@ -1909,7 +1972,8 @@ mod tests {
     }
 
     /// JSON and XML come laid out; switched to the original, the next JSON
-    /// file comes as it is too. A file beyond the size set is cut there.
+    /// file comes as it is too. A file beyond the size set is shown whole,
+    /// in the line view.
     #[gpui_kit::test]
     fn json_and_xml_laid_out(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("platzwart-preview-pretty-{}", std::process::id()));
@@ -1944,9 +2008,12 @@ mod tests {
         assert_eq!(pretty.as_deref(), Some("<score>\n  <part>\n    <note>C</note>\n  </part>\n</score>"));
 
         cx.update(|cx| crate::preview_limit::set_mb(1, cx));
-        let (_, pretty, _, truncated, limit) = show(&big, cx);
-        assert!(truncated && limit == 1024 * 1024, "cut at the size set");
-        assert!(pretty.is_some());
+        panel.update(cx, |p, cx| p.show(Some(big.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert!(matches!(&p.content, Content::Lines { source, .. } if source.path == big && !source.binary && source.start == 0), "in the line view");
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2591,6 +2658,67 @@ mod hex_tests {
 }
 
 #[cfg(test)]
+mod line_tests {
+    use super::{Content, PreviewPanel, SETTLE};
+    use crate::line_view::LineView;
+    use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+    use platzwart_core::text::{Encoding, LineEnding};
+
+    fn line_view(panel: &Entity<PreviewPanel>, cx: &mut VisualTestContext) -> Entity<LineView> {
+        panel.read_with(cx, |p, _| match &p.content {
+            Content::Lines { view: Some(view), .. } => view.clone(),
+            _ => panic!("not in the line view"),
+        })
+    }
+
+    /// Text beyond the size set is shown whole, in the line view: its lines
+    /// counted on a thread, how they end told above; Ctrl+End goes to the
+    /// last, Ctrl+A and Ctrl+C copy all (in a window never shown).
+    #[gpui_kit::test]
+    fn large_text_whole(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("protokoll.log");
+        let text: String = (0..80_000).map(|n| format!("Zeile {n:06}\r\n")).collect();
+        std::fs::write(&file, &text).unwrap();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| crate::preview_limit::set_mb(1, cx));
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(size(px(700.), px(400.)));
+        panel.update(cx, |p, cx| p.show(Some(file.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert!(matches!(&p.content, Content::Lines { source, .. } if source.encoding == Encoding::Utf8 && !source.binary));
+        });
+        let view = line_view(&panel, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.counted(), (80_000, true));
+            assert_eq!(v.line_ending(), LineEnding::CrLf);
+            assert_eq!(v.shown_rows().first().map(|r| (r.text.to_string(), r.line)), Some(("Zeile 000000".into(), Some(0))));
+        });
+        assert!(cx.debug_bounds("line-rows").is_some() && cx.debug_bounds("preview-line-ending").is_some());
+        assert!(cx.debug_bounds("preview-encoding").is_some(), "another encoding can be chosen");
+
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selection(), 79_999..80_000);
+            assert!(v.first_row() > 79_000, "scrolled to the end: row {}", v.first_row());
+            assert_eq!(v.shown_rows().last().map(|r| r.text.to_string()).as_deref(), Some("Zeile 079999"));
+        });
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        cx.run_until_parked();
+        let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        assert_eq!(copied.lines().count(), 80_000);
+        assert!(copied.starts_with("Zeile 000000\nZeile 000001\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
 mod mode_tests {
     use super::{Content, PreviewPanel, SETTLE, ViewMode};
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, size, px};
@@ -2606,7 +2734,9 @@ mod mode_tests {
             Content::Image(_) => "image",
             Content::Text { rendered: true, .. } => "rendered",
             Content::Text { info: Some(_), .. } => "text",
-            Content::Text { info: None, .. } => "characters",
+            Content::Text { info: None, .. } => "document",
+            Content::Lines { source, .. } if source.binary => "characters",
+            Content::Lines { .. } => "lines",
             Content::Hex { .. } => "hex",
             _ => "other",
         })
@@ -2647,10 +2777,13 @@ mod mode_tests {
         // The next file: still its text – a binary file's characters, control characters as dots.
         panel.update(cx, |p, cx| p.show(Some(binary.clone()), false, cx));
         settle(cx);
-        panel.read_with(cx, |p, _| match &p.content {
-            Content::Text { text, info: None, .. } => assert_eq!(text.as_ref(), "··ABC·"),
+        settle(cx);
+        let view = panel.read_with(cx, |p, _| match &p.content {
+            Content::Lines { source, view: Some(view) } if source.binary => view.clone(),
             _ => panic!("not as characters"),
         });
+        let rows: Vec<String> = view.read_with(cx, |v, _| v.shown_rows().iter().map(|r| r.text.to_string()).collect());
+        assert_eq!(rows, ["··ABC·"]);
         // Markdown as its source, with its encoding and line endings.
         panel.update(cx, |p, cx| p.show(Some(page.clone()), false, cx));
         settle(cx);

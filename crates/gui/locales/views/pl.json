@@ -329,5 +329,14 @@
   "Binary file: its characters": "Plik binarny: jego znaki",
   "Wrap lines": "Zawijaj wiersze",
   "Rendered": "Widok",
-  "Source": "Źródło"
+  "Source": "Źródło",
+  "{n} lines": "{n} wierszy",
+  "{n} lines|one": "{n} wiersz",
+  "{n} lines|few": "{n} wiersze",
+  "{n} lines|many": "{n} wierszy",
+  "{n} rows selected": "Zaznaczono {n} wierszy",
+  "{n} rows selected|one": "Zaznaczono {n} wiersz",
+  "{n} rows selected|few": "Zaznaczono {n} wiersze",
+  "{n} rows selected|many": "Zaznaczono {n} wierszy",
+  "Counting the lines … {percent} % ({lines} so far)": "Liczenie wierszy … {percent} % (na razie {lines})"
 }

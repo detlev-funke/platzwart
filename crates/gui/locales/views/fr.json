@@ -301,5 +301,10 @@
   "Binary file: its characters": "Fichier binaire : ses caractères",
   "Wrap lines": "Renvoyer à la ligne",
   "Rendered": "Rendu",
-  "Source": "Source"
+  "Source": "Source",
+  "{n} lines": "{n} lignes",
+  "{n} lines|one": "{n} ligne",
+  "{n} rows selected": "{n} lignes sélectionnées",
+  "{n} rows selected|one": "{n} ligne sélectionnée",
+  "Counting the lines … {percent} % ({lines} so far)": "Comptage des lignes … {percent} % ({lines} pour l’instant)"
 }

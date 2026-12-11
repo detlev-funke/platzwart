@@ -301,5 +301,10 @@
   "Binary file: its characters": "Binair bestand: de tekens",
   "Wrap lines": "Regels afbreken",
   "Rendered": "Weergave",
-  "Source": "Bron"
+  "Source": "Bron",
+  "{n} lines": "{n} regels",
+  "{n} lines|one": "{n} regel",
+  "{n} rows selected": "{n} regels geselecteerd",
+  "{n} rows selected|one": "{n} regel geselecteerd",
+  "Counting the lines … {percent} % ({lines} so far)": "Regels tellen … {percent} % (tot nu toe {lines})"
 }

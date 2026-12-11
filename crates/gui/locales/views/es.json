@@ -301,5 +301,10 @@
   "Binary file: its characters": "Archivo binario: sus caracteres",
   "Wrap lines": "Ajustar líneas",
   "Rendered": "Vista",
-  "Source": "Código fuente"
+  "Source": "Código fuente",
+  "{n} lines": "{n} líneas",
+  "{n} lines|one": "{n} línea",
+  "{n} rows selected": "{n} filas seleccionadas",
+  "{n} rows selected|one": "{n} fila seleccionada",
+  "Counting the lines … {percent} % ({lines} so far)": "Contando las líneas … {percent} % ({lines} hasta ahora)"
 }

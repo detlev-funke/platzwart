@@ -37,6 +37,13 @@ in the file properties of `platzwart.exe`.
   code pages, ISO 8859, KOI8-R, Shift_JIS, GBK, Big5, EUC-KR, DOS 437
   and 850) – and how its lines end (CRLF, LF, CR or mixed). A button
   wraps the lines or not, for the next files too.
+- **Large text whole.** Text beyond 8 MB (or the size set for the preview)
+  is no longer cut off: a line view shows all of it, read-only, its lines
+  counted on a thread while the first ones can be read already. Only the
+  rows shown are read from the file, so its size does not matter. Keys,
+  clicks and the bar beside it work as in the hex view; Ctrl+C copies the
+  lines selected. A binary file's characters (the "Text" button) are shown
+  there too, whole, control characters as dots.
 
 ### Changed
 

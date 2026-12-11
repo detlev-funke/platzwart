@@ -161,15 +161,15 @@ pub fn read_at(path: &Path, offset: u64, len: usize) -> std::io::Result<Vec<u8>>
     Ok(bytes)
 }
 
-/// Font and measures of the rows.
-struct Metrics {
-    font: Font,
-    font_size: Pixels,
-    cell: Pixels,
-    line: Pixels,
+/// Font and measures of the rows (of the line view's too).
+pub struct Metrics {
+    pub font: Font,
+    pub font_size: Pixels,
+    pub cell: Pixels,
+    pub line: Pixels,
 }
 
-fn metrics(window: &mut Window, cx: &App) -> Metrics {
+pub fn metrics(window: &mut Window, cx: &App) -> Metrics {
     let font = font(cx.theme().mono_font_family.clone());
     let font_size = crate::zoom::scaled(FONT_SIZE, cx);
     let text = window.text_system();

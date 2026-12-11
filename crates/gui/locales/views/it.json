@@ -301,5 +301,10 @@
   "Binary file: its characters": "File binario: i suoi caratteri",
   "Wrap lines": "A capo automatico",
   "Rendered": "Anteprima",
-  "Source": "Sorgente"
+  "Source": "Sorgente",
+  "{n} lines": "{n} righe",
+  "{n} lines|one": "{n} riga",
+  "{n} rows selected": "{n} righe selezionate",
+  "{n} rows selected|one": "{n} riga selezionata",
+  "Counting the lines … {percent} % ({lines} so far)": "Conteggio delle righe … {percent} % ({lines} finora)"
 }
