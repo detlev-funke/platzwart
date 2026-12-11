@@ -5,7 +5,8 @@
 //! as their source. Archives as a table of what they hold.
 //! Documents (PDF, Office, Outlook messages, web pages, …) the way Explorer's
 //! preview pane shows them: through the preview handler installed for the
-//! type, in a native window placed over the panel (Windows). Office and
+//! type, in a native window placed over the panel (Windows); on macOS in
+//! Quick Look's view (PDFs, Office and iWork documents, videos). Office and
 //! OpenDocument files without one (no Office installed) show their text,
 //! formatted: Word and Writer documents, slides, sheets. On Linux what has
 //! no other preview shows the picture the desktop's thumbnailers make of it

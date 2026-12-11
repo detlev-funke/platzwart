@@ -1,7 +1,8 @@
 //! What the macOS backend's pictures need besides AppKit: pixels drawn
 //! with premultiplied alpha (as CoreGraphics draws them) made straight, as
 //! [`crate::Icon`] holds them; a thumbnail's size; the name of a preview
-//! kept in the cache. Compiled for its tests everywhere.
+//! kept in the cache; where the preview's view goes in the window.
+//! Compiled for its tests everywhere.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -50,12 +51,30 @@ pub(crate) fn cache_name(path: &Path, changed: Duration, size: u32) -> String {
     format!("{hash:016x}")
 }
 
+/// Where the preview's view goes in the window's view: `rect` (left, top,
+/// width, height in pixels, from the top) in points of a view `height`
+/// points high, whose y counts up from the bottom unless it is `flipped`.
+pub(crate) fn view_frame(rect: (i32, i32, i32, i32), scale: f64, height: f64, flipped: bool) -> (f64, f64, f64, f64) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let (left, top, width, tall) = (f64::from(rect.0) / scale, f64::from(rect.1) / scale, f64::from(rect.2) / scale, f64::from(rect.3) / scale);
+    let y = if flipped { top } else { height - top - tall };
+    (left, y, width, tall)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use super::{cache_name, fitted, unpremultiply};
+    use super::{cache_name, fitted, unpremultiply, view_frame};
+
+    /// Pixels to points; from the top, or from the bottom as AppKit counts.
+    #[test]
+    fn where_the_preview_goes() {
+        assert_eq!(view_frame((800, 100, 600, 1000), 2.0, 700.0, false), (400.0, 150.0, 300.0, 500.0));
+        assert_eq!(view_frame((800, 100, 600, 1000), 2.0, 700.0, true), (400.0, 50.0, 300.0, 500.0));
+        assert_eq!(view_frame((10, 20, 30, 40), 0.0, 100.0, true), (10.0, 20.0, 30.0, 40.0));
+    }
 
     /// Half transparent red, drawn as half red, is red again; opaque and
     /// clear pixels stay as they are; a channel above its alpha (rounding)

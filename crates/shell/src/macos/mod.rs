@@ -2,7 +2,8 @@
 //! without Finder's dialogs; the Finder's "Get Info" window as the
 //! properties ([`crate::finder`]); files on the general pasteboard
 //! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`) and
-//! pictures of files as Quick Look makes them (`quicklook.rs`); "Open With"
+//! pictures of files as Quick Look makes them (`quicklook.rs`) and its
+//! preview in the window (`preview.rs`); "Open With"
 //! as the context menu and the chooser (`apps.rs`); the network – Bonjour,
 //! `smbutil`, the system's mounts (`network.rs`, `bonjour.rs`). What has
 //! no backend here yet is [`crate::unsupported`]'s.
@@ -12,6 +13,7 @@ mod bonjour;
 mod icons;
 mod network;
 mod pasteboard;
+mod preview;
 mod quicklook;
 
 use std::io;
@@ -26,6 +28,7 @@ pub(crate) use apps::{ShellMenu, has_open_with, open_with_dialog};
 pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path, program_name};
 pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 pub(crate) use pasteboard::{clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard};
+pub(crate) use preview::PreviewPane;
 pub(crate) use quicklook::{thumbnail, thumbnail_file};
 
 /// No dialogs on macOS (as on Linux): a name taken gets a free one, as

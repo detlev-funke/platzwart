@@ -81,6 +81,7 @@
 //! With", [`open_with_dialog`] the system's "Choose Application". The
 //! network: Bonjour and WS-Discovery for the computers, `smbutil view` for
 //! their shares, the system's `mount volume` for a share ([`mount_share`]).
+//! [`PreviewPane`] is Quick Look's view in the window.
 //!
 //! # Other platforms
 //!
@@ -526,13 +527,18 @@ pub enum PreviewStatus {
 /// slow handlers never block the caller. The child window covers whatever
 /// the application draws below it: hide it (see [`Self::place`]) while menus
 /// or dialogs are open over it.
+///
+/// macOS: Quick Look's view (QLPreviewView) in the window's view, for what
+/// Quick Look shows and Platzwart does not itself – PDFs, Office and iWork
+/// documents, videos, sounds; made and used on the main thread only.
 pub struct PreviewPane {
     inner: sys::PreviewPane,
 }
 
 impl PreviewPane {
-    /// A pane in `parent` (an `HWND`), hidden until placed; `background` is
-    /// the color (`0x00BBGGRR`) shown before a handler draws.
+    /// A pane in `parent` (an `HWND`; macOS: an `NSView`), hidden until
+    /// placed; `background` is the color (`0x00BBGGRR`) shown before a
+    /// handler draws.
     pub fn new(parent: isize, background: u32) -> Self {
         Self { inner: sys::PreviewPane::new(parent, background) }
     }

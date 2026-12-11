@@ -281,13 +281,15 @@ fn to_items(
         .collect()
 }
 
-/// The native handle of `window` (an `HWND` on Windows), for dialogs the
-/// entries open; 0 if there is none.
+/// The native handle of `window` (an `HWND` on Windows, for dialogs the
+/// entries open; on macOS its `NSView`, for the preview's view); 0 if
+/// there is none.
 pub fn window_handle(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     // The trait's method, not gpui's own `window_handle`.
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr() as isize,
         _ => 0,
     }
 }

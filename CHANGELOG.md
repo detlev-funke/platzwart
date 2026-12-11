@@ -48,6 +48,10 @@ in the file properties of `platzwart.exe`.
   own login dialog – and lies in `/Volumes`. A computer that lists its
   shares only after a login asks with Platzwart's; "Remember in the
   keychain" keeps it there. Not yet tried on a Mac.
+- **macOS: Quick Look in the preview.** PDFs, Word, Excel and PowerPoint
+  files, Pages, Numbers and Keynote documents, videos and sounds show in
+  the preview as Quick Look shows them – pages to scroll, videos to play –
+  hidden while a menu or dialog is open over it. Not yet tried on a Mac.
 
 ### Changed
 
