@@ -10,6 +10,16 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Text in other encodings.** The preview and the content search read
+  UTF-16 files without a byte order mark too, and text that is not UTF-8
+  in the system's code page (Windows-1252 in Western Europe, Windows-1252
+  on Linux and macOS): umlauts of old files no longer show as `�`. A file
+  with a broken byte among many valid characters stays UTF-8. What has
+  more than 1 % control characters in its first 8 KiB counts as binary
+  data, as one with a NUL byte there did already.
+
 ## [2026.1211.1752] – 2026-12-11
 
 The packages of 2026.1211.1705 were never published – its Mac disk
