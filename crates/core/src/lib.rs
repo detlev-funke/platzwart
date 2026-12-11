@@ -9,6 +9,8 @@
 //! - [`search`] finds entries by name or by content; [`content_cache`] keeps
 //!   what it read, compressed, for the next search; [`text`] decides what is
 //!   text, for the search and the preview alike.
+//! - [`byte_map`] tells how a file's bytes are spread, block by block
+//!   (entropy, kind of byte), for the hex view's map of the whole file.
 //! - [`treemap`] lays the tree out as squarified tiles for the treemap view.
 //! - [`photo`] reads what a photo tells about itself (EXIF): when, which
 //!   camera, how exposed.
@@ -19,6 +21,7 @@
 #![warn(missing_docs)]
 
 pub mod browse;
+pub mod byte_map;
 pub mod content_cache;
 pub mod format;
 pub mod network;

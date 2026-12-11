@@ -323,5 +323,19 @@
   "The file is gone.": "Le fichier n’existe plus.",
   "Changed on disk since it was read.": "Modifié sur le disque depuis sa lecture.",
   "Save (Ctrl+S)": "Enregistrer (Ctrl+S)",
-  "Read-only": "Lecture seule"
+  "Read-only": "Lecture seule",
+  "mostly zero bytes": "surtout des octets nuls",
+  "mostly FF bytes": "surtout des octets FF",
+  "mostly text (ASCII)": "surtout du texte (ASCII)",
+  "mostly control characters": "surtout des caractères de contrôle",
+  "mostly bytes 80–FE": "surtout des octets 80–FE",
+  "mixed bytes": "octets mélangés",
+  "not looked at yet": "pas encore examiné",
+  "Entropy {value} bits/byte": "Entropie {value} bits/octet",
+  "χ² {value}, like random": "χ² {value}, comme aléatoire",
+  "χ² {value}": "χ² {value}",
+  "most frequent: {values}": "les plus fréquents : {values}",
+  "sample of {size}": "échantillon de {size}",
+  "Map: samples {percent}": "Carte : échantillons {percent}",
+  "Map: {percent}": "Carte : {percent}"
 }

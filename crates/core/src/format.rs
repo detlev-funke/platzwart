@@ -74,6 +74,11 @@ pub fn percent(share: f64) -> String {
     percent_in(share, current())
 }
 
+/// `value` with `places` decimals: `7.98`, in German `7,98`.
+pub fn fixed(value: f64, places: usize) -> String {
+    decimal(&format!("{value:.places$}"), current())
+}
+
 /// Duration in seconds with one decimal, e.g. `3.2 s`.
 pub fn seconds(duration: std::time::Duration) -> String {
     format!("{} s", decimal(&format!("{:.1}", duration.as_secs_f64()), current()))
