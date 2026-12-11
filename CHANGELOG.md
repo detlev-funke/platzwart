@@ -10,6 +10,16 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The checks and the Mac package of 2026.1211.1705:** on Linux and
+  macOS clippy refused two helpers only the Windows tests use; on
+  GitHub's Windows two tests compared the shell's long folder names with
+  the runner's %TEMP% in 8.3 short names (`RUNNER~1`); and the Mac disk
+  image failed with "No space left on device" – hdiutil guessed its size
+  too small. It is now given the size: the content's, a fifth more and
+  20 MB.
+
 ## [2026.1211.1705] – 2026-12-11
 
 ### Added

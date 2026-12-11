@@ -92,6 +92,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("platzwart-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("ziel")).unwrap();
+        // As the shell gives the target back: the long names.
+        let root = super::super::long_path(&root);
         let file = root.join("Bericht.txt");
         std::fs::write(&file, "x").unwrap();
 

@@ -58,7 +58,14 @@ ln -s /Applications "$stage/Applications"
 # The crates built in and their licenses, fresh from Cargo.lock.
 cargo run --quiet --locked --manifest-path tools/notices/Cargo.toml
 cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt "$stage/"
-hdiutil create -volname "Platzwart $version" -srcfolder "$stage" -ov -format UDZO "$dist/$name.dmg" > /dev/null
+# Left to itself hdiutil guesses the image's size from the folder and is
+# sometimes short ("create failed - No space left on device"): the
+# folder's size, a fifth more and 20 MB on top. What the disk has left,
+# should it be the disk after all.
+stage_mb=$(( $(du -sk "$stage" | cut -f1) / 1024 ))
+df -h "$dist" | tail -n 1
+hdiutil create -volname "Platzwart $version" -srcfolder "$stage" -size "$(( stage_mb + stage_mb / 5 + 20 ))m" \
+    -ov -format UDZO "$dist/$name.dmg" > /dev/null
 rm -rf "$work"
 
 (cd "$dist" && shasum -a 256 "$name.dmg" > "$name.dmg.sha256")

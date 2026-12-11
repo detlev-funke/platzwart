@@ -186,8 +186,10 @@ pub fn drop_items(
 }
 
 /// Tests: the entries programs add for `paths` dropped into `dest`, as if
-/// read (`None`: could not be).
+/// read (`None`: could not be). Only Windows has them, so only its tests
+/// ask.
 #[cfg(test)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn pretend_drop_read(paths: Vec<PathBuf>, dest: PathBuf, entries: Option<Vec<MenuEntry>>, cx: &mut App) {
     let ready = menus(cx).ready.clone();
     ready.lock().unwrap().drops.push(((paths, dest), entries.map(Arc::new)));
@@ -200,8 +202,9 @@ thread_local! {
 }
 
 /// Tests: the drop entries chosen so far – (what was dropped, where, the
-/// entry's id).
+/// entry's id). Windows' tests only, as above.
 #[cfg(test)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn drops_run() -> Vec<(Vec<PathBuf>, PathBuf, u32)> {
     RAN.with_borrow(|ran| {
         ran.iter()

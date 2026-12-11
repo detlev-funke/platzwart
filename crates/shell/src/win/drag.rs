@@ -58,6 +58,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("eins")).unwrap();
         std::fs::create_dir_all(root.join("zwei")).unwrap();
+        // As the shell gives it back: the long names.
+        let root = super::super::long_path(&root);
         let paths = [root.join("eins").join("a.txt"), root.join("zwei").join("b.txt"), root.join("zwei")];
         std::fs::write(&paths[0], b"a").unwrap();
         std::fs::write(&paths[1], b"b").unwrap();

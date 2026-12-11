@@ -56,3 +56,12 @@ pub(crate) fn has_open_with() -> bool {
 pub(crate) fn reveal(_path: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Platzwart starts Explorer itself on Windows"))
 }
+
+/// Tests: an existing `path` with the long names the shell gives back – a
+/// runner's %TEMP% may be written in 8.3 short names (`RUNNER~1`).
+#[cfg(test)]
+pub(crate) fn long_path(path: &std::path::Path) -> std::path::PathBuf {
+    let full = std::fs::canonicalize(path).unwrap();
+    let full = full.to_string_lossy();
+    std::path::PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full))
+}
