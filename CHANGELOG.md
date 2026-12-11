@@ -36,6 +36,10 @@ in the file properties of `platzwart.exe`.
   document, a frame of a video – made by the Quick Look extensions
   installed for each type, else the Finder's icon. The preview shows such
   a picture of files it has no other preview for. Not yet tried on a Mac.
+- **macOS: "Open with" in the context menu.** The context menu of files
+  and folders has the Finder's "Open with": the apps that open them, the
+  default one first, each with its icon. "Open with …" shows the
+  system's chooser of an app. Not yet tried on a Mac.
 
 ### Changed
 

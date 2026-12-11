@@ -1402,7 +1402,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        assert!(shown(cx, tr!("Explorer menu is still loading …")), "open at once, saying so");
+        assert!(shown(cx, crate::explorer_menu::loading_label()), "open at once, saying so");
         assert!(cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some(), "with its own entries");
         let made_up = platzwart_shell::MenuEntry::Item { id: 7, label: "Mit Probe öffnen".into(), icon: None, enabled: true };
         cx.update(|_, cx| crate::explorer_menu::pretend_read(vec![Path::new(root).join("quitte.txt")], Some(vec![made_up]), cx));
@@ -1411,7 +1411,7 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("menu-entry-Mit Probe öffnen").is_some(), "Explorer's entry came");
-        assert!(!shown(cx, tr!("Explorer menu is still loading …")));
+        assert!(!shown(cx, crate::explorer_menu::loading_label()));
         assert!(cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some(), "its own entries still there");
     }
 

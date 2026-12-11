@@ -1,7 +1,8 @@
 //! The Finder, asked with AppleScript (`osascript`): moving to the trash
 //! so that the Finder can put it back – and telling where each entry went –,
-//! taking it back out, and its "Get Info" window. The scripts take the
-//! paths as arguments (`on run argv`), so nothing needs quoting.
+//! taking it back out, and its "Get Info" window; the system's chooser of
+//! an app for "Open with". The scripts take the paths as arguments (`on run
+//! argv`), so nothing needs quoting.
 //!
 //! Compiled for tests everywhere (scripts and answers are checked on every
 //! platform); only the macOS backend runs `osascript`.
@@ -58,6 +59,17 @@ const GET_INFO: &str = r#"on run argv
 	end tell
 end run"#;
 
+/// The system's chooser of an app ("Choose Application"), in front;
+/// answers the app chosen, nothing when cancelled (-128).
+const CHOOSE_APP: &str = r#"on run argv
+	activate
+	try
+		return POSIX path of (choose application as alias)
+	on error number -128
+		return ""
+	end try
+end run"#;
+
 /// Moves `paths` to the trash with the Finder (it keeps what "Put Back"
 /// needs) and tells where each went, in the same order.
 pub(crate) fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
@@ -87,6 +99,12 @@ pub(crate) fn put_back(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
 /// The Finder's "Get Info" window of `path`.
 pub(crate) fn get_info(path: &Path) -> io::Result<()> {
     run(GET_INFO, &[path.as_os_str()]).map(drop)
+}
+
+/// The app the user chooses in the system's chooser; `None` when
+/// cancelled.
+pub(crate) fn choose_app() -> io::Result<Option<PathBuf>> {
+    Ok(places(&run(CHOOSE_APP, &[])?).into_iter().next())
 }
 
 /// Each pair as the three arguments `PUT_BACK` takes.
@@ -167,6 +185,7 @@ mod tests {
             assert!(script.starts_with("on run argv") && script.ends_with("end run"), "{script}");
             assert!(script.contains(r#"tell application "Finder""#));
         }
+        assert!(CHOOSE_APP.starts_with("on run argv") && CHOOSE_APP.ends_with("end run"));
     }
 
     #[test]

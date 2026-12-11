@@ -9,6 +9,9 @@
 //! when they come. The menu handlers live on that thread, and the entries
 //! run there too.
 //!
+//! On macOS it is the Finder's "Open With": a submenu with the apps that
+//! open the files (read from LaunchServices, on the same thread).
+//!
 //! What the user hid (see `menu_custom`) is left out.
 
 use std::path::PathBuf;
@@ -24,8 +27,20 @@ use platzwart_shell::{DropMenu, MenuEntry, ShellMenu};
 use crate::icons;
 use crate::menu_custom::{self, Entry};
 
-/// Whether the platform has such a menu.
-pub const SUPPORTED: bool = cfg!(windows);
+/// Whether the platform has such a menu: Explorer's on Windows; on macOS
+/// the Finder's "Open With" (the apps that open the files).
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+
+/// What the menu says while the entries are read.
+pub fn loading_label() -> &'static str {
+    if cfg!(target_os = "macos") { tr!("Loading apps …") } else { tr!("Explorer menu is still loading …") }
+}
+
+/// The text shown for an entry: the macOS submenu of apps in the app's
+/// language, else as the system gave it.
+fn shown(label: &str) -> String {
+    if cfg!(target_os = "macos") && label == platzwart_shell::OPEN_WITH { tr!("Open with").to_string() } else { label.to_string() }
+}
 
 /// How often an open menu looks whether its entries came, and how long.
 const LOOK_EVERY: Duration = Duration::from_millis(30);
@@ -133,7 +148,7 @@ pub fn items(
                 menu.update_in(cx, |menu, window, cx| menu.rebuild(window, cx, again)).ok();
             })
             .detach();
-            vec![PopupMenuItem::new(tr!("Explorer menu is still loading …")).disabled(true)]
+            vec![PopupMenuItem::new(loading_label()).disabled(true)]
         }
     }
 }
@@ -149,7 +164,8 @@ pub fn drop_items(
     cx: &mut Context<PopupMenu>,
     again: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> Vec<PopupMenuItem> {
-    if !SUPPORTED || paths.is_empty() {
+    // Only Windows has drag-and-drop handlers.
+    if !cfg!(windows) || paths.is_empty() {
         return Vec::new();
     }
     let key: DropKey = (paths, dest);
@@ -180,7 +196,7 @@ pub fn drop_items(
                 menu.update_in(cx, |menu, window, cx| menu.rebuild(window, cx, again)).ok();
             })
             .detach();
-            vec![PopupMenuItem::new(tr!("Explorer menu is still loading …")).disabled(true)]
+            vec![PopupMenuItem::new(loading_label()).disabled(true)]
         }
     }
 }
@@ -259,7 +275,7 @@ fn to_items(
                         if matches!(item, PopupMenuItem::Separator) { menu.separator() } else { menu.item(item) }
                     })
                 });
-                Some(PopupMenuItem::submenu(label.clone(), menu))
+                Some(PopupMenuItem::submenu(shown(label), menu))
             }
         })
         .collect()

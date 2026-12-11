@@ -2,9 +2,11 @@
 //! without Finder's dialogs; the Finder's "Get Info" window as the
 //! properties ([`crate::finder`]); files on the general pasteboard
 //! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`) and
-//! pictures of files as Quick Look makes them (`quicklook.rs`). What has
-//! no backend here yet is [`crate::unsupported`]'s.
+//! pictures of files as Quick Look makes them (`quicklook.rs`); "Open With"
+//! as the context menu and the chooser (`apps.rs`). What has no backend
+//! here yet is [`crate::unsupported`]'s.
 
+mod apps;
 mod icons;
 mod pasteboard;
 mod quicklook;
@@ -17,6 +19,7 @@ use crate::{FileOp, OpOutcome, OpUi};
 // The rest: what is defined or named here takes precedence over what the
 // glob brings.
 pub(crate) use crate::unsupported::*;
+pub(crate) use apps::{ShellMenu, has_open_with, open_with_dialog};
 pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path, program_name};
 pub(crate) use pasteboard::{clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard};
 pub(crate) use quicklook::{thumbnail, thumbnail_file};

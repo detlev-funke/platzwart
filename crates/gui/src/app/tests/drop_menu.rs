@@ -327,7 +327,7 @@ fn the_programs_entries_run_for_the_drop(cx: &mut TestAppContext) {
     cx.update(|_, cx| crate::explorer_menu::pretend_drop_read(vec![file.clone()], dest.clone(), Some(vec![made_up]), cx));
     let (from, to) = (name_at(&app, cx, "a.txt"), name_at(&app, cx, "Ziel"));
     right_drag(cx, from, to);
-    assert!(!labelled(cx, tr!("Explorer menu is still loading …")), "read already");
+    assert!(!labelled(cx, crate::explorer_menu::loading_label()), "read already");
     let program = cx.debug_bounds("menu-entry-Mit Probe hierher").expect("the program's entry");
     assert!(crate::explorer_menu::drops_run().is_empty());
     cx.simulate_click(program.center(), Modifiers::none());

@@ -590,6 +590,10 @@ pub enum MenuEntry {
     Separator,
 }
 
+/// The label of the submenu of apps [`ShellMenu`] gives on macOS, in
+/// English: the app shows it in its own language.
+pub const OPEN_WITH: &str = "Open With";
+
 /// Explorer's context menu for files or folders of one folder: what a right
 /// click in Explorer offers, including the entries of installed programs.
 /// Entries Platzwart offers itself (cut, copy, paste, delete, rename,
@@ -599,6 +603,11 @@ pub enum MenuEntry {
 /// (the UI thread, where COM is initialized) until an entry was run or the
 /// menu closed. Building it loads the shell extensions of the file types;
 /// that can take a moment the first time.
+///
+/// On macOS there is no such menu to read: it is the Finder's "Open With",
+/// one submenu labelled [`OPEN_WITH`] with the apps LaunchServices knows
+/// to open all the files (the default one first, a line, the others by
+/// name), an entry runs `open -a`.
 pub struct ShellMenu {
     inner: sys::ShellMenu,
 }
@@ -989,15 +998,16 @@ pub fn start_elevated(program: &Path, arguments: &std::ffi::OsStr, owner: isize)
 /// that have a program already.) Modal: it blocks until it is closed, so
 /// call it on a thread of its own. On Linux the desktop portal's chooser
 /// (`org.freedesktop.portal.OpenURI`); the call returns once the portal
-/// has the request.
+/// has the request. On macOS the system's "Choose Application" (asked with
+/// AppleScript), then the file opened in the app chosen (`open -a`).
 pub fn open_with_dialog(path: &Path) -> io::Result<()> {
     sys::open_with_dialog(path)
 }
 
 /// Whether [`open_with_dialog`] has a chooser to show: on Windows always;
 /// on Linux when the desktop portal answers on the session bus (asked
-/// once, then remembered – ask it off the UI thread first); elsewhere
-/// never.
+/// once, then remembered – ask it off the UI thread first); on macOS
+/// always; elsewhere never.
 pub fn has_open_with() -> bool {
     sys::has_open_with()
 }
