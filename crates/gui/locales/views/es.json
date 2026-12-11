@@ -285,5 +285,8 @@
   "Nothing chosen – all are shown": "Nada elegido: se muestra todo",
   "{n} of {total} chosen": "{n} de {total} elegidos",
   "{n} of {total} shown": "{n} de {total} mostrados",
-  "Filter the folders by: {by}": "Filtrar las carpetas por: {by}"
+  "Filter the folders by: {by}": "Filtrar las carpetas por: {by}",
+  "Another preview": "Otra vista previa",
+  "Pin: this preview keeps its file": "Anclar: esta vista previa conserva su archivo",
+  "Pinned – selected files go to another preview": "Anclada – los archivos seleccionados van a otra vista previa"
 }

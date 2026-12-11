@@ -12,6 +12,14 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **More than one preview, each with a pin.** The "+" in a preview's
+  tab row (or "Another preview" in the View menu) opens another one, as
+  a tab where the Preview panel is. The file selected goes to the
+  preview clicked or brought to the front last; a pinned preview keeps
+  what it shows and the files go to the unpinned one used last – with
+  all pinned, none changes. Unpinned, a preview follows again. The
+  previews and their pins, with the files they keep, come back with the
+  layout at the next start.
 - **Dragging with the right mouse button asks what to do,** as in
   Explorer. Let go on a folder – in the list, the tiles or the folder
   tree – and a menu offers: copy here, move here, create shortcuts here

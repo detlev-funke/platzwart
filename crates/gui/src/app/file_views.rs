@@ -146,15 +146,23 @@ impl Platzwart {
             view.table.update(cx, |_, cx| cx.notify());
             view.panel.update(cx, |_, cx| cx.notify());
         }
-        self.preview.update(cx, |_, cx| cx.notify());
+        for preview in self.previews() {
+            preview.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
     /// [Space] in a list (or [F] in the details): its file in the preview, over the whole window.
+    /// It goes to the preview the files selected go to (with none open and
+    /// unpinned, the Preview panel opens; with all pinned, the first shows
+    /// what it keeps).
     pub(super) fn preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_panel_open(PanelKind::Preview, true, window, cx);
+        if self.preview_target(cx).is_none() {
+            self.set_panel_open(PanelKind::Preview, true, window, cx);
+        }
         self.update_details(cx);
-        self.preview.update(cx, |p, cx| p.set_fullscreen(true, window, cx));
+        let preview = self.preview_target(cx).unwrap_or_else(|| self.preview.clone());
+        preview.update(cx, |p, cx| p.set_fullscreen(true, window, cx));
     }
 
     pub(super) fn update_details(&mut self, cx: &mut Context<Self>) {
@@ -181,8 +189,9 @@ impl Platzwart {
             _ => (None, false, Vec::new()),
         };
         self.details.update(cx, |d, cx| d.show(selection, current, cx));
-        if self.panel_open(PanelKind::Preview, cx) {
-            self.preview.update(cx, |p, cx| {
+        // Into the unpinned preview clicked last (none if all are pinned).
+        if let Some(preview) = self.preview_target(cx) {
+            preview.update(cx, |p, cx| {
                 p.show(path, is_dir, cx);
                 p.set_ahead(ahead, cx);
             });

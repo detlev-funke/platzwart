@@ -309,5 +309,8 @@
   "Nothing chosen – all are shown": "Nic nie wybrano – widać wszystko",
   "{n} of {total} chosen": "Wybrano {n} z {total}",
   "{n} of {total} shown": "Pokazano {n} z {total}",
-  "Filter the folders by: {by}": "Filtruj foldery według: {by}"
+  "Filter the folders by: {by}": "Filtruj foldery według: {by}",
+  "Another preview": "Kolejny podgląd",
+  "Pin: this preview keeps its file": "Przypnij: ten podgląd zachowuje swój plik",
+  "Pinned – selected files go to another preview": "Przypięty – zaznaczone pliki trafiają do innego podglądu"
 }

@@ -90,6 +90,7 @@ mod layout;
 mod navigation;
 mod new_entries;
 mod panel_kinds;
+mod previews;
 mod render;
 mod rename_undo;
 mod scanning;
@@ -332,6 +333,10 @@ pub struct Platzwart {
     treemap: Entity<TreemapView>,
     details: Entity<DetailsPanel>,
     preview: Entity<PreviewPanel>,
+    /// The previews opened beside the first (see `previews`).
+    more_previews: Vec<Entity<PreviewPanel>>,
+    /// Counts the clicks into previews (their `focused_at`).
+    preview_clock: u64,
     console: Entity<ConsolePanel>,
     views: Vec<FileView>,
     /// The file view navigation, status bar, treemap and details follow.
@@ -508,23 +513,7 @@ impl Platzwart {
             cx.subscribe(&rename, |this, _, RenameEvent::Applied(applied), cx| this.renamed(applied.clone(), cx)),
             cx.observe_window_appearance(window, |_, window, cx| appearance::system_changed(window, cx)),
             cx.subscribe_in(&console, window, |this, from, event: &ConsoleEvent, window, cx| this.on_console_event(from, event, window, cx)),
-            // Full screen: the arrows go through the list; leaving it, the keys go back to it.
-            cx.subscribe_in(&preview, window, |this, _, event: &PreviewEvent, window, cx| match event {
-                PreviewEvent::Step(delta) => {
-                    if let Some(view) = this.views.get(this.active) {
-                        view.panel.update(cx, |p, cx| p.step_to_file(*delta, cx));
-                    }
-                }
-                PreviewEvent::Left => {
-                    if let Some(table) = this.table().cloned() {
-                        window.focus(&table.focus_handle(cx), cx);
-                    }
-                    cx.notify();
-                }
-                // Full screen: the app shows nothing but the preview (see `render`).
-                PreviewEvent::Entered => cx.notify(),
-                PreviewEvent::Marked(error) => this.marks_changed(error.clone(), cx),
-            }),
+            cx.subscribe_in(&preview, window, Self::on_preview_event),
             cx.subscribe_in(&details, window, |this, _, event: &DetailsEvent, window, cx| match event {
                 DetailsEvent::Reveal(node) => {
                     if let Some(parent) = this.parent_of(*node) {
@@ -688,6 +677,8 @@ impl Platzwart {
             treemap,
             details,
             preview,
+            more_previews: Vec::new(),
+            preview_clock: 0,
             console,
             views: Vec::new(),
             active: 0,

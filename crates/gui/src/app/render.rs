@@ -534,8 +534,15 @@ impl Platzwart {
                         }))
                     });
                     let w = weak.clone();
+                    let w2 = weak.clone();
                     menu.item(PopupMenuItem::new(tr!("Another Files panel")).on_click(move |_, window, cx| {
                         w.update(cx, |this, cx| this.add_file_view(window, cx)).ok();
+                    }))
+                    .item(PopupMenuItem::new(tr!("Another preview")).on_click(move |_, window, cx| {
+                        w2.update(cx, |this, cx| {
+                            this.add_preview(window, cx);
+                        })
+                        .ok();
                     }))
                 }
             });
@@ -688,12 +695,14 @@ impl Render for Platzwart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The preview in full screen: nothing else is drawn – no click, no key
         // can reach the panels, the lists or the search field below.
-        if self.preview.read(cx).is_fullscreen() {
-            return div().size_full().child(self.preview.clone()).into_any_element();
+        if let Some(preview) = self.fullscreen_preview(cx) {
+            return div().size_full().child(preview).into_any_element();
         }
         // The settings card lies over the right dock: the native preview hides.
         let covered = self.settings_open;
-        self.preview.update(cx, |p, _| p.set_covered(covered));
+        for preview in self.previews().cloned().collect::<Vec<_>>() {
+            preview.update(cx, |p, _| p.set_covered(covered));
+        }
         // The folder from the command line, now that it is scanned. (Handed
         // over, it is where the way back goes on from: not one step of it.)
         if let Some(node) = self.open_soon.take() {

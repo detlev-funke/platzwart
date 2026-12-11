@@ -2,6 +2,7 @@
 //! docks and the split of the right dock were. Saved whenever it changes,
 //! applied at startup.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -30,11 +31,41 @@ pub struct Layout {
     pub console: bool,
     /// Sizes of the parts of the right dock, top to bottom (if split).
     pub right_split: Vec<f32>,
+    /// The first preview's pin (the Preview panel's).
+    pub first_preview: PreviewPin,
+    /// The previews opened beside the first, with their pins.
+    pub more_previews: Vec<PreviewPin>,
+}
+
+/// Whether a preview is pinned, and the file it keeps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewPin {
+    pub pinned: bool,
+    pub file: Option<PathBuf>,
+}
+
+impl PreviewPin {
+    /// `0`, or `1` and after a tab the file kept (left out if its name has
+    /// a line break).
+    fn to_text(&self) -> String {
+        let file = self.file.as_ref().map(|f| f.to_string_lossy()).filter(|f| !f.contains(['\n', '\r']));
+        match (self.pinned, file) {
+            (false, _) => "0".into(),
+            (true, None) => "1".into(),
+            (true, Some(file)) => format!("1\t{file}"),
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        let (flag, file) = value.split_once('\t').map_or((value, None), |(flag, file)| (flag, Some(file)));
+        let pinned = flag.trim() == "1";
+        Self { pinned, file: file.filter(|f| pinned && !f.is_empty()).map(PathBuf::from) }
+    }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, preview: false, console: false, right_split: Vec::new() }
+        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, preview: false, console: false, right_split: Vec::new(), first_preview: PreviewPin::default(), more_previews: Vec::new() }
     }
 }
 
@@ -70,8 +101,9 @@ impl Layout {
         let size = |v: Option<f32>| v.map(|v| format!("{v:.0}")).unwrap_or_default();
         let flag = |b: bool| if b { "1" } else { "0" };
         let split: Vec<String> = self.right_split.iter().map(|v| format!("{v:.0}")).collect();
+        let more: String = self.more_previews.iter().map(|pin| format!("more_preview={}\n", pin.to_text())).collect();
         format!(
-            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\npreview={}\nconsole={}\nright_split={}\n",
+            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\npreview={}\nconsole={}\nright_split={}\nfirst_preview={}\n{more}",
             size(self.left),
             size(self.right),
             size(self.bottom),
@@ -81,6 +113,7 @@ impl Layout {
             flag(self.preview),
             flag(self.console),
             split.join(","),
+            self.first_preview.to_text(),
         )
     }
 
@@ -101,6 +134,8 @@ impl Layout {
                 "details" => layout.details = flag,
                 "preview" => layout.preview = flag,
                 "console" => layout.console = flag,
+                "first_preview" => layout.first_preview = PreviewPin::parse(value),
+                "more_preview" => layout.more_previews.push(PreviewPin::parse(value)),
                 "right_split" => {
                     layout.right_split = value.split(',').filter_map(|v| v.trim().parse::<f32>().ok()).collect();
                 }
@@ -118,7 +153,8 @@ const FILE: &str = "layout.txt";
 
 #[cfg(test)]
 mod tests {
-    use super::Layout;
+    use super::{Layout, PreviewPin};
+    use std::path::PathBuf;
 
     /// Written on threads in any order, an older layout never goes over a
     /// newer one.
@@ -146,6 +182,8 @@ mod tests {
             preview: true,
             console: true,
             right_split: vec![400.0, 260.0],
+            first_preview: PreviewPin { pinned: true, file: Some(PathBuf::from(if cfg!(windows) { r"C:\Bilder\a=b.jpg" } else { "/Bilder/a=b.jpg" })) },
+            more_previews: vec![PreviewPin::default(), PreviewPin { pinned: true, file: None }],
         };
         assert_eq!(Layout::parse(&layout.to_text()), layout);
         assert_eq!(Layout::parse(""), Layout::default());

@@ -17,6 +17,7 @@ impl Platzwart {
                 PaneRef::Tabs { .. } => None,
             })
             .unwrap_or_default();
+        let (first_preview, more_previews) = self.preview_pins(cx);
         Layout {
             left: size(DockPlacement::Left),
             right: size(DockPlacement::Right),
@@ -27,6 +28,8 @@ impl Platzwart {
             preview: self.panel_open(PanelKind::Preview, cx),
             console: self.panel_open(PanelKind::Console, cx),
             right_split,
+            first_preview,
+            more_previews,
         }
     }
 
@@ -74,6 +77,13 @@ impl Platzwart {
     /// Back to the layout of the last run (at startup).
     pub(super) fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = Layout::load() else { return };
+        self.apply_layout(layout, window, cx);
+    }
+
+    /// Opens the panels and previews of `layout` and sizes the docks so.
+    pub(super) fn apply_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        // Pinned first: opened, the first preview would show the selection.
+        Self::set_preview_pin(&self.preview, &layout.first_preview, cx);
         for (kind, open) in [
             (PanelKind::Folders, layout.folders),
             (PanelKind::Treemap, layout.treemap),
@@ -84,6 +94,10 @@ impl Platzwart {
             if open != self.panel_open(kind, cx) {
                 self.set_panel_open(kind, open, window, cx);
             }
+        }
+        for pin in &layout.more_previews {
+            let preview = self.add_preview(window, cx);
+            Self::set_preview_pin(&preview, pin, cx);
         }
         self.dock.update(cx, |area, cx| {
             for (placement, size) in

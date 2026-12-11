@@ -54,14 +54,28 @@ pub enum PreviewEvent {
     /// The file shown was marked on a list (or taken off) – or, with a
     /// message, not.
     Marked(Option<String>),
+    /// Clicked, its tab brought to the front or its pin toggled: the files
+    /// selected next come here (unless it is pinned).
+    Activated,
+    /// The button for another preview in its tab row.
+    Another,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPanel {}
 
-dock_panel!(PreviewPanel, "preview", tr!("Preview"), {
+impl gpui_kit::EventEmitter<gpui_kit::component::dock::PanelEvent> for PreviewPanel {}
+
+impl gpui_kit::component::dock::BasePanel for PreviewPanel {
+    fn panel_name(&self) -> &'static str {
+        "preview"
+    }
+
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
         // Another tab in front: the native window must not stay on top.
         self.active = active;
+        if active {
+            cx.emit(PreviewEvent::Activated);
+        }
         cx.notify();
     }
 
@@ -72,7 +86,45 @@ dock_panel!(PreviewPanel, "preview", tr!("Preview"), {
         }
         cx.notify();
     }
-});
+}
+
+impl gpui_kit::component::dock::Panel for PreviewPanel {
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        Some(tr!("Preview").into())
+    }
+
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        SharedString::from(tr!("Preview"))
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+
+    /// Another preview, and the pin (as on the Files panels), in the tab row.
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let another = Button::new("another-preview")
+            .icon(Icon::new(IconName::Plus))
+            .tooltip(tr!("Another preview"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Another)));
+        let pin = Button::new("pin-preview")
+            .icon(Icon::new(if self.pinned { IconName::PinOff } else { IconName::Pin }))
+            .selected(self.pinned)
+            .tooltip(if self.pinned {
+                tr!("Pinned – selected files go to another preview")
+            } else {
+                tr!("Pin: this preview keeps its file")
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.pinned = !this.pinned;
+                cx.emit(PreviewEvent::Activated);
+                cx.notify();
+                // The tab row belongs to the dock, which draws it anew.
+                window.refresh();
+            }));
+        Some(vec![another, pin])
+    }
+}
 
 /// Text is shown up to the size set (see `preview_limit`); the rest is
 /// left out. Formatted text (Markdown, documents) up to this size: laying it out
@@ -209,6 +261,11 @@ const IMAGES_KEPT: usize = 8;
 const PICTURE: u32 = 1024;
 
 pub struct PreviewPanel {
+    /// A pinned preview keeps its file: the files selected go to another.
+    pub pinned: bool,
+    /// When it was last clicked or brought to the front (the app's count):
+    /// of the unpinned previews, the latest shows the files selected.
+    pub focused_at: u64,
     focus: FocusHandle,
     /// The file shown (or being loaded).
     shown: Option<PathBuf>,
@@ -266,6 +323,8 @@ pub struct PreviewPanel {
 impl PreviewPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            pinned: false,
+            focused_at: 0,
             focus: cx.focus_handle(),
             shown: None,
             content: Content::Hint(tr!("Select a file to see it here.")),
@@ -298,6 +357,11 @@ impl PreviewPanel {
 
     pub fn is_fullscreen(&self) -> bool {
         self.fullscreen
+    }
+
+    /// The file shown (or being loaded).
+    pub fn shown(&self) -> Option<&Path> {
+        self.shown.as_deref()
     }
 
     /// Over the whole window (and the window in full screen), or back.
@@ -1281,6 +1345,8 @@ impl Render for PreviewPanel {
             .id("preview-panel")
             .debug_selector(|| "preview-panel".into())
             .track_focus(&self.focus)
+            // Clicked: the files selected next come here.
+            .capture_any_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Activated)))
             .size_full()
             .relative()
             .bg(ground)
@@ -1865,12 +1931,15 @@ mod fullscreen_tests {
         let log = events.clone();
         cx.update(|_, cx| {
             cx.subscribe(&panel, move |_, event: &PreviewEvent, _| {
-                log.borrow_mut().push(match event {
+                let text = match event {
                     PreviewEvent::Step(d) => format!("step {d}"),
                     PreviewEvent::Left => "left".into(),
                 PreviewEvent::Marked(_) => "marked".into(),
                 PreviewEvent::Entered => "entered".into(),
-                })
+                    // Clicks: where the files go (the app's matter).
+                    PreviewEvent::Activated | PreviewEvent::Another => return,
+                };
+                log.borrow_mut().push(text);
             })
             .detach();
         });

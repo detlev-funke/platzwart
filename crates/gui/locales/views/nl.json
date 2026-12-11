@@ -285,5 +285,8 @@
   "Nothing chosen – all are shown": "Niets gekozen – alles wordt getoond",
   "{n} of {total} chosen": "{n} van {total} gekozen",
   "{n} of {total} shown": "{n} van {total} getoond",
-  "Filter the folders by: {by}": "Mappen filteren op: {by}"
+  "Filter the folders by: {by}": "Mappen filteren op: {by}",
+  "Another preview": "Nog een voorbeeld",
+  "Pin: this preview keeps its file": "Vastmaken: dit voorbeeld houdt zijn bestand",
+  "Pinned – selected files go to another preview": "Vastgemaakt – geselecteerde bestanden gaan naar een ander voorbeeld"
 }
