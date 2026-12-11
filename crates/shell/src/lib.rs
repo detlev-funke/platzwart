@@ -80,7 +80,7 @@
 //! thumbnails (QLThumbnailGenerator). [`ShellMenu`] is the Finder's "Open
 //! With", [`open_with_dialog`] the system's "Choose Application". The
 //! network: Bonjour and WS-Discovery for the computers, `smbutil view` for
-//! their shares, the system's `mount volume` for a share ([`mount_share`]).
+//! their shares, NetFS for a share ([`mount_share`]), as "Connect to Server".
 //! [`PreviewPane`] is Quick Look's view in the window.
 //!
 //! # Other platforms
@@ -889,7 +889,7 @@ pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
 /// its UNC path, `\\server\share`. Linux: GVfs mounts it (`gio mount`, with
 /// the passwords the desktop keeps or the login of this session, else as
 /// guest) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`. macOS:
-/// the system mounts it as the Finder does (`mount volume`: the keychain,
+/// the system mounts it as "Connect to Server" does (NetFS: the keychain,
 /// else its own login dialog; cancelled there is
 /// [`io::ErrorKind::Interrupted`]), its files lie in `/Volumes`.
 /// Seconds, or a minute if the computer does not answer: call it on a
@@ -952,7 +952,7 @@ pub fn wants_login(error: &io::Error) -> bool {
 /// (`\\server\share`, `\\server\IPC$`; Windows keeps one login per computer
 /// for the session). Linux mounts it with GVfs and keeps the login for this
 /// session's further mounts on that computer; macOS mounts the share as
-/// the user (`mount volume`), or reads the computer's shares so, and keeps
+/// the user (NetFS), or reads the computer's shares so, and keeps
 /// the login for this session. Returns where the share's
 /// files lie (as [`mount_share`]), `None` for the computer. An error
 /// [`wants_login`] tells: name or password were not taken. Over the

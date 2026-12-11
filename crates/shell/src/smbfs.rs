@@ -119,9 +119,37 @@ fn escape_strictly(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
-/// The address the system mounts a share at: `smb://server/share`.
-pub(crate) fn share_address(server: &str, share: &str) -> String {
-    format!("smb://{}/{}", escape(server), escape(share))
+/// The address the system mounts a share at: `smb://server/share`; with a
+/// login `smb://DOMAIN;user@server/share` (the password apart).
+pub(crate) fn share_address(server: &str, share: &str, login: Option<&Login>) -> String {
+    let user = match login {
+        None => String::new(),
+        Some(login) if login.domain.is_empty() => format!("{}@", escape_strictly(&login.user)),
+        Some(login) => format!("{};{}@", escape_strictly(&login.domain), escape_strictly(&login.user)),
+    };
+    format!("smb://{user}{}/{}", escape(server), escape(share))
+}
+
+/// What `NetFSMountURLSync` answered, as an error: 0 is none; cancelled in
+/// the system's dialog (`userCanceledErr`, `ECANCELED`) is
+/// [`std::io::ErrorKind::Interrupted`]; name or password not taken – or
+/// wanted – is [`std::io::ErrorKind::PermissionDenied`]; an errno as it
+/// is.
+pub(crate) fn mount_error(status: i32) -> Option<std::io::Error> {
+    use std::io::{Error, ErrorKind};
+    /// `userCanceledErr`, `ECANCELED`.
+    const CANCELLED: [i32; 2] = [-128, 89];
+    /// `EPERM`, `EACCES`, `EAUTH`, `ENEEDAUTH`; NetFS's password to be
+    /// changed, password policy, account restricted; NetAuth's internal
+    /// error (what a wrong password gives).
+    const LOGIN: [i32; 8] = [1, 13, 80, 81, -5045, -5046, -5999, -6600];
+    match status {
+        0 => None,
+        status if CANCELLED.contains(&status) => Some(Error::new(ErrorKind::Interrupted, "cancelled")),
+        status if LOGIN.contains(&status) => Some(Error::new(ErrorKind::PermissionDenied, format!("the share wants a login ({status})"))),
+        status if status > 0 => Some(Error::from_raw_os_error(status)),
+        status => Some(Error::other(format!("the share could not be mounted ({status})"))),
+    }
 }
 
 /// Whether what `smbutil` wrote says the computer wants a login (or
@@ -179,8 +207,24 @@ mod tests {
         assert_eq!(view_address("nas.local", None), "//nas.local");
         let login = Login::typed(r"BUERO\jan", "p@ss word", false);
         assert_eq!(view_address("nas.local", Some(&login)), "//BUERO;jan:p%40ss%20word@nas.local");
-        assert_eq!(share_address("nas.local", "Fotos der Familie"), "smb://nas.local/Fotos%20der%20Familie");
+        assert_eq!(share_address("nas.local", "Fotos der Familie", None), "smb://nas.local/Fotos%20der%20Familie");
+        assert_eq!(share_address("nas.local", "Daten", Some(&login)), "smb://BUERO;jan@nas.local/Daten");
+        let plain = Login::typed("jan@büro", "x", false);
+        assert_eq!(share_address("nas.local", "Daten", Some(&plain)), "smb://jan%40b%C3%BCro@nas.local/Daten");
         assert_eq!(unescape("a%2"), "a%2");
+    }
+
+    /// Cancelled apart from a login refused; an errno as it is.
+    #[test]
+    fn mounts_cancelled_or_refused() {
+        use std::io::ErrorKind;
+        assert!(mount_error(0).is_none());
+        assert_eq!(mount_error(-128).map(|e| e.kind()), Some(ErrorKind::Interrupted));
+        assert_eq!(mount_error(89).map(|e| e.kind()), Some(ErrorKind::Interrupted));
+        assert_eq!(mount_error(80).map(|e| e.kind()), Some(ErrorKind::PermissionDenied));
+        assert_eq!(mount_error(-6600).map(|e| e.kind()), Some(ErrorKind::PermissionDenied));
+        assert_eq!(mount_error(2).and_then(|e| e.raw_os_error()), Some(2));
+        assert_eq!(mount_error(-6602).map(|e| e.kind()), Some(ErrorKind::Other));
     }
 
     #[test]

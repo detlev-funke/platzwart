@@ -1,9 +1,9 @@
 //! The network on macOS, the way the Finder finds and reaches it: computers
 //! that announce SMB over Bonjour, Windows PCs as Windows finds them
 //! (WS-Discovery) and those with a share mounted already; their shares as
-//! `smbutil view` lists them; a share mounted by the system (`mount
-//! volume`: its own login dialog where one is wanted, the passwords of the
-//! keychain), whose files then lie in `/Volumes`.
+//! `smbutil view` lists them; a share mounted by the system (NetFS, as
+//! "Connect to Server": its own login dialog where one is wanted, the
+//! passwords of the keychain), whose files then lie in `/Volumes`.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -116,8 +116,18 @@ pub(crate) fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
         return Ok(path);
     }
     let host = reach(server);
-    crate::finder::mount(&smbfs::share_address(&host, share), login_for(server).as_ref())?;
-    mounted(server, share).ok_or_else(|| io::Error::other(format!("{share} on {server} was mounted, but is not to be found")))
+    let points = super::netfs::mount(&host, share, login_for(server).as_ref())?;
+    found(server, share, points)
+}
+
+/// Where the share just mounted lies: where NetFS said, else where `mount`
+/// lists it.
+fn found(server: &str, share: &str, points: Vec<PathBuf>) -> io::Result<PathBuf> {
+    points
+        .into_iter()
+        .find(|point| point.is_dir())
+        .or_else(|| mounted(server, share))
+        .ok_or_else(|| io::Error::other(format!("{share} on {server} was mounted, but is not to be found")))
 }
 
 /// The share mounted as `login` (or, without a share, the computer's list
@@ -127,8 +137,8 @@ pub(crate) fn log_in(server: &str, share: Option<&str>, login: &Login) -> io::Re
     let host = reach(server);
     let found = match share {
         Some(share) => {
-            crate::finder::mount(&smbfs::share_address(&host, share), Some(login))?;
-            Some(mounted(server, share).ok_or_else(|| io::Error::other(format!("{share} on {server} was mounted, but is not to be found")))?)
+            let points = super::netfs::mount(&host, share, Some(login))?;
+            Some(found(server, share, points)?)
         }
         None => {
             view(&host, Some(login), false)?;

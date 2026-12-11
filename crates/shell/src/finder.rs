@@ -70,19 +70,6 @@ const CHOOSE_APP: &str = r#"on run argv
 	end try
 end run"#;
 
-/// Mounts its first argument (`smb://server/share`) as the system does:
-/// its own login dialog where one is wanted (passwords kept in the
-/// keychain) – or, with a second argument, as that user, the password in
-/// the environment (never in an argument, never in the script).
-const MOUNT: &str = r#"on run argv
-	if (count argv) > 1 then
-		mount volume (item 1 of argv) as user name (item 2 of argv) with password (system attribute "PLATZWART_PASSWORD")
-	else
-		mount volume (item 1 of argv)
-	end if
-	return ""
-end run"#;
-
 /// Moves `paths` to the trash with the Finder (it keeps what "Put Back"
 /// needs) and tells where each went, in the same order.
 pub(crate) fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
@@ -120,32 +107,6 @@ pub(crate) fn choose_app() -> io::Result<Option<PathBuf>> {
     Ok(places(&run(CHOOSE_APP, &[])?).into_iter().next())
 }
 
-/// Mounts `address` (`smb://server/share`): as `login`, or as the system
-/// does (its login dialog, the keychain). Cancelled:
-/// [`io::ErrorKind::Interrupted`]; name or password not taken (with a
-/// login): [`io::ErrorKind::PermissionDenied`].
-pub(crate) fn mount(address: &str, login: Option<&crate::Login>) -> io::Result<()> {
-    let user = login.map(|login| if login.domain.is_empty() { login.user.clone() } else { format!("{};{}", login.domain, login.user) });
-    let mut args: Vec<&OsStr> = vec![OsStr::new(address)];
-    args.extend(user.as_deref().map(OsStr::new));
-    let password = login.map_or("", |login| login.password.as_str());
-    run_with(MOUNT, &args, &[("PLATZWART_PASSWORD", password)]).map(drop).map_err(|err| mount_error(err, login.is_some()))
-}
-
-/// A mount's error: cancelling (-128) apart; with a login, what speaks of
-/// authentication as a login not taken.
-fn mount_error(err: io::Error, with_login: bool) -> io::Error {
-    let text = err.to_string();
-    if text.ends_with("(-128)") {
-        return io::Error::new(io::ErrorKind::Interrupted, "cancelled");
-    }
-    let lower = text.to_lowercase();
-    if with_login && ["auth", "password", "user name", "(-5045)", "(-6600)"].iter().any(|said| lower.contains(said)) {
-        return io::Error::new(io::ErrorKind::PermissionDenied, text);
-    }
-    err
-}
-
 /// Each pair as the three arguments `PUT_BACK` takes.
 fn put_back_args(pairs: &[(PathBuf, PathBuf)]) -> io::Result<Vec<std::ffi::OsString>> {
     let mut args = Vec::with_capacity(pairs.len() * 3);
@@ -177,19 +138,14 @@ fn failures(answer: &str) -> Vec<(PathBuf, String)> {
 }
 
 /// Runs `script` with `args`; its answer, or what went wrong.
-fn run(script: &str, args: &[&OsStr]) -> io::Result<String> {
-    run_with(script, args, &[])
-}
-
-/// Runs `script` with `args` and these variables in its environment.
 #[cfg(target_os = "macos")]
-fn run_with(script: &str, args: &[&OsStr], env: &[(&str, &str)]) -> io::Result<String> {
+fn run(script: &str, args: &[&OsStr]) -> io::Result<String> {
     use std::process::{Command, Stdio};
     let mut command = Command::new("/usr/bin/osascript");
     for line in script.lines() {
         command.arg("-e").arg(line);
     }
-    let out = command.args(args).envs(env.iter().copied()).stdin(Stdio::null()).output()?;
+    let out = command.args(args).stdin(Stdio::null()).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -198,7 +154,7 @@ fn run_with(script: &str, args: &[&OsStr], env: &[(&str, &str)]) -> io::Result<S
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_with(_script: &str, _args: &[&OsStr], _env: &[(&str, &str)]) -> io::Result<String> {
+fn run(_script: &str, _args: &[&OsStr]) -> io::Result<String> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "there is no Finder here"))
 }
 
@@ -230,8 +186,6 @@ mod tests {
             assert!(script.contains(r#"tell application "Finder""#));
         }
         assert!(CHOOSE_APP.starts_with("on run argv") && CHOOSE_APP.ends_with("end run"));
-        // The password from the environment only.
-        assert!(MOUNT.starts_with("on run argv") && MOUNT.ends_with("end run") && !MOUNT.contains("password (item"));
     }
 
     #[test]
@@ -271,17 +225,5 @@ mod tests {
         let other = script_error("12:40: execution error: Finder got an error: Can’t get alias \"x\". (-1728)\n");
         assert_eq!(other.to_string(), "Finder got an error: Can’t get alias \"x\". (-1728)");
         assert_eq!(script_error("").to_string(), "the Finder did not answer");
-    }
-
-    /// A mount cancelled is not a failure to report; a login refused only
-    /// counts as such when one was given.
-    #[test]
-    fn mounts_cancelled_or_refused() {
-        let error = |text: &str| script_error(&format!("1:2: execution error: {text}\n"));
-        assert_eq!(mount_error(error("User canceled. (-128)"), false).kind(), io::ErrorKind::Interrupted);
-        let refused = "The user name or password is incorrect. (-5045)";
-        assert_eq!(mount_error(error(refused), true).kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(mount_error(error(refused), false).kind(), io::ErrorKind::Other);
-        assert_eq!(mount_error(error("There was a problem connecting to the server. (-36)"), true).kind(), io::ErrorKind::Other);
     }
 }

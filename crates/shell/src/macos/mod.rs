@@ -5,12 +5,13 @@
 //! pictures of files as Quick Look makes them (`quicklook.rs`) and its
 //! preview in the window (`preview.rs`); "Open With"
 //! as the context menu and the chooser (`apps.rs`); the network – Bonjour,
-//! `smbutil`, the system's mounts (`network.rs`, `bonjour.rs`). What has
+//! `smbutil`, NetFS's mounts (`network.rs`, `bonjour.rs`, `netfs.rs`). What has
 //! no backend here yet is [`crate::unsupported`]'s.
 
 mod apps;
 mod bonjour;
 mod icons;
+mod netfs;
 mod network;
 mod pasteboard;
 mod preview;

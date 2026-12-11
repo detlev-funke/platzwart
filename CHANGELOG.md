@@ -75,9 +75,10 @@ in the file properties of `platzwart.exe`.
 - **macOS: the network.** The tree has "Network" on macOS too: the
   computers that announce file sharing (Bonjour – Macs, NAS, Samba
   servers), the Windows PCs and those with a share mounted, their shared
-  folders, and the folders in them. A share is mounted as the Finder
-  mounts it – with the password of the keychain, else macOS asks with its
-  own login dialog – and lies in `/Volumes`. A computer that lists its
+  folders, and the folders in them. A share is mounted as the Finder's
+  "Connect to Server" mounts it – with the password of the keychain, else
+  macOS asks with its own login dialog – and lies in `/Volumes`; no
+  permission to control the Finder is needed. A computer that lists its
   shares only after a login asks with Platzwart's; "Remember in the
   keychain" keeps it there. Not yet tried on a Mac.
 - **macOS: Quick Look in the preview.** PDFs, Word, Excel and PowerPoint
