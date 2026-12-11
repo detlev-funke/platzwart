@@ -104,10 +104,12 @@ impl gpui_kit::component::dock::Panel for PreviewPanel {
     /// Another preview, and the pin (as on the Files panels), in the tab row.
     fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
         let another = Button::new("another-preview")
+            .debug_selector(|| "another-preview".into())
             .icon(Icon::new(IconName::Plus))
             .tooltip(tr!("Another preview"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Another)));
         let pin = Button::new("pin-preview")
+            .debug_selector(|| "pin-preview".into())
             .icon(Icon::new(if self.pinned { IconName::PinOff } else { IconName::Pin }))
             .selected(self.pinned)
             .tooltip(if self.pinned {

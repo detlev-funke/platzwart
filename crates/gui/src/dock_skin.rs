@@ -3,9 +3,10 @@
 //! - scales with the zoom and carries a light accent tint,
 //! - starts with a grip to drag the panel shown elsewhere (its title and
 //!   the empty rest of the row drag it too), then – for a
-//!   panel alone – its title, small and muted, then the panel's own buttons
-//!   (the pin of a file panel) – short ways for the mouse –, then the tabs
-//!   when the group holds several panels,
+//!   panel alone – its title, small and muted, or the tabs when the group
+//!   holds several panels, then right of them the buttons of the panel
+//!   shown (the pin of a file panel or a preview) – short ways for the
+//!   mouse –,
 //! - ends with a close button,
 //! - and has a context menu on each tab.
 
@@ -142,7 +143,11 @@ impl TabGroupRenderer for Tabs {
             drags(title, group, shown_ix, cx)
         });
         let tabs = (visible.len() > 1).then(|| {
-            h_flex().h_full().children(visible.iter().map(|&ix| tab(group, ix, displayed, cx))).into_any_element()
+            h_flex()
+                .debug_selector(|| "tab-row-tabs".into())
+                .h_full()
+                .children(visible.iter().map(|&ix| tab(group, ix, displayed, cx)))
+                .into_any_element()
         });
 
         // The rest of the row: room to drop a panel behind the last tab.
@@ -188,11 +193,18 @@ impl TabGroupRenderer for Tabs {
             .text_color(muted)
             .child(grip)
             .children(title)
-            .when(!buttons.is_empty(), |this| {
-                this.child(h_flex().h_full().gap_0p5().children(buttons.into_iter().map(|button| button.xsmall().ghost())))
-            })
             .children(bar.map(|bar| h_flex().h_full().items_center().child(bar)))
             .children(tabs)
+            // Right of the title or the tabs: they belong to the panel shown.
+            .when(!buttons.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .debug_selector(|| "tab-row-buttons".into())
+                        .h_full()
+                        .gap_0p5()
+                        .children(buttons.into_iter().map(|button| button.xsmall().ghost())),
+                )
+            })
             .child(space)
             .child(h_flex().h_full().px_1().children(close))
             .into_any_element()

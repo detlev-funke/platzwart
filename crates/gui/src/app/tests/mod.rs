@@ -18,6 +18,7 @@ mod own_change;
 #[cfg(windows)]
 mod own_console;
 mod paste;
+mod previews;
 mod remote_clip;
 mod remote_drag;
 mod remote_keys;
