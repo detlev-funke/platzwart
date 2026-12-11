@@ -100,6 +100,16 @@ pub fn mime_of(name: &str) -> Option<String> {
         "CF_WAVE" => "audio/wav",
         "CF_HDROP" | "UniformResourceLocatorW" | "UniformResourceLocator" => "text/uri-list",
         "XML Spreadsheet" => "application/xml",
+        // macOS names its pasteboard types by UTI.
+        "public.utf8-plain-text" | "public.utf16-plain-text" | "public.utf16-external-plain-text" | "NSStringPboardType" => "text/plain",
+        "public.html" | "Apple HTML pasteboard type" => "text/html",
+        "public.rtf" | "NeXT Rich Text Format v1.0 pasteboard type" => "text/rtf",
+        "public.png" => "image/png",
+        "public.jpeg" => "image/jpeg",
+        "com.compuserve.gif" => "image/gif",
+        "public.tiff" | "NeXT TIFF v4.0 pasteboard type" => "image/tiff",
+        "public.svg-image" => "image/svg+xml",
+        "public.file-url" | "public.url" | "NSFilenamesPboardType" => "text/uri-list",
         // Some programs name their formats by MIME type already.
         _ if name.contains('/') && !name.contains(char::is_whitespace) => return Some(name.to_lowercase()),
         _ => return None,
@@ -109,14 +119,14 @@ pub fn mime_of(name: &str) -> Option<String> {
 
 /// The forms that list files: on a drive, or handed over when pasted.
 fn is_file_list(name: &str) -> bool {
-    matches!(name, "CF_HDROP" | "FileGroupDescriptorW")
+    matches!(name, "CF_HDROP" | "FileGroupDescriptorW" | "public.file-url")
 }
 
 /// The form that tells best what the content is: a picture before HTML,
 /// HTML before plain text.
 fn main_form(forms: &[Form]) -> Option<&Form> {
-    const ORDER: [&str; 9] =
-        ["image/png", "image/jpeg", "image/gif", "image/svg+xml", "image/bmp", "text/html", "text/rtf", "text/csv", "text/plain"];
+    const ORDER: [&str; 10] =
+        ["image/png", "image/jpeg", "image/gif", "image/svg+xml", "image/bmp", "image/tiff", "text/html", "text/rtf", "text/csv", "text/plain"];
     ORDER.iter().find_map(|mime| forms.iter().find(|f| f.mime.as_deref() == Some(*mime))).or(forms.first())
 }
 
@@ -316,7 +326,7 @@ pub fn decode(form: &Form, bytes: &[u8]) -> Shown {
     let mime = form.mime.as_deref().unwrap_or_default();
     let image = |format: ImageFormat, bytes: Vec<u8>| Shown::Image { hex: hex_dump(&bytes), image: Arc::new(Image::from_bytes(format, bytes)) };
     match name {
-        "CF_UNICODETEXT" | "FileNameW" | "UniformResourceLocatorW" => return text(utf16(bytes), "text", None),
+        "CF_UNICODETEXT" | "FileNameW" | "UniformResourceLocatorW" | "public.utf16-plain-text" => return text(utf16(bytes), "text", None),
         "HTML Format" => {
             let source = utf8(bytes);
             let html = fragment(&source).map(str::to_string);
@@ -963,7 +973,7 @@ pub fn field(view: &Entity<ClipboardView>, cx: &App) -> Button {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClipboardView, FileEntry, Form, Shown, count, count_virtual, decode, dib_to_bmp, field, fragment, hex_dump, main_form, mime_of, summary};
+    use super::{ClipboardView, FileEntry, Form, Shown, count, count_virtual, decode, dib_to_bmp, field, fragment, hex_dump, is_file_list, main_form, mime_of, summary};
     use crate::clip_plan::Clip;
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, div, px, size};
     use platzwart_core::format;
@@ -987,6 +997,14 @@ mod tests {
         assert_eq!(mime_of("PNG").as_deref(), Some("image/png"));
         assert_eq!(mime_of("image/SVG+xml").as_deref(), Some("image/svg+xml"));
         assert_eq!(mime_of("Chromium internal source URL"), None);
+        // macOS' types.
+        assert_eq!(mime_of("public.utf8-plain-text").as_deref(), Some("text/plain"));
+        assert_eq!(mime_of("public.png").as_deref(), Some("image/png"));
+        assert_eq!(mime_of("public.file-url").as_deref(), Some("text/uri-list"));
+        assert!(is_file_list("public.file-url"));
+        let mac = [form(1, "public.utf8-plain-text", 10), form(2, "public.html", 400), form(3, "public.tiff", 9000)];
+        assert_eq!(main_form(&mac).unwrap().name, "public.tiff");
+        assert_eq!(main_form(&mac[..2]).unwrap().name, "public.html");
         let forms = [form(13, "CF_UNICODETEXT", 10), form(49_000, "HTML Format", 500), form(49_001, "PNG", 2000)];
         assert_eq!(main_form(&forms).unwrap().name, "PNG");
         assert_eq!(main_form(&forms[..2]).unwrap().name, "HTML Format");

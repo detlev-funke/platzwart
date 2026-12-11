@@ -69,7 +69,12 @@
 //! Linux: by themselves, without Finder's dialogs; a name taken gets a free
 //! one. The Finder, asked with AppleScript, moves to the trash and tells
 //! where each entry went ([`trash`]), takes them back out ([`put_back`])
-//! and shows its "Get Info" window ([`properties`]).
+//! and shows its "Get Info" window ([`properties`]). Files go on the
+//! general pasteboard as the Finder puts them there (`public.file-url`
+//! items, [`copy_files_to_clipboard`]); a cut is marked with a type of
+//! Platzwart's own, which only Platzwart reads – the Finder has no cut.
+//! The clipboard's forms ([`clipboard_formats`]) are the pasteboard's
+//! types by their UTIs.
 //!
 //! # Other platforms
 //!

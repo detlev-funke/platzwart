@@ -20,6 +20,12 @@ in the file properties of `platzwart.exe`.
   stays in the Trash, to be undone again. "Properties" opens the
   Finder's "Get Info" window. macOS asks once whether Platzwart may
   control the Finder. Not yet tried on a Mac.
+- **macOS: copying and cutting files to paste them.** Ctrl+C and Ctrl+X
+  put files on the pasteboard as the Finder does – the Finder pastes them
+  with Cmd+V, and Platzwart pastes what was copied in the Finder; a cut
+  moves only when pasted in Platzwart (the Finder has no cut). The
+  clipboard card names the pasteboard's types (`public.png`,
+  `public.html` …) and shows their content. Not yet tried on a Mac.
 
 ### Changed
 

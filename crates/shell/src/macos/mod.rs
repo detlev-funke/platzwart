@@ -1,16 +1,20 @@
 //! macOS backend: copy and move of its own ([`crate::copy`]), as on Linux –
 //! without Finder's dialogs; the Finder's "Get Info" window as the
-//! properties ([`crate::finder`]). What has no backend here yet is
+//! properties ([`crate::finder`]); files on the general pasteboard
+//! (`pasteboard.rs`). What has no backend here yet is
 //! [`crate::unsupported`]'s.
+
+mod pasteboard;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::{FileOp, OpOutcome, OpUi};
 
-// The rest: what is defined here takes precedence over what the glob
-// brings.
+// The rest: what is defined or named here takes precedence over what the
+// glob brings.
 pub(crate) use crate::unsupported::*;
+pub(crate) use pasteboard::{clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard};
 
 /// No dialogs on macOS (as on Linux): a name taken gets a free one, as
 /// with [`OpUi::Silent`], and nothing is ever replaced.

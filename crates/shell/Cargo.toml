@@ -39,6 +39,13 @@ png = "0.18"
 md5 = "0.8"
 resvg = { version = "0.49", default-features = false }
 
+# macOS: AppKit and Foundation through objc2 – the versions gpui's macOS
+# dependencies use already; only the classes asked for are compiled.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
