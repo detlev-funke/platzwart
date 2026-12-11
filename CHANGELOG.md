@@ -34,6 +34,19 @@ in the file properties of `platzwart.exe`.
   more than 1 % control characters in its first 8 KiB counts as binary
   data, as one with a NUL byte there did already.
 
+### Fixed
+
+- **Photos no longer stay unread while a list sorts by them:** A photo
+  wanted again while it was being read – the list sorting anew as the
+  first ones came – was read twice, and the second reading made the
+  first unknown again: sorted by "Date taken", a photo could stay among
+  those not read until the list was drawn again. What is read is now
+  kept only as it was asked for: read twice, nothing changes; read
+  before the file changed, it is read again. On the way, the checks on
+  Linux: tests of the folder tree and of Undo across drives no longer
+  assume Windows' names – there names count with their case, and
+  folders are not listed by name.
+
 ## [2026.1211.1752] – 2026-12-11
 
 The packages of 2026.1211.1705 were never published – its Mac disk

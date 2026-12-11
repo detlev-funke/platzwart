@@ -1915,6 +1915,10 @@ mod tests {
         assert_eq!(shared.key(), shared.clone().key());
     }
 
+    /// Names are found in any case on Windows and macOS – on Linux only as
+    /// they are.
+    const IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
     fn file(name: &str, size: u64) -> Entry {
         Entry { name: name.into(), kind: NodeKind::File, size, allocated: size.div_ceil(4096) * 4096, compressed: false, modified: 0, created: 0, subdir: None }
     }
@@ -1936,7 +1940,7 @@ mod tests {
 
         // b before a: order across directories does not matter.
         tree.apply(Listing { token: 2, entries: vec![file("g", 5)], errors: 1, relist: false });
-        let b = tree.find_path(&Path::new(root_path).join("B")).unwrap();
+        let b = tree.find_path(&Path::new(root_path).join(if IGNORES_CASE { "B" } else { "b" })).unwrap();
         assert!(tree.node(b).is_complete());
         assert!(tree.node(b).has_errors);
         assert!(!tree.is_complete());
@@ -1969,7 +1973,7 @@ mod tests {
         // How far the tree knows a path: all of it, up to a folder, not at all.
         let path = |p: &str| Path::new(root_path).join(p);
         assert_eq!(tree.find_nearest(&path("a/deep/y")), tree.find_path(&path("a/deep/y")).map(|y| (y, 0)));
-        assert_eq!(tree.find_nearest(&path("A/deep/neu/tief.txt")), Some((deep, 2)));
+        assert_eq!(tree.find_nearest(&path(if IGNORES_CASE { "A/deep/neu/tief.txt" } else { "a/deep/neu/tief.txt" })), Some((deep, 2)));
         assert_eq!(tree.find_nearest(&path("a/deep/x")), Some((deep, 1)), "removed: not known");
         assert_eq!(tree.find_nearest(Path::new(if cfg!(windows) { "Q:\\x" } else { "relative" })), None);
 
@@ -2124,7 +2128,8 @@ mod tests {
     }
 
     /// Many paths at once, found as each alone: in a folder with many of
-    /// them (in one go) and with few, in any spelling.
+    /// them (in one go) and with few, in any spelling where names ignore
+    /// case – where they do not, only as they are.
     #[test]
     fn many_paths_at_once() {
         let root_path = if cfg!(windows) { "C:\\" } else { "/" };
@@ -2134,12 +2139,15 @@ mod tests {
         tree.apply(Listing { token: 0, entries, errors: 0, relist: false });
         tree.apply(Listing { token: 1, entries: vec![file("ä.txt", 1)], errors: 0, relist: false });
         let path = |p: &str| Path::new(root_path).join(p);
-        let mut paths: Vec<PathBuf> = (0..20).map(|i| path(&format!("F{i}.txt"))).collect();
-        paths.extend([path("fehlt.txt"), path("sub/Ä.txt"), path("SUB"), path("sub/nein"), PathBuf::from(root_path)]);
+        let spelled = |name: &str| if IGNORES_CASE { name.to_uppercase() } else { name.to_string() };
+        let mut paths: Vec<PathBuf> = (0..20).map(|i| path(&spelled(&format!("f{i}.txt")))).collect();
+        paths.extend([path("fehlt.txt"), path("sub/Ä.txt"), path(&spelled("sub")), path("sub/nein"), PathBuf::from(root_path)]);
+        paths.extend((0..10).map(|i| path(&format!("F{i}.txt"))));
         let each: Vec<Option<NodeId>> = paths.iter().map(|p| tree.find_path(p)).collect();
         assert_eq!(tree.find_paths(&paths), each);
         assert!(each[..20].iter().all(Option::is_some) && each[20].is_none() && each[22].is_some());
-        assert_eq!(each[21].is_some(), cfg!(any(windows, target_os = "macos")), "Ä is ä where names ignore case");
+        assert_eq!(each[21].is_some(), IGNORES_CASE, "Ä is ä where names ignore case");
+        assert!(each[25..].iter().all(|f| f.is_some() == IGNORES_CASE), "F is f where names ignore case");
     }
 
     /// A folder listed again: what is gone goes, what is new comes (its
@@ -2478,9 +2486,11 @@ mod tests {
         assert_eq!((tree.node(network).size, tree.node(network).files), (12, 2));
         assert_eq!(tree.view(OWN).node(network).size, 5);
 
-        // UNC paths, written any way.
+        // UNC paths, written any way – computers and shares in any case;
+        // the folders in them as names are found on this system.
         let at = |p: &str| tree.find_path(Path::new(p));
-        assert_eq!(at(r"\\nas\daten\sub"), Some(sub));
+        assert_eq!(at(r"\\nas\daten\Sub"), Some(sub));
+        assert_eq!(at(r"\\nas\daten\sub").is_some(), IGNORES_CASE);
         assert_eq!(at("//NAS/Daten/"), Some(daten));
         assert_eq!(at(r"\\?\UNC\nas\fotos"), Some(shares[1]));
         assert_eq!((at(r"\\NAS"), at(r"\\")), (Some(nas), Some(network)));

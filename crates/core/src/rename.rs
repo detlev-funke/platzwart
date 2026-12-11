@@ -640,7 +640,9 @@ mod tests {
         assert_eq!(undone.elsewhere, [back[0].clone()]);
         assert_eq!(undone.moved, [back[1].clone()]);
         assert!(undone.errors.is_empty() && undone.taken.is_empty());
-        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        // Sorted: only NTFS lists by name.
+        let mut names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
         assert_eq!(names, ["a.txt", "alt"], "where it was, nothing else");
         let _ = std::fs::remove_dir_all(&dir);
     }

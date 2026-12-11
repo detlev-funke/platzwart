@@ -55,35 +55,41 @@ struct Store {
     /// Counts the arrivals: lists sorted by what photos tell sort anew.
     generation: u64,
     readers: Readers<Line>,
-    results: async_channel::Receiver<Outcome<PathBuf, Option<Photo>>>,
+    results: async_channel::Receiver<Outcome<Wish, Option<Photo>>>,
     receiving: Option<Task<()>>,
 }
+
+/// A file to read, with its modification time when it was asked for.
+type Wish = (PathBuf, i64);
 
 /// The files to read: a stack, the one wanted last on top.
 #[derive(Default)]
 struct Line {
     stack: Vec<PathBuf>,
-    /// In the line, and when last put on top.
-    queued: HashMap<PathBuf, Instant>,
+    /// In the line: when last put on top, and the modification time asked
+    /// for.
+    queued: HashMap<PathBuf, (Instant, i64)>,
 }
 
 impl Line {
-    /// `path` is wanted (again): on top – unless it was put there a moment ago.
-    fn want(&mut self, path: &Path, now: Instant) {
-        if let Some(at) = self.queued.get(path)
-            && now.saturating_duration_since(*at) < AGAIN
+    /// `path` is wanted (again): on top – unless it was put there a moment
+    /// ago, as it is now.
+    fn want(&mut self, path: &Path, modified: i64, now: Instant) {
+        if let Some(&(at, asked)) = self.queued.get(path)
+            && asked == modified
+            && now.saturating_duration_since(at) < AGAIN
         {
             return;
         }
-        self.queued.insert(path.to_path_buf(), now);
+        self.queued.insert(path.to_path_buf(), (now, modified));
         self.stack.push(path.to_path_buf());
     }
 
     /// The next file to read (older copies further down are skipped later).
-    fn pop(&mut self) -> Option<PathBuf> {
+    fn pop(&mut self) -> Option<Wish> {
         while let Some(path) = self.stack.pop() {
-            if self.queued.remove(&path).is_some() {
-                return Some(path);
+            if let Some((_, modified)) = self.queued.remove(&path) {
+                return Some((path, modified));
             }
         }
         None
@@ -91,10 +97,10 @@ impl Line {
 }
 
 impl background::Line for Line {
-    type Wish = PathBuf;
+    type Wish = Wish;
 
     /// The one wanted last; none is ever given up.
-    fn next(&mut self, _: Instant) -> (Option<PathBuf>, Vec<PathBuf>) {
+    fn next(&mut self, _: Instant) -> (Option<Wish>, Vec<Wish>) {
         (self.pop(), Vec::new())
     }
 }
@@ -111,7 +117,7 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 }
 
 fn start() -> Store {
-    let (readers, results) = Readers::start(READERS, "photos", |path: &PathBuf| photo::read(path));
+    let (readers, results) = Readers::start(READERS, "photos", |(path, _): &Wish| photo::read(path));
     Store { pending: HashMap::new(), watchers: HashSet::new(), generation: 0, readers, results, receiving: None }
 }
 
@@ -139,7 +145,7 @@ pub fn want(path: &Path, modified: i64) {
     }
     with(|store| {
         store.pending.insert(path.to_path_buf(), modified);
-        store.readers.want(|line, now| line.want(path, now));
+        store.readers.want(|line, now| line.want(path, modified, now));
     });
 }
 
@@ -175,11 +181,17 @@ pub fn generation() -> u64 {
 impl Store {
     /// A round of what was read: kept, and the views told; done when
     /// nothing is pending any more.
-    fn take_in(&mut self, arrived: Vec<Outcome<PathBuf, Option<Photo>>>) -> TakenIn {
+    fn take_in(&mut self, arrived: Vec<Outcome<Wish, Option<Photo>>>) -> TakenIn {
         let any = !arrived.is_empty();
         for outcome in arrived {
-            if let Outcome::Done(path, photo) = outcome {
-                let modified = self.pending.remove(&path).unwrap_or_default();
+            // Kept only as asked for now: a photo wanted again while it was
+            // being read is read twice (the second is no longer asked for),
+            // and one that changed meanwhile is read again. Kept under no
+            // time, the second used to make the first unknown again.
+            if let Outcome::Done((path, modified), photo) = outcome
+                && self.pending.get(&path) == Some(&modified)
+            {
+                self.pending.remove(&path);
                 write_known(|known| known.insert(path, (modified, photo.map(Arc::new))));
             }
         }
@@ -212,19 +224,43 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// The file wanted last is read first; wanted again a moment later it
-    /// keeps its place, later it goes on top again – and is read once.
+    /// keeps its place, later it goes on top again – and is read once, as
+    /// it was last asked for; changed, it goes on top at once.
     #[test]
     fn the_line() {
         let start = Instant::now();
         let mut line = Line::default();
-        line.want(Path::new("a.jpg"), start);
-        line.want(Path::new("b.jpg"), start);
-        line.want(Path::new("a.jpg"), start + Duration::from_millis(50));
+        line.want(Path::new("a.jpg"), 1, start);
+        line.want(Path::new("b.jpg"), 1, start);
+        line.want(Path::new("a.jpg"), 1, start + Duration::from_millis(50));
         assert_eq!(line.stack.len(), 2, "a moment later: no second copy");
-        line.want(Path::new("a.jpg"), start + Duration::from_secs(1));
-        assert_eq!(line.pop(), Some(PathBuf::from("a.jpg")));
-        assert_eq!(line.pop(), Some(PathBuf::from("b.jpg")));
+        line.want(Path::new("a.jpg"), 1, start + Duration::from_secs(1));
+        assert_eq!(line.pop(), Some((PathBuf::from("a.jpg"), 1)));
+        assert_eq!(line.pop(), Some((PathBuf::from("b.jpg"), 1)));
         assert_eq!(line.pop(), None, "the older copy of a.jpg is skipped");
+
+        line.want(Path::new("a.jpg"), 1, start);
+        line.want(Path::new("b.jpg"), 1, start);
+        line.want(Path::new("a.jpg"), 2, start + Duration::from_millis(50));
+        assert_eq!(line.pop(), Some((PathBuf::from("a.jpg"), 2)), "changed: on top at once");
+        assert_eq!(line.pop(), Some((PathBuf::from("b.jpg"), 1)));
+        assert_eq!(line.pop(), None);
+    }
+
+    /// What arrives is kept only as asked for now: read before the file
+    /// changed, it waits for the next reading; read twice, the second
+    /// changes nothing (it used to make the photo unknown again).
+    #[test]
+    fn kept_as_asked_for() {
+        use super::{Outcome, known, with};
+        let path = PathBuf::from("bild.jpg");
+        with(|store| store.pending.insert(path.clone(), 2));
+        let taken = with(|store| store.take_in(vec![Outcome::Done((path.clone(), 1), None)]));
+        assert!(!taken.done && known(&path, 1).is_none() && known(&path, 2).is_none(), "read before it changed");
+        let taken = with(|store| store.take_in(vec![Outcome::Done((path.clone(), 2), None)]));
+        assert!(taken.done && known(&path, 2).is_some());
+        with(|store| store.take_in(vec![Outcome::Done((path.clone(), 2), None)]));
+        assert!(known(&path, 2).is_some(), "read twice: still known");
     }
 }
 
