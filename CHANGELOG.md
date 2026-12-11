@@ -10,6 +10,8 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+## [2026.1211.1705] – 2026-12-11
+
 ### Added
 
 - **More than one preview, each with a pin.** The "+" in a preview's
@@ -616,6 +618,15 @@ in the file properties of `platzwart.exe`.
   release may write to the repository; the build tools of GitHub are
   pinned to their exact version; the dependencies are exactly those in
   `Cargo.lock`.
+
+### Known limitations
+
+- **macOS:** Not yet tried on a Mac. Still missing there: system icons,
+  the file clipboard (copying and cutting files to paste them), the
+  properties dialog, preview handlers and thumbnails, the Explorer
+  context menu and restoring from the Trash.
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5.
 
 ## [2026.1208.1251] – 2026-12-08
 
