@@ -51,7 +51,9 @@ in the file properties of `platzwart.exe`.
   were. What cannot go back (its folder is gone, its name is taken)
   stays in the Trash, to be undone again. "Properties" opens the
   Finder's "Get Info" window. macOS asks once whether Platzwart may
-  control the Finder. Not yet tried on a Mac.
+  control the Finder; without that permission the system moves them to
+  the Trash itself (the Finder's "Put Back" is then not offered for
+  them) and undo moves them back by name. Not yet tried on a Mac.
 - **macOS: copying and cutting files to paste them.** Ctrl+C and Ctrl+X
   put files on the pasteboard as the Finder does – the Finder pastes them
   with Cmd+V, and Platzwart pastes what was copied in the Finder; a cut

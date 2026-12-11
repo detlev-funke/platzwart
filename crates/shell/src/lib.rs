@@ -810,14 +810,15 @@ pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -
 /// Moves `paths` to the trash and tells where each went there, in the same
 /// order – what [`put_back`] needs. On macOS the Finder does it, asked with
 /// AppleScript: it keeps what its own "Put Back" needs, and it may reach
-/// the trash, which macOS keeps from other programs. Elsewhere
+/// the trash, which macOS keeps from other programs; where Platzwart may
+/// not control the Finder, the system moves them (NSFileManager). Elsewhere
 /// [`io::ErrorKind::Unsupported`]: the app uses the `trash` crate there,
 /// which finds what it deleted by its old path.
 ///
 /// Blocks until the Finder answered: call it on a background thread.
 pub fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     #[cfg(target_os = "macos")]
-    return finder::trash(paths);
+    return sys::trash(paths);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = paths;
@@ -829,10 +830,12 @@ pub fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
 /// `(where in the trash, where it was)`, as [`trash`] told. On macOS the
 /// Finder moves them; what cannot go back (the folder is gone, the name is
 /// taken) stays in the trash, the others go – the first failure is the
-/// error. Elsewhere [`io::ErrorKind::Unsupported`]. Blocks like [`trash`].
+/// error. Without the Finder they are moved back by name – where macOS
+/// lets Platzwart into the trash. Elsewhere [`io::ErrorKind::Unsupported`].
+/// Blocks like [`trash`].
 pub fn put_back(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    return finder::put_back(pairs);
+    return sys::put_back(pairs);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = pairs;
@@ -844,8 +847,8 @@ pub fn put_back(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
 /// something there: a taken name is an [`io::ErrorKind::AlreadyExists`]
 /// error and both stay as they were. On Windows in one step
 /// (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`), on Linux too where
-/// the file system can (`renameat2` with `RENAME_NOREPLACE`); elsewhere
-/// checked first, then renamed. Another case of the same name (`a.txt` → `A.txt`)
+/// the file system can (`renameat2` with `RENAME_NOREPLACE`), on macOS
+/// (`renamex_np` with `RENAME_EXCL`); elsewhere checked first, then renamed. Another case of the same name (`a.txt` → `A.txt`)
 /// is the same entry and goes.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     sys::rename_no_replace(from, to)

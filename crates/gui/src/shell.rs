@@ -140,9 +140,10 @@ thread_local! {
 
 /// Moves `paths` to the recycle bin (Windows) or the trash in one go – one
 /// shell operation, quick also for many entries. Whether each went, the
-/// caller sees on disk. On macOS the Finder moves them and tells where each
-/// is now, in the same order – what brings them back there; elsewhere undo
-/// finds them by their old path, and nothing is told.
+/// caller sees on disk. On macOS the Finder (where it may, else the
+/// system) moves them and tells where each is now, in the same order –
+/// what brings them back there; elsewhere undo finds them by their old
+/// path, and nothing is told.
 pub fn trash_all(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     #[cfg(target_os = "macos")]
     return platzwart_shell::trash(paths).map_err(|e| e.to_string());

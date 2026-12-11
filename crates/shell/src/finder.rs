@@ -165,12 +165,28 @@ fn script_error(stderr: &str) -> io::Error {
     let text = stderr.trim();
     let text = text.split_once("execution error: ").map_or(text, |(_, rest)| rest);
     if text.ends_with("(-1743)") || text.ends_with("(-1744)") {
-        return io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Platzwart may not control the Finder – allow it in System Settings › Privacy & Security › Automation",
-        );
+        return io::Error::new(io::ErrorKind::PermissionDenied, NotAllowed);
     }
     io::Error::other(if text.is_empty() { "the Finder did not answer" } else { text }.to_string())
+}
+
+/// Platzwart may not control the Finder: the user said no, or has not been
+/// asked and cannot be.
+#[derive(Debug)]
+struct NotAllowed;
+
+impl std::fmt::Display for NotAllowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Platzwart may not control the Finder – allow it in System Settings › Privacy & Security › Automation")
+    }
+}
+
+impl std::error::Error for NotAllowed {}
+
+/// Whether `error` is the Finder refused to Platzwart (no permission to
+/// control it): then what does without the Finder is tried.
+pub(crate) fn not_allowed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<NotAllowed>())
 }
 
 #[cfg(test)]
@@ -222,8 +238,10 @@ mod tests {
         let denied = script_error("41:79: execution error: Not authorized to send Apple events to Finder. (-1743)\n");
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
         assert!(denied.to_string().contains("Automation"), "{denied}");
+        assert!(not_allowed(&denied));
         let other = script_error("12:40: execution error: Finder got an error: Can’t get alias \"x\". (-1728)\n");
         assert_eq!(other.to_string(), "Finder got an error: Can’t get alias \"x\". (-1728)");
+        assert!(!not_allowed(&other) && !not_allowed(&io::Error::from(io::ErrorKind::PermissionDenied)));
         assert_eq!(script_error("").to_string(), "the Finder did not answer");
     }
 }

@@ -1,6 +1,7 @@
 //! macOS backend: copy and move of its own ([`crate::copy`]), as on Linux –
 //! without Finder's dialogs; the Finder's "Get Info" window as the
-//! properties ([`crate::finder`]); files on the general pasteboard
+//! properties ([`crate::finder`]); the Trash through the Finder where it may,
+//! else without it (`trash.rs`); files on the general pasteboard
 //! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`) and
 //! pictures of files as Quick Look makes them (`quicklook.rs`) and its
 //! preview in the window (`preview.rs`); "Open With"
@@ -16,6 +17,7 @@ mod network;
 mod pasteboard;
 mod preview;
 mod quicklook;
+mod trash;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ pub(crate) use network::{log_in, mount_share, network_entries, network_shares};
 pub(crate) use pasteboard::{clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard};
 pub(crate) use preview::PreviewPane;
 pub(crate) use quicklook::{thumbnail, thumbnail_file};
+pub(crate) use trash::{put_back, rename_no_replace, trash};
 
 /// No dialogs on macOS (as on Linux): a name taken gets a free one, as
 /// with [`OpUi::Silent`], and nothing is ever replaced.
