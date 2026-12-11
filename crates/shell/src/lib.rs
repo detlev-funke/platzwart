@@ -104,8 +104,11 @@ mod unsupported;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unsupported as sys;
 
+mod control;
 mod copy;
 mod freedesktop;
+
+pub use control::Control;
 #[cfg(any(test, target_os = "linux"))]
 mod icon_theme;
 #[cfg(any(test, target_os = "linux"))]
@@ -754,7 +757,7 @@ pub fn file_operation(
     dest_dir: &Path,
     ui: OpUi,
 ) -> io::Result<OpOutcome> {
-    sys::file_operation(op, sources, dest_dir, ui)
+    file_operation_with(op, sources, dest_dir, ui, &Control::new())
 }
 
 /// Like [`file_operation`], but each source goes to a destination of its own:
@@ -763,7 +766,36 @@ pub fn file_operation(
 /// One shell operation for all of them: one progress dialog, one answer
 /// to conflicts. Blocks like [`file_operation`].
 pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -> io::Result<OpOutcome> {
-    sys::file_operation_each(op, pairs, ui)
+    file_operation_each_with(op, pairs, ui, &Control::new())
+}
+
+/// [`file_operation`], paused and stopped through `control` – on Linux and
+/// macOS, where the work is done here: it stops between files and, on
+/// Linux, between blocks of a large file; `control` counts the bytes to
+/// copy (copies, moves to another drive). Stopped, the file being written
+/// is removed again, what is done stays, and it is
+/// `OpOutcome { aborted: true }`. On Windows Explorer's dialog has those
+/// buttons itself: `control` is not asked.
+pub fn file_operation_with(op: FileOp, sources: &[PathBuf], dest_dir: &Path, ui: OpUi, control: &Control) -> io::Result<OpOutcome> {
+    sys::file_operation(op, sources, dest_dir, ui, control)
+}
+
+/// [`file_operation_each`], paused and stopped through `control` as
+/// [`file_operation_with`] is.
+pub fn file_operation_each_with(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi, control: &Control) -> io::Result<OpOutcome> {
+    sys::file_operation_each(op, pairs, ui, control)
+}
+
+/// Moves `paths` to the Recycle Bin in one shell operation without any
+/// dialog (`IFileOperation`), paused and stopped through `control`
+/// between the items the shell reports; `control` tells how far it is.
+/// Stopped, what went is in the Recycle Bin and the rest stays; that is no
+/// error – ask `control`. An item that cannot go (no Recycle Bin on its
+/// drive, too large) is not deleted for good: it stays, and the first
+/// such is the error. Blocks: for a background thread.
+#[cfg(windows)]
+pub fn recycle(paths: &[PathBuf], control: &std::sync::Arc<Control>) -> io::Result<()> {
+    win::recycle(paths, control)
 }
 
 /// Renames (or moves, on the same drive) `from` to `to` – but never over

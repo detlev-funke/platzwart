@@ -22,6 +22,8 @@ pub(crate) fn file_operation(
     sources: &[PathBuf],
     dest_dir: &Path,
     ui: OpUi,
+    // Explorer's dialog has its own pause and stop.
+    _control: &crate::Control,
 ) -> io::Result<OpOutcome> {
     if sources.is_empty() {
         return Ok(OpOutcome::default());
@@ -46,7 +48,7 @@ pub(crate) fn file_operation(
     run(op, &from, &to, 0, ui)
 }
 
-pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -> io::Result<OpOutcome> {
+pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi, _control: &crate::Control) -> io::Result<OpOutcome> {
     if pairs.is_empty() {
         return Ok(OpOutcome::default());
     }

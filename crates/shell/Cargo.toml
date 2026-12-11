@@ -73,6 +73,9 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The sink that pauses and stops moving to the Recycle Bin: what
+# `#[implement]` expands to names windows-core (the version windows uses).
+windows-core = "0.62.2"
 
 [target.'cfg(windows)'.dev-dependencies]
 # GetGuiResources for the handle-leak test.
@@ -80,6 +83,3 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_U
 # Reading the data object of a drag in its test; the paste test hands out
 # streams.
 windows = { version = "0.62.2", features = ["Win32_System_Com_StructuredStorage"] }
-# A data object of its own in the paste test: what `#[implement]` expands to
-# names windows-core (the version windows uses).
-windows-core = "0.62.2"
