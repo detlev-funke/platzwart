@@ -1210,21 +1210,20 @@ mod tests {
         assert!(!needs_own_icon(Path::new(r"\")));
     }
 
-    /// No backend (on macOS: but for copy and move, see
-    /// `copies_and_moves_without_a_shell`): no icons, no file clipboard, no
-    /// Explorer menu.
+    /// No backend – on systems other than Windows, Linux and macOS, which
+    /// all have their own now: no icons, no file clipboard, no Explorer
+    /// menu, no copy and move. (On macOS such a test would read the real
+    /// pasteboard.)
     #[test]
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn everything_unsupported() {
         assert!(!needs_own_icon(Path::new("a.exe")));
         assert!(icon_for_extension("txt", IconSize::Small).is_none());
         assert!(folder_icon(IconSize::Small, false).is_none());
         assert!(files_from_clipboard().is_none());
         assert_eq!(ShellMenu::new(&[PathBuf::from("/tmp")], 0).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
-        if cfg!(not(target_os = "macos")) {
-            let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        }
+        let err = file_operation(FileOp::Copy, &[], Path::new("."), OpUi::Silent).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
     }
 
     /// Linux has no Explorer menus or previews (the clipboard, the bus,

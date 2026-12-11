@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -600,44 +600,67 @@ fn paused_waits_and_resumed_finishes() {
 /// part written goes – in every format, 7z with several threads too.
 #[test]
 fn paused_while_writing_then_cancelled() {
+    // zstd takes up to some 24 MiB ahead of its work, at once (a 4 MiB job
+    // for each of up to four workers and the next ones waiting): it gets far
+    // more, so that paused as the first bytes arrive it cannot have taken it
+    // all, however late the pause comes. 7z takes more threads the larger
+    // the file, so it and the others keep the smaller one.
+    const SMALL: u64 = 16 << 20;
+    const LARGE: u64 = 64 << 20;
     let tree = Tree::new();
-    let mut data = Vec::with_capacity(16 << 20);
+    let (small, large) = (tree.src().join("small.bin"), tree.src().join("large.bin"));
+    let (mut small_file, mut large_file) = (File::create(&small).unwrap(), File::create(&large).unwrap());
+    let mut chunk = Vec::with_capacity(1 << 20);
     let mut x: u64 = 0x2545_F491_4F6C_DD1D;
-    while data.len() < 16 << 20 {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        data.extend_from_slice(&x.to_le_bytes());
+    for i in 0..LARGE >> 20 {
+        chunk.clear();
+        while chunk.len() < 1 << 20 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            chunk.extend_from_slice(&x.to_le_bytes());
+        }
+        if i < SMALL >> 20 {
+            small_file.write_all(&chunk).unwrap();
+        }
+        large_file.write_all(&chunk).unwrap();
     }
-    let huge = tree.src().join("huge.bin");
-    fs::write(&huge, &data).unwrap();
-    drop(data);
+    drop((small_file, large_file));
     let mut cases: Vec<(Format, u32)> = Format::ALL.iter().map(|f| (*f, *f.level_range().end())).collect();
     cases.push((Format::SevenZ, 3));
     for (format, level) in cases {
-        let spec = spec(&tree, format, level, tree.src(), vec![huge.clone()]);
-        let progress = Arc::new(Progress::new());
-        let worker = {
-            let (spec, progress) = (spec.clone(), Arc::clone(&progress));
-            thread::spawn(move || create(&spec, None, &progress))
-        };
-        while progress.bytes_done() == 0 && !worker.is_finished() {
-            thread::sleep(Duration::from_millis(1));
+        let (source, size) = if format == Format::TarZst { (&large, LARGE) } else { (&small, SMALL) };
+        let spec = spec(&tree, format, level, tree.src(), vec![source.clone()]);
+        // 7z takes a chunk for each thread at once, all of the smaller file:
+        // a busy machine may let it before the pause arrives. Then nothing is
+        // left to hold back, and it is tried again.
+        for attempt in 1.. {
+            let progress = Arc::new(Progress::new());
+            let worker = {
+                let (spec, progress) = (spec.clone(), Arc::clone(&progress));
+                thread::spawn(move || create(&spec, None, &progress))
+            };
+            while progress.bytes_done() == 0 && !worker.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            progress.pause();
+            // What was on its way when it paused arrives; then nothing more.
+            thread::sleep(Duration::from_millis(150));
+            let (bytes, written) = (progress.bytes_done(), fs::metadata(&spec.output).map(|m| m.len()).ok());
+            thread::sleep(Duration::from_millis(300));
+            assert!(!worker.is_finished(), "{format} {level}: waits");
+            assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
+            assert_eq!(fs::metadata(&spec.output).map(|m| m.len()).ok(), written, "{format} {level}: nothing written while paused");
+            progress.cancel();
+            let result = worker.join().unwrap();
+            assert!(matches!(result, Err(ArchiveError::Cancelled)), "{format} {level}: {result:?}");
+            assert!(!spec.output.exists(), "{format} {level}");
+            assert_no_part_files(&tree.out_dir());
+            if bytes < size {
+                break;
+            }
+            assert!(attempt < 5, "{format} {level}: paused part way (never in {attempt} attempts)");
         }
-        progress.pause();
-        // What was on its way when it paused arrives; then nothing more.
-        thread::sleep(Duration::from_millis(150));
-        let (bytes, written) = (progress.bytes_done(), fs::metadata(&spec.output).map(|m| m.len()).ok());
-        thread::sleep(Duration::from_millis(300));
-        assert!(!worker.is_finished(), "{format} {level}: waits");
-        assert!(bytes < 16 << 20, "{format} {level}: paused part way");
-        assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
-        assert_eq!(fs::metadata(&spec.output).map(|m| m.len()).ok(), written, "{format} {level}: nothing written while paused");
-        progress.cancel();
-        let result = worker.join().unwrap();
-        assert!(matches!(result, Err(ArchiveError::Cancelled)), "{format} {level}: {result:?}");
-        assert!(!spec.output.exists(), "{format} {level}");
-        assert_no_part_files(&tree.out_dir());
     }
 }
 

@@ -166,6 +166,14 @@ in the file properties of `platzwart.exe`.
   assume Windows' names – there names count with their case, and
   folders are not listed by name.
 
+- **The checks on macOS:** A test still expected macOS to have no icons,
+  no file clipboard and no "Open with" menu, which it has now; it runs
+  only where there is no backend. The test of pausing an archive no
+  longer loses the race against zstd and 7z, which take whole chunks of
+  the file ahead of their work: zstd gets a file larger than it can take
+  at once, and a try in which the pause came after everything was taken
+  is made again.
+
 ## [2026.1211.1752] – 2026-12-11
 
 The packages of 2026.1211.1705 were never published – its Mac disk
