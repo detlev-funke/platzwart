@@ -41,7 +41,13 @@ struct LoginForm {
 
 impl Render for LoginForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let remember = if cfg!(windows) { tr!("Remember in the Credential Manager") } else { tr!("Remember in the keyring") };
+        let remember = if cfg!(windows) {
+            tr!("Remember in the Credential Manager")
+        } else if cfg!(target_os = "macos") {
+            tr!("Remember in the keychain")
+        } else {
+            tr!("Remember in the keyring")
+        };
         v_flex()
             .gap_2()
             .child(Input::new(&self.user))

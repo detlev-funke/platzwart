@@ -225,6 +225,7 @@
   "User name (or DOMAIN\\user)": "Benutzername (oder DOMÄNE\\Benutzer)",
   "Remember in the Credential Manager": "In der Anmeldeinformationsverwaltung speichern",
   "Remember in the keyring": "Im Schlüsselbund speichern",
+  "Remember in the keychain": "Im Schlüsselbund speichern",
   "The user name or password was not taken.": "Benutzername oder Passwort wurden nicht angenommen.",
   "This computer wants a user name and password.": "Dieser Computer verlangt Benutzername und Passwort.",
   "Logging in to “{place}” …": "Anmeldung bei „{place}“ …"

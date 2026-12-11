@@ -47,6 +47,8 @@ objc2 = "0.6"
 block2 = "0.6"
 # Previews kept as PNG files (as on Linux).
 png = "0.18"
+# poll for Bonjour's answers, kill for a program that hangs.
+libc = "0.2"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSEnumerator", "NSFileManager", "NSGeometry", "NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",

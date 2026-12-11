@@ -100,7 +100,7 @@ pub fn on_demand_roots(drives: &[DriveInfo]) -> Vec<OnDemandRoot> {
         .filter(|d| d.kind == DriveKind::Network)
         .map(|d| OnDemandRoot { path: d.root.clone(), label: d.label.clone(), shallow: false })
         .collect();
-    if cfg!(any(windows, target_os = "linux")) {
+    if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
         roots.push(OnDemandRoot { path: PathBuf::from(crate::network::NETWORK), label: "Network".into(), shallow: true });
     }
     roots
@@ -898,7 +898,7 @@ mod tests {
         let drives = [drive("C:\\", DriveKind::Fixed), drive("Z:\\", DriveKind::Network), drive("E:\\", DriveKind::Optical)];
         let roots = on_demand_roots(&drives);
         let names: Vec<(&Path, bool)> = roots.iter().map(|r| (r.path.as_path(), r.shallow)).collect();
-        if cfg!(any(windows, target_os = "linux")) {
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             assert_eq!(names, [(Path::new("Z:\\"), false), (Path::new(r"\\"), true)]);
         } else {
             assert_eq!(names, [(Path::new("Z:\\"), false)]);

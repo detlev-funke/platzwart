@@ -225,6 +225,7 @@
   "User name (or DOMAIN\\user)": "Nome utente (o DOMINIO\\utente)",
   "Remember in the Credential Manager": "Memorizza in Gestione credenziali",
   "Remember in the keyring": "Memorizza nel portachiavi",
+  "Remember in the keychain": "Memorizza nel portachiavi",
   "The user name or password was not taken.": "Nome utente o password non accettati.",
   "This computer wants a user name and password.": "Questo computer richiede nome utente e password.",
   "Logging in to “{place}” …": "Accesso a «{place}» …"

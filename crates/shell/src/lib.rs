@@ -77,7 +77,10 @@
 //! types by their UTIs. Icons are the Finder's (NSWorkspace), drawn at
 //! twice the size for Retina screens; [`program_name`] is an app's name
 //! from its bundle. [`thumbnail`] and [`thumbnail_file`] are Quick Look's
-//! thumbnails (QLThumbnailGenerator).
+//! thumbnails (QLThumbnailGenerator). [`ShellMenu`] is the Finder's "Open
+//! With", [`open_with_dialog`] the system's "Choose Application". The
+//! network: Bonjour and WS-Discovery for the computers, `smbutil view` for
+//! their shares, the system's `mount volume` for a share ([`mount_share`]).
 //!
 //! # Other platforms
 //!
@@ -126,9 +129,11 @@ mod icon_theme;
 mod thumbnails;
 #[cfg(any(test, target_os = "linux"))]
 mod drag_picture;
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 mod smb;
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "macos"))]
+mod smbfs;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 mod wsd;
 #[cfg(any(test, target_os = "linux"))]
 mod xdnd;
@@ -853,6 +858,8 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// through Avahi on the system bus; by their host names, `nas.local`), the
 /// Windows PCs as Windows finds them (WS-Discovery: by their names, reached
 /// at the addresses they gave) and those with a share GVfs has mounted.
+/// macOS: likewise, Bonjour through the system's DNS-SD API, and those with
+/// an SMB volume mounted.
 pub fn network_entries() -> io::Result<Vec<String>> {
     sys::network_entries()
 }
@@ -865,7 +872,8 @@ pub fn network_entries() -> io::Result<Vec<String>> {
 ///
 /// Linux: as GVfs lists them (`gio list smb://server/`, with what the
 /// desktop knows of passwords, or the login of this session), else
-/// `smbclient -L` as guest.
+/// `smbclient -L` as guest. macOS: as `smbutil view` lists them (with the
+/// login of this session, else the keychain's, else as guest).
 pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
     sys::network_shares(server)
 }
@@ -874,7 +882,10 @@ pub fn network_shares(server: &str) -> io::Result<Vec<String>> {
 /// an error [`wants_login`] tells that it takes a [`log_in`]. Windows: at
 /// its UNC path, `\\server\share`. Linux: GVfs mounts it (`gio mount`, with
 /// the passwords the desktop keeps or the login of this session, else as
-/// guest) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`.
+/// guest) and its files lie in `$XDG_RUNTIME_DIR/gvfs/smb-share:…`. macOS:
+/// the system mounts it as the Finder does (`mount volume`: the keychain,
+/// else its own login dialog; cancelled there is
+/// [`io::ErrorKind::Interrupted`]), its files lie in `/Volumes`.
 /// Seconds, or a minute if the computer does not answer: call it on a
 /// background thread.
 pub fn mount_share(server: &str, share: &str) -> io::Result<PathBuf> {
@@ -893,7 +904,8 @@ pub struct Login {
     pub password: String,
     /// Kept for later sessions – where the system keeps such passwords
     /// (Windows: the Credential Manager; Linux: the keyring, as GVfs and
-    /// the file managers keep them, so they find it too).
+    /// the file managers keep them, so they find it too; macOS: the
+    /// keychain, as the system's login dialog keeps them).
     pub remember: bool,
 }
 
@@ -933,7 +945,9 @@ pub fn wants_login(error: &io::Error) -> bool {
 /// the computer, for its list of shares. Windows connects to it
 /// (`\\server\share`, `\\server\IPC$`; Windows keeps one login per computer
 /// for the session). Linux mounts it with GVfs and keeps the login for this
-/// session's further mounts on that computer. Returns where the share's
+/// session's further mounts on that computer; macOS mounts the share as
+/// the user (`mount volume`), or reads the computer's shares so, and keeps
+/// the login for this session. Returns where the share's
 /// files lie (as [`mount_share`]), `None` for the computer. An error
 /// [`wants_login`] tells: name or password were not taken. Over the
 /// network: call it on a background thread.

@@ -225,6 +225,7 @@
   "User name (or DOMAIN\\user)": "Gebruikersnaam (of DOMEIN\\gebruiker)",
   "Remember in the Credential Manager": "Onthouden in Referentiebeheer",
   "Remember in the keyring": "Onthouden in de sleutelbos",
+  "Remember in the keychain": "Onthouden in de sleutelhanger",
   "The user name or password was not taken.": "De gebruikersnaam of het wachtwoord werd niet geaccepteerd.",
   "This computer wants a user name and password.": "Deze computer vraagt om een gebruikersnaam en wachtwoord.",
   "Logging in to “{place}” …": "Aanmelden bij “{place}” …"

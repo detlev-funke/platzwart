@@ -231,6 +231,7 @@
   "User name (or DOMAIN\\user)": "Nazwa użytkownika (lub DOMENA\\użytkownik)",
   "Remember in the Credential Manager": "Zapamiętaj w Menedżerze poświadczeń",
   "Remember in the keyring": "Zapamiętaj w bazie kluczy",
+  "Remember in the keychain": "Zapamiętaj w pęku kluczy",
   "The user name or password was not taken.": "Nazwa użytkownika lub hasło nie zostały przyjęte.",
   "This computer wants a user name and password.": "Ten komputer wymaga nazwy użytkownika i hasła.",
   "Logging in to “{place}” …": "Logowanie do „{place}” …"

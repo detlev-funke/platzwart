@@ -3,6 +3,9 @@
 //! (`smb-share:server=nas,share=daten`), and what `gio list` and
 //! `smbclient -L` print. Plain text in and out – the programs and D-Bus are
 //! the Linux backend's (`linux/network.rs`) – so it is tested everywhere.
+//! The macOS backend takes the escaping (see `smbfs.rs`).
+
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 /// What may stand unescaped in a part of an address (as GLib has it).
 const KEPT: &[u8] = b"-._~!$&'()*+,;=:@";

@@ -40,6 +40,14 @@ in the file properties of `platzwart.exe`.
   and folders has the Finder's "Open with": the apps that open them, the
   default one first, each with its icon. "Open with …" shows the
   system's chooser of an app. Not yet tried on a Mac.
+- **macOS: the network.** The tree has "Network" on macOS too: the
+  computers that announce file sharing (Bonjour – Macs, NAS, Samba
+  servers), the Windows PCs and those with a share mounted, their shared
+  folders, and the folders in them. A share is mounted as the Finder
+  mounts it – with the password of the keychain, else macOS asks with its
+  own login dialog – and lies in `/Volumes`. A computer that lists its
+  shares only after a login asks with Platzwart's; "Remember in the
+  keychain" keeps it there. Not yet tried on a Mac.
 
 ### Changed
 
