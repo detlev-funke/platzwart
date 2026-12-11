@@ -67,13 +67,15 @@
 //!
 //! [`file_operation`] and [`file_operation_each`] copy and move as on
 //! Linux: by themselves, without Finder's dialogs; a name taken gets a free
-//! one. The rest has no backend there yet.
+//! one. The Finder, asked with AppleScript, moves to the trash and tells
+//! where each entry went ([`trash`]), takes them back out ([`put_back`])
+//! and shows its "Get Info" window ([`properties`]).
 //!
 //! # Other platforms
 //!
 //! Everything compiles everywhere. What a platform has no backend for (on
 //! Linux: Explorer's menu and preview pane, the registry; on macOS
-//! everything but copy and move) returns `None`, `false` or an
+//! what the sections above do not name) returns `None`, `false` or an
 //! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
 //! `false`.
 
@@ -105,6 +107,8 @@ mod unsupported;
 use unsupported as sys;
 
 mod copy;
+#[cfg(any(test, target_os = "macos"))]
+mod finder;
 mod freedesktop;
 #[cfg(any(test, target_os = "linux"))]
 mod icon_theme;
@@ -766,6 +770,39 @@ pub fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], ui: OpUi) -
     sys::file_operation_each(op, pairs, ui)
 }
 
+/// Moves `paths` to the trash and tells where each went there, in the same
+/// order – what [`put_back`] needs. On macOS the Finder does it, asked with
+/// AppleScript: it keeps what its own "Put Back" needs, and it may reach
+/// the trash, which macOS keeps from other programs. Elsewhere
+/// [`io::ErrorKind::Unsupported`]: the app uses the `trash` crate there,
+/// which finds what it deleted by its old path.
+///
+/// Blocks until the Finder answered: call it on a background thread.
+pub fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    return finder::trash(paths);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = paths;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "only the Finder tells where entries went in the trash"))
+    }
+}
+
+/// Takes entries back out of the trash, each to the folder and name it had:
+/// `(where in the trash, where it was)`, as [`trash`] told. On macOS the
+/// Finder moves them; what cannot go back (the folder is gone, the name is
+/// taken) stays in the trash, the others go – the first failure is the
+/// error. Elsewhere [`io::ErrorKind::Unsupported`]. Blocks like [`trash`].
+pub fn put_back(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return finder::put_back(pairs);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pairs;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "only the Finder puts entries back from the trash"))
+    }
+}
+
 /// Renames (or moves, on the same drive) `from` to `to` – but never over
 /// something there: a taken name is an [`io::ErrorKind::AlreadyExists`]
 /// error and both stay as they were. On Windows in one step
@@ -951,7 +988,8 @@ pub fn has_open_with() -> bool {
 /// The properties dialog of `path`; the shell shows it on a thread of its
 /// own and returns at once. On Linux the file manager's
 /// (`org.freedesktop.FileManager1.ShowItemProperties` over D-Bus), see
-/// [`has_properties`].
+/// [`has_properties`]; on macOS the Finder's "Get Info" window (asked with
+/// AppleScript).
 pub fn properties(path: &Path) -> io::Result<()> {
     sys::properties(path)
 }
@@ -959,8 +997,8 @@ pub fn properties(path: &Path) -> io::Result<()> {
 /// Whether [`properties`] has a dialog to show: on Windows always; on Linux
 /// when a file manager answers `org.freedesktop.FileManager1` on the
 /// session bus, running or started by the bus when asked (asked once, then
-/// remembered); elsewhere never. The first answer can take a moment: ask
-/// it off the UI thread first.
+/// remembered); on macOS always (the Finder); elsewhere never. The first
+/// answer can take a moment: ask it off the UI thread first.
 pub fn has_properties() -> bool {
     sys::has_properties()
 }

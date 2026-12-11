@@ -20,8 +20,10 @@ pub enum Entry {
     Copied(Vec<PathBuf>),
     /// Folders or files that were created.
     Created(Vec<PathBuf>),
-    /// Entries moved to the Recycle Bin, and when (seconds since 1970).
-    Trashed { paths: Vec<PathBuf>, at: i64 },
+    /// Entries moved to the Recycle Bin, and when (seconds since 1970);
+    /// `places`: where in the trash each one is, in the same order, where
+    /// that was told (macOS) – else empty.
+    Trashed { paths: Vec<PathBuf>, at: i64, places: Vec<PathBuf> },
 }
 
 #[derive(Default)]
@@ -122,17 +124,43 @@ pub fn reverse(entry: &Entry) -> Result<Reversed, String> {
             }
             done(OwnChange { dirs: parents(&mut paths.iter()), gone: paths.clone(), ..OwnChange::default() })
         }
-        Entry::Trashed { paths, at } => {
-            restore(paths, *at)?;
-            done(OwnChange { dirs: parents(&mut paths.iter()), select: paths.clone(), ..OwnChange::default() })
+        Entry::Trashed { paths, at, places } => {
+            let result = restore(paths, places, *at);
+            let changed = |back: &[PathBuf]| OwnChange { dirs: parents(&mut back.iter()), select: back.to_vec(), ..OwnChange::default() };
+            match result {
+                Ok(()) => done(changed(paths)),
+                Err(err) => {
+                    // Some may be back nonetheless (the Finder goes on past
+                    // what fails): the rest stays to be undone again.
+                    let is_back: Vec<bool> = paths.iter().map(|p| std::fs::symlink_metadata(p).is_ok()).collect();
+                    if !is_back.contains(&true) {
+                        return Err(err);
+                    }
+                    let back: Vec<PathBuf> = paths.iter().zip(&is_back).filter(|(_, b)| **b).map(|(p, _)| p.clone()).collect();
+                    let rest = |all: &[PathBuf]| -> Vec<PathBuf> { all.iter().zip(&is_back).filter(|(_, b)| !**b).map(|(p, _)| p.clone()).collect() };
+                    let left = Entry::Trashed { paths: rest(paths), at: *at, places: if places.is_empty() { Vec::new() } else { rest(places) } };
+                    Ok(Reversed { change: changed(&back), taken: Vec::new(), elsewhere: Vec::new(), left: Some((left, err)) })
+                }
+            }
         }
     }
+}
+
+/// Restores `paths` from the trash the Finder moved them to: `places`
+/// tells where each is there.
+#[cfg(target_os = "macos")]
+fn restore(paths: &[PathBuf], places: &[PathBuf], _at: i64) -> Result<(), String> {
+    if places.len() != paths.len() {
+        return Err(tr!("Restoring from the Trash is not supported on this system").to_string());
+    }
+    let pairs: Vec<(PathBuf, PathBuf)> = places.iter().cloned().zip(paths.iter().cloned()).collect();
+    platzwart_shell::put_back(&pairs).map_err(|e| e.to_string())
 }
 
 /// Restores `paths` from the Recycle Bin: for each, the item deleted from
 /// there last, not before `at`.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn restore(paths: &[PathBuf], at: i64) -> Result<(), String> {
+fn restore(paths: &[PathBuf], _places: &[PathBuf], at: i64) -> Result<(), String> {
     let mut items = trash::os_limited::list().map_err(|e| e.to_string())?;
     items.sort_by_key(|item| std::cmp::Reverse(item.time_deleted));
     let mut chosen = Vec::new();
@@ -147,8 +175,8 @@ fn restore(paths: &[PathBuf], at: i64) -> Result<(), String> {
     trash::os_limited::restore_all(chosen).map_err(|e| e.to_string())
 }
 
-#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
-fn restore(_: &[PathBuf], _: i64) -> Result<(), String> {
+#[cfg(not(any(windows, unix)))]
+fn restore(_: &[PathBuf], _: &[PathBuf], _: i64) -> Result<(), String> {
     Err(tr!("Restoring from the Trash is not supported on this system").to_string())
 }
 

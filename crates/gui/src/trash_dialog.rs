@@ -200,8 +200,8 @@ pub fn question(tree: &TreeView, targets: &[NodeId], plan: &Plan, erase: bool) -
     let note = if erase {
         Some(past_the_bin().to_string())
     } else {
-        // Undo takes them back out of the Recycle Bin (not on macOS).
-        cfg!(not(target_os = "macos")).then(|| tr!("Ctrl+Z brings it back.").to_string())
+        // Undo takes them back out of the Recycle Bin.
+        Some(tr!("Ctrl+Z brings it back.").to_string())
     };
     Question { title, lines, kept, note, erase }
 }

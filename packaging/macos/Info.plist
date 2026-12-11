@@ -28,6 +28,10 @@
 	<string>public.app-category.utilities</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- The trash (and taking things back out of it) and "Get Info" go
+	     through the Finder, asked with AppleScript: macOS asks the user once. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Platzwart asks the Finder to move files to the Trash, to put them back, and to show their info.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Detlev Funke · MIT OR Apache-2.0</string>
 	<!-- Folders can be opened with Platzwart in the Finder ("Open With"). -->

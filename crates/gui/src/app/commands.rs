@@ -342,19 +342,41 @@ impl Platzwart {
         cx.notify();
         let at = undo::now();
         let work = cx.background_executor().spawn(async move {
-            let result = if erase { shell::erase_all(&paths) } else { shell::trash_all(&paths) };
+            let (result, places) = match erase {
+                true => (shell::erase_all(&paths), Vec::new()),
+                false => match shell::trash_all(&paths) {
+                    Ok(places) => (Ok(()), places),
+                    Err(err) => (Err(err), Vec::new()),
+                },
+            };
+            // Where in the trash each one is, where that was told (macOS).
+            let mut placed: std::collections::HashMap<PathBuf, PathBuf> =
+                if places.len() == paths.len() { paths.iter().cloned().zip(places).collect() } else { Default::default() };
             // What went, as the disk tells.
             let gone: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
-            (gone, result)
+            let places: Option<Vec<PathBuf>> = gone.iter().map(|p| placed.remove(p)).collect();
+            (gone, places.unwrap_or_default(), result)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (gone, result) = work.await;
-            this.update_in(cx, |this, window, cx| this.deleted(gone, result, erase, at, window, cx)).ok();
+            let (gone, places, result) = work.await;
+            this.update_in(cx, |this, window, cx| this.deleted(gone, places, result, erase, at, window, cx)).ok();
         })
         .detach();
     }
 
-    pub(super) fn deleted(&mut self, gone: Vec<PathBuf>, result: Result<(), String>, erase: bool, at: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `places`: where in the trash each of `gone` is, in the same order,
+    /// where that was told (macOS) – else empty.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn deleted(
+        &mut self,
+        gone: Vec<PathBuf>,
+        places: Vec<PathBuf>,
+        result: Result<(), String>,
+        erase: bool,
+        at: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tree) = self.tree.clone() else { return };
         for path in &gone {
             let node = tree.whole().find_path(path);
@@ -371,7 +393,7 @@ impl Platzwart {
         });
         if done > 0 {
             if !erase {
-                self.history.push(trn!(done, "Delete {n} item", "Delete {n} items"), undo::Entry::Trashed { paths: gone, at });
+                self.history.push(trn!(done, "Delete {n} item", "Delete {n} items"), undo::Entry::Trashed { paths: gone, at, places });
             }
             if tree.borrow().ancestors_and_self(self.current).any(|a| tree.borrow().node(a).removed) {
                 let alive = tree.borrow().ancestors_and_self(self.current).find(|&a| !tree.borrow().node(a).removed);

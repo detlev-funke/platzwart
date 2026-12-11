@@ -28,6 +28,6 @@ fn upkeep_reaches_what_is_left_out(cx: &mut TestAppContext) {
     };
     assert_eq!(sizes(cx), (10, 110), "the window leaves the log out, the index keeps it");
 
-    app.update_in(cx, |app, window, cx| app.deleted(vec![root.join("a.log")], Ok(()), false, 0, window, cx));
+    app.update_in(cx, |app, window, cx| app.deleted(vec![root.join("a.log")], Vec::new(), Ok(()), false, 0, window, cx));
     assert_eq!(sizes(cx), (10, 10), "gone from the index too");
 }

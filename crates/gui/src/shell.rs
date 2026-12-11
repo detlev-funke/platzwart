@@ -138,11 +138,16 @@ thread_local! {
     static REVEALED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Moves `paths` to the recycle bin (Windows) or the trash (macOS) in one
-/// go – one shell operation, quick also for many entries. Whether each
-/// went, the caller sees on disk.
-pub fn trash_all(paths: &[PathBuf]) -> Result<(), String> {
-    trash::delete_all(paths).map_err(|e| e.to_string())
+/// Moves `paths` to the recycle bin (Windows) or the trash in one go – one
+/// shell operation, quick also for many entries. Whether each went, the
+/// caller sees on disk. On macOS the Finder moves them and tells where each
+/// is now, in the same order – what brings them back there; elsewhere undo
+/// finds them by their old path, and nothing is told.
+pub fn trash_all(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    return platzwart_shell::trash(paths).map_err(|e| e.to_string());
+    #[cfg(not(target_os = "macos"))]
+    trash::delete_all(paths).map(|()| Vec::new()).map_err(|e| e.to_string())
 }
 
 /// Deletes `paths` for good, past the recycle bin: files (read-only ones

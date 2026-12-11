@@ -10,6 +10,17 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Added
+
+- **macOS: Ctrl+Z brings back what went to the Trash, and "Properties"
+  shows the Finder's info.** Deleting moves files and folders to the
+  Trash through the Finder – so its "Put Back" works for them too – and
+  Platzwart notes where each one landed; undo puts them back where they
+  were. What cannot go back (its folder is gone, its name is taken)
+  stays in the Trash, to be undone again. "Properties" opens the
+  Finder's "Get Info" window. macOS asks once whether Platzwart may
+  control the Finder. Not yet tried on a Mac.
+
 ### Changed
 
 - **Text in other encodings.** The preview and the content search read
