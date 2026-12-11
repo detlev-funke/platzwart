@@ -10,6 +10,8 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+## [2026.1211.2325] – 2026-12-11
+
 ### Added
 
 - **Pause and cancel what runs in the background.** Deleting, copying,
@@ -188,6 +190,26 @@ in the file properties of `platzwart.exe`.
   On Linux the checks no longer stop when a package source the runner
   brings besides Ubuntu's fails (packages.microsoft.com answered 403).
 
+### Known limitations
+
+- **macOS:** Not yet tried on a Mac – built and checked only. The
+  context menu has no "Share" and no tags, and of the Quick Actions only
+  those made as workflows (Automator, Shortcuts saved as such) – not the
+  Finder's own ones (Rotate, Markup, Create PDF) or those of app
+  extensions. The Finder's Cmd+V copies what was cut in Platzwart (it has
+  no cut); its ⌥⌘V moves it. Without the permission to control the
+  Finder, what went to the Trash has no "Put Back" in the Finder, and
+  undo needs macOS to let Platzwart into the Trash (it may want Full
+  Disk Access).
+- **Linux:** PDFs and videos preview as one picture (the first page, a
+  frame), not page by page or played. Under Wayland a window opened for
+  a later start can come up without focus. Without XWayland the file
+  clipboard reaches other programs only where the compositor has data
+  control (KDE Plasma, the wlroots desktops; GNOME starts XWayland when
+  asked).
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5.
+
 ## [2026.1211.1752] – 2026-12-11
 
 The packages of 2026.1211.1705 were never published – its Mac disk
@@ -209,15 +231,10 @@ fixes.
 
 ### Known limitations
 
-- **macOS:** Not yet tried on a Mac – built and checked only. The
-  context menu has no "Share" and no tags, and of the Quick Actions only
-  those made as workflows (Automator, Shortcuts saved as such) – not the
-  Finder's own ones (Rotate, Markup, Create PDF) or those of app
-  extensions. The Finder's Cmd+V copies what was cut in Platzwart (it has
-  no cut); its ⌥⌘V moves it. Without the permission to control the
-  Finder, what went to the Trash has no "Put Back" in the Finder, and
-  undo needs macOS to let Platzwart into the Trash (it may want Full
-  Disk Access).
+- **macOS:** Not yet tried on a Mac. Still missing there: system icons,
+  the file clipboard (copying and cutting files to paste them), the
+  properties dialog, preview handlers and thumbnails, the Explorer
+  context menu and restoring from the Trash.
 - **Network:** Folders on the network and on network drives are not
   watched; changes made by others only show up after F5.
 
