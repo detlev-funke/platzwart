@@ -57,8 +57,11 @@ in the file properties of `platzwart.exe`.
   Finder's "Show Info" service. Not yet tried on a Mac.
 - **macOS: copying and cutting files to paste them.** Ctrl+C and Ctrl+X
   put files on the pasteboard as the Finder does – the Finder pastes them
-  with Cmd+V, and Platzwart pastes what was copied in the Finder; a cut
-  moves only when pasted in Platzwart (the Finder has no cut). The
+  with Cmd+V, and Platzwart pastes what was copied in the Finder. The
+  Finder has no cut, it moves with ⌥⌘V ("Move Item Here"): so does
+  Platzwart now – ⌥⌘V moves what is on the pasteboard, copied in the
+  Finder or anywhere –, and what was cut in Platzwart moves when the
+  Finder pastes it with ⌥⌘V (with Cmd+V it copies). The
   clipboard card names the pasteboard's types (`public.png`,
   `public.html` …) and shows their content. Not yet tried on a Mac.
 - **macOS: the Finder's icons.** Files, folders, drives and apps show

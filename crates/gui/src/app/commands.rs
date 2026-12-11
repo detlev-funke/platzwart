@@ -58,24 +58,28 @@ impl Platzwart {
                 self.ask_delete(&targets, erase, window, cx);
             }
             Command::Copy | Command::Cut => self.copy_to_clipboard(&targets, &paths, command == Command::Cut, cx),
-            Command::Paste => {
+            Command::Paste | Command::MoveHere => {
+                // Moving (⌥⌘V): what was copied elsewhere too, as the Finder's
+                // "Move Item Here".
+                let moving = command == Command::MoveHere;
                 // Into the folder itself, or into the folder a file sits in.
                 let dest = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
                 // Copied in a remote panel: downloaded here.
                 let dest_path = tree.borrow().path(dest);
-                if crate::remote_panel::paste_remote(dest_path.clone(), cx) {
+                if !moving && crate::remote_panel::paste_remote(dest_path.clone(), cx) {
                     return cx.notify();
                 }
                 match platzwart_shell::files_from_clipboard() {
                     Some(files) => {
-                        let op = if files.cut { FileOp::Move } else { FileOp::Copy };
+                        let cut = files.cut || moving;
+                        let op = if cut { FileOp::Move } else { FileOp::Copy };
                         // Copied while something was hidden: only what was shown.
                         let shown = self.clip.as_ref().filter(|clip| clip.is_on(&files.paths)).map(|clip| clip.pairs(&dest_path));
-                        self.transfer(op, files.paths, shown, dest, files.cut, cx);
+                        self.transfer(op, files.paths, shown, dest, cut, cx);
                     }
                     // Files not on a drive yet: copied on another computer
                     // (remote desktop, virtual machine), from a mail …
-                    None if platzwart_shell::can_paste_from_clipboard() => self.paste_from_elsewhere(dest, cx),
+                    None if !moving && platzwart_shell::can_paste_from_clipboard() => self.paste_from_elsewhere(dest, cx),
                     None => self.message = Some(tr!("No files on the clipboard").into()),
                 }
             }

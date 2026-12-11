@@ -142,6 +142,9 @@ pub enum Command {
     Cut,
     /// Paste into the given folder.
     Paste,
+    /// Paste into the given folder, moving: the Finder's "Move Item Here"
+    /// (⌥⌘V) – what was copied elsewhere moves, not only what was cut.
+    MoveHere,
     /// Pin the folder to Quick access.
     Pin,
     /// Scan the folder again.
@@ -167,7 +170,8 @@ pub enum Command {
 /// The file command a key stands for – the same in the Files panel and in
 /// the folder tree: Ctrl+C / X / V, Del (Shift+Del: for good) and F2. Ctrl
 /// (or ⌘) counts only without Alt (Ctrl+Alt is AltGr, which types) and
-/// without Shift.
+/// without Shift. ⌘⌥V (Win+Alt+V, Super+Alt+V)
+/// pastes moving, as in the Finder.
 pub fn command_for_key(keystroke: &Keystroke) -> Option<Command> {
     let m = keystroke.modifiers;
     let ctrl = (m.control || m.platform) && !m.alt && !m.shift;
@@ -176,6 +180,7 @@ pub fn command_for_key(keystroke: &Keystroke) -> Option<Command> {
         "c" if ctrl => Some(Command::Copy),
         "x" if ctrl => Some(Command::Cut),
         "v" if ctrl => Some(Command::Paste),
+        "v" if m.platform && m.alt && !m.control && !m.shift => Some(Command::MoveHere),
         "delete" if plain && m.shift => Some(Command::Delete),
         "delete" if plain => Some(Command::Trash),
         "f2" if plain && !m.shift => Some(Command::Rename),
@@ -548,6 +553,8 @@ mod tests {
         assert_eq!(key("f2"), Some(Command::Rename));
         assert_eq!(key("ctrl-shift-c"), None);
         assert_eq!(key("ctrl-alt-v"), None, "AltGr types");
+        assert_eq!(key("cmd-alt-v"), Some(Command::MoveHere));
+        assert_eq!(key("cmd-alt-shift-v"), None);
         assert_eq!(key("ctrl-delete"), None);
         assert_eq!(key("c"), None);
     }

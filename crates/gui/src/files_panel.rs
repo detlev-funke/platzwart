@@ -303,7 +303,7 @@ impl FilesPanel {
         // Explorer –, with nothing selected on the entry at the cursor;
         // pasting, into the folder shown.
         if let Some(command) = crate::model::command_for_key(keystroke) {
-            let target = if command == Command::Paste { Some(current_folder) } else { self.command_target(cx) };
+            let target = if matches!(command, Command::Paste | Command::MoveHere) { Some(current_folder) } else { self.command_target(cx) };
             if let Some(node) = target {
                 self.run(command, node, window, cx);
                 cx.stop_propagation();

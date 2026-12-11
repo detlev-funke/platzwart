@@ -1155,7 +1155,7 @@ impl FolderTree {
         if let Some(command) = crate::model::command_for_key(&event.keystroke) {
             // On a subst drive only pasting: the rest would hit the folder
             // it stands for, not the drive.
-            let allowed = command == Command::Paste || !self.subst_drive_selected();
+            let allowed = matches!(command, Command::Paste | Command::MoveHere) || !self.subst_drive_selected();
             if let (Some(node), Some(handler), true) = (self.selected_folder(), self.on_command.clone(), allowed) {
                 // Deferred: the handler updates other views and may update this one.
                 window.defer(cx, move |window, cx| handler(command, node, window, cx));
