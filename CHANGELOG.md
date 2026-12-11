@@ -150,8 +150,12 @@ in the file properties of `platzwart.exe`.
 - **Faster checks.** The checks on GitHub keep the dependencies they built
   after a run that failed too, so a check that stays red no longer builds
   them all again every time, and one that hangs ends after an hour. The
-  tests build the GUI without optimizing it: about 40 s less for each
-  rebuild, and the tests run as fast as before.
+  tests build Platzwart's own crates without optimizing them and with
+  line numbers as their only debug information, the dependencies with
+  none: after a small change in the GUI its tests are built again in
+  about 30 s instead of 90, after one in the core all of them in 30 s
+  instead of two minutes, and the tests run as fast as before. The build
+  folder for the tests shrinks to a fraction of its size.
 
 ### Fixed
 

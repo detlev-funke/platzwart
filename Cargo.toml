@@ -17,19 +17,21 @@ platzwart-names = { path = "crates/names" }
 gpui-kit = "0.12.0"
 rayon = "1.10"
 
-# GPUI is slow in debug builds; optimize the heavy deps even in dev.
+# Only the tests build in dev; Platzwart runs from release builds. Our own
+# crates stay unoptimized there: optimizing them cost more build time than
+# it saved, and no test ran slower without it. Line numbers are all the
+# debug information the tests need (panics and backtraces keep them); less
+# of it is quicker to write and to link, and keeps target/ smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+# The dependencies are optimized even in dev: the tests compress, decode and
+# lay out with them (zstd, LZMA, GPUI), and they are built once. No debug
+# information for them: nobody steps through them.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-# The core does the heavy lifting (scan, layout, search); keep it fast in dev builds.
-[profile.dev.package.platzwart-core]
-opt-level = 2
-
-# Only the tests build the GUI in dev; Platzwart runs from release builds.
-# Optimizing it here cost about 40 s per rebuild and made no test faster.
-[profile.dev.package.platzwart]
-opt-level = 0
