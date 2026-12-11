@@ -265,6 +265,10 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- **A panel's buttons sit right of its tabs.** Where several panels share
+  a place, the pin of a Files panel or a preview (and the preview's "+")
+  stood at the left, before the tabs; now they follow the tabs, beside
+  the tab they belong to.
 - **Scrollbars are paler until the mouse is on them:** At rest a
   scrollbar's thumb is lighter (in dark mode darker) and draws less of
   the eye; under the mouse and while dragged it has its full color, as
