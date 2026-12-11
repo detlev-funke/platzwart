@@ -53,7 +53,8 @@ in the file properties of `platzwart.exe`.
   Finder's "Get Info" window. macOS asks once whether Platzwart may
   control the Finder; without that permission the system moves them to
   the Trash itself (the Finder's "Put Back" is then not offered for
-  them) and undo moves them back by name. Not yet tried on a Mac.
+  them) and undo moves them back by name, and "Properties" asks the
+  Finder's "Show Info" service. Not yet tried on a Mac.
 - **macOS: copying and cutting files to paste them.** Ctrl+C and Ctrl+X
   put files on the pasteboard as the Finder does – the Finder pastes them
   with Cmd+V, and Platzwart pastes what was copied in the Finder; a cut
@@ -70,10 +71,15 @@ in the file properties of `platzwart.exe`.
   document, a frame of a video – made by the Quick Look extensions
   installed for each type, else the Finder's icon. The preview shows such
   a picture of files it has no other preview for. Not yet tried on a Mac.
-- **macOS: "Open with" in the context menu.** The context menu of files
-  and folders has the Finder's "Open with": the apps that open them, the
-  default one first, each with its icon. "Open with …" shows the
-  system's chooser of an app. Not yet tried on a Mac.
+- **macOS: "Open with", Quick Actions and Services in the context
+  menu.** The context menu of files and folders has the Finder's "Open
+  with": the apps that open them, the default one first, each with its
+  icon. "Open with …" shows the system's chooser of an app. Below it
+  "Quick Actions" (made with Automator or Shortcuts as workflows) and
+  "Services" offer what takes the files chosen – "New Terminal at
+  Folder" for a folder, say –, without those switched off in System
+  Settings › Keyboard › Keyboard Shortcuts › Services. Not yet tried on a
+  Mac.
 - **macOS: the network.** The tree has "Network" on macOS too: the
   computers that announce file sharing (Bonjour – Macs, NAS, Samba
   servers), the Windows PCs and those with a share mounted, their shared

@@ -1,6 +1,7 @@
 //! "Open With" as the Finder offers it: the apps LaunchServices knows to
 //! open the files (NSWorkspace), the default one first, as a submenu of the
-//! context menu ([`crate::ShellMenu`]); the system's chooser for another
+//! context menu ([`crate::ShellMenu`]), with the Quick Actions and Services
+//! that take the files (`services.rs`); the system's chooser for another
 //! app ([`crate::open_with_dialog`]).
 
 use std::io;
@@ -12,15 +13,20 @@ use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
 use crate::MenuEntry;
+use crate::services::Service;
 
 /// Apps listed at most (a text file has dozens).
 const MOST: usize = 40;
+/// The first id of the services (the apps' are below).
+const SERVICE_IDS: u32 = 1000;
 
 /// The context menu of files on macOS: [`crate::OPEN_WITH`] with the apps
-/// that open all of them.
+/// that open all of them, [`crate::QUICK_ACTIONS`] and [`crate::SERVICES`]
+/// with those that take all of them.
 pub(crate) struct ShellMenu {
     paths: Vec<PathBuf>,
     apps: Vec<PathBuf>,
+    services: Vec<Service>,
     entries: Vec<MenuEntry>,
 }
 
@@ -43,12 +49,29 @@ impl ShellMenu {
             }
             inner.push(item(ix, app));
         }
-        let entries = if inner.is_empty() {
-            Vec::new()
-        } else {
-            vec![MenuEntry::Submenu { label: crate::OPEN_WITH.to_string(), icon: None, entries: inner }]
-        };
-        Ok(Self { paths, apps, entries })
+        let mut entries = Vec::new();
+        if !inner.is_empty() {
+            entries.push(MenuEntry::Submenu { label: crate::OPEN_WITH.to_string(), icon: None, entries: inner });
+        }
+        let (quick_actions, others) = super::services::for_files(&paths);
+        let mut services = Vec::new();
+        for (label, list) in [(crate::QUICK_ACTIONS, quick_actions), (crate::SERVICES, others)] {
+            let inner: Vec<MenuEntry> = list
+                .iter()
+                .enumerate()
+                .map(|(ix, service)| MenuEntry::Item {
+                    id: SERVICE_IDS + (services.len() + ix) as u32,
+                    label: service.label.clone(),
+                    icon: None,
+                    enabled: true,
+                })
+                .collect();
+            if !inner.is_empty() {
+                entries.push(MenuEntry::Submenu { label: label.to_string(), icon: None, entries: inner });
+            }
+            services.extend(list);
+        }
+        Ok(Self { paths, apps, services, entries })
     }
 
     pub(crate) fn entries(&self) -> &[MenuEntry] {
@@ -56,6 +79,10 @@ impl ShellMenu {
     }
 
     pub(crate) fn invoke(&self, id: u32, _window: isize) -> io::Result<()> {
+        if let Some(ix) = id.checked_sub(SERVICE_IDS) {
+            let service = self.services.get(ix as usize).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such entry"))?;
+            return super::services::perform(service, &self.paths);
+        }
         let app = self.apps.get(id as usize).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no such entry"))?;
         open_in(app, &self.paths)
     }

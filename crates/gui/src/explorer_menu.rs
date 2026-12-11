@@ -36,10 +36,18 @@ pub fn loading_label() -> &'static str {
     if cfg!(target_os = "macos") { tr!("Loading apps …") } else { tr!("Explorer menu is still loading …") }
 }
 
-/// The text shown for an entry: the macOS submenu of apps in the app's
-/// language, else as the system gave it.
+/// The text shown for an entry: the macOS submenus (apps, Quick Actions,
+/// Services) in the app's language, else as the system gave it.
 fn shown(label: &str) -> String {
-    if cfg!(target_os = "macos") && label == platzwart_shell::OPEN_WITH { tr!("Open with").to_string() } else { label.to_string() }
+    if !cfg!(target_os = "macos") {
+        return label.to_string();
+    }
+    match label {
+        platzwart_shell::OPEN_WITH => tr!("Open with").to_string(),
+        platzwart_shell::QUICK_ACTIONS => tr!("Quick Actions").to_string(),
+        platzwart_shell::SERVICES => tr!("Services").to_string(),
+        _ => label.to_string(),
+    }
 }
 
 /// How often an open menu looks whether its entries came, and how long.

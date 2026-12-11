@@ -5,7 +5,8 @@
 //! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`) and
 //! pictures of files as Quick Look makes them (`quicklook.rs`) and its
 //! preview in the window (`preview.rs`); "Open With"
-//! as the context menu and the chooser (`apps.rs`); the network – Bonjour,
+//! as the context menu with the Quick Actions and Services (`services.rs`)
+//! and the chooser (`apps.rs`); the network – Bonjour,
 //! `smbutil`, NetFS's mounts (`network.rs`, `bonjour.rs`, `netfs.rs`). What has
 //! no backend here yet is [`crate::unsupported`]'s.
 
@@ -17,6 +18,7 @@ mod network;
 mod pasteboard;
 mod preview;
 mod quicklook;
+mod services;
 mod trash;
 
 use std::io;
@@ -46,10 +48,21 @@ pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], _ui:
 }
 
 /// The Finder's "Get Info" window, asked for on a thread of its own (the
-/// Finder may take a moment); returns at once.
+/// Finder may take a moment); returns at once. With AppleScript where
+/// Platzwart may control the Finder, else by the Finder's service.
 pub(crate) fn properties(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
-    std::thread::Builder::new().name("get-info".into()).spawn(move || crate::finder::get_info(&path)).map(drop)
+    std::thread::Builder::new()
+        .name("get-info".into())
+        .spawn(move || {
+            if !crate::finder::refused()
+                && let Some(result) = crate::finder::unless_refused(crate::finder::get_info(&path))
+            {
+                return result;
+            }
+            services::show_info(&path)
+        })
+        .map(drop)
 }
 
 /// The Finder is always there.

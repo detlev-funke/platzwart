@@ -8,32 +8,16 @@ use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSFileManager, NSURL};
 
 use crate::finder;
 
-/// The Finder refused to Platzwart in this session.
-static FINDER_REFUSED: AtomicBool = AtomicBool::new(false);
-
-/// `result`, unless it is the Finder's refusal: then `None`, and it is
-/// not asked again.
-fn unless_refused<T>(result: io::Result<T>) -> Option<io::Result<T>> {
-    match result {
-        Err(err) if finder::not_allowed(&err) => {
-            FINDER_REFUSED.store(true, Ordering::Relaxed);
-            None
-        }
-        result => Some(result),
-    }
-}
-
 /// Moves `paths` to the Trash and tells where each went, in the same order.
 pub(crate) fn trash(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
-    if !FINDER_REFUSED.load(Ordering::Relaxed)
-        && let Some(result) = unless_refused(finder::trash(paths))
+    if !finder::refused()
+        && let Some(result) = finder::unless_refused(finder::trash(paths))
     {
         return result;
     }
@@ -69,8 +53,8 @@ fn trash_one(path: &Path) -> io::Result<PathBuf> {
 /// Takes entries back out of the Trash: `(where in the Trash, where it
 /// was)` each. Goes on past what fails and tells the first failure.
 pub(crate) fn put_back(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
-    if !FINDER_REFUSED.load(Ordering::Relaxed)
-        && let Some(result) = unless_refused(finder::put_back(pairs))
+    if !finder::refused()
+        && let Some(result) = finder::unless_refused(finder::put_back(pairs))
     {
         return result;
     }

@@ -78,7 +78,8 @@
 //! twice the size for Retina screens; [`program_name`] is an app's name
 //! from its bundle. [`thumbnail`] and [`thumbnail_file`] are Quick Look's
 //! thumbnails (QLThumbnailGenerator). [`ShellMenu`] is the Finder's "Open
-//! With", [`open_with_dialog`] the system's "Choose Application". The
+//! With", Quick Actions and Services, [`open_with_dialog`] the system's
+//! "Choose Application". The
 //! network: Bonjour and WS-Discovery for the computers, `smbutil view` for
 //! their shares, NetFS for a share ([`mount_share`]), as "Connect to Server".
 //! [`PreviewPane`] is Quick Look's view in the window.
@@ -123,6 +124,8 @@ mod copy;
 mod finder;
 #[cfg(any(test, target_os = "macos"))]
 mod pictures;
+#[cfg(any(test, target_os = "macos"))]
+mod services;
 mod freedesktop;
 #[cfg(any(test, target_os = "linux"))]
 mod icon_theme;
@@ -605,6 +608,14 @@ pub enum MenuEntry {
 /// English: the app shows it in its own language.
 pub const OPEN_WITH: &str = "Open With";
 
+/// The label of the submenu of Quick Actions (Automator, Shortcuts)
+/// [`ShellMenu`] gives on macOS, in English.
+pub const QUICK_ACTIONS: &str = "Quick Actions";
+
+/// The label of the submenu of Services [`ShellMenu`] gives on macOS, in
+/// English.
+pub const SERVICES: &str = "Services";
+
 /// Explorer's context menu for files or folders of one folder: what a right
 /// click in Explorer offers, including the entries of installed programs.
 /// Entries Platzwart offers itself (cut, copy, paste, delete, rename,
@@ -618,7 +629,10 @@ pub const OPEN_WITH: &str = "Open With";
 /// On macOS there is no such menu to read: it is the Finder's "Open With",
 /// one submenu labelled [`OPEN_WITH`] with the apps LaunchServices knows
 /// to open all the files (the default one first, a line, the others by
-/// name), an entry runs `open -a`.
+/// name), an entry runs `open -a`; then [`QUICK_ACTIONS`] and [`SERVICES`]
+/// with the Services that take all the files (from the `NSServices` of
+/// apps, services and workflows, without those switched off for the
+/// context menu), an entry asks for it (`NSPerformService`).
 pub struct ShellMenu {
     inner: sys::ShellMenu,
 }
@@ -1039,7 +1053,8 @@ pub fn has_open_with() -> bool {
 /// own and returns at once. On Linux the file manager's
 /// (`org.freedesktop.FileManager1.ShowItemProperties` over D-Bus), see
 /// [`has_properties`]; on macOS the Finder's "Get Info" window (asked with
-/// AppleScript).
+/// AppleScript where Platzwart may control the Finder, else by the
+/// Finder's "Show Info" service).
 pub fn properties(path: &Path) -> io::Result<()> {
     sys::properties(path)
 }

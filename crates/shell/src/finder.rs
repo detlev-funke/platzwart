@@ -189,6 +189,26 @@ pub(crate) fn not_allowed(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<NotAllowed>())
 }
 
+/// The Finder refused to Platzwart in this session: not asked again.
+static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the Finder refused to Platzwart in this session.
+pub(crate) fn refused() -> bool {
+    REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `result`, unless it is the Finder's refusal: then `None` – what does
+/// without it is tried – and it is not asked again.
+pub(crate) fn unless_refused<T>(result: io::Result<T>) -> Option<io::Result<T>> {
+    match result {
+        Err(err) if not_allowed(&err) => {
+            REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            None
+        }
+        result => Some(result),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
