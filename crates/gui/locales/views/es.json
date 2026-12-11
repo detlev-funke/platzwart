@@ -306,5 +306,18 @@
   "{n} lines|one": "{n} línea",
   "{n} rows selected": "{n} filas seleccionadas",
   "{n} rows selected|one": "{n} fila seleccionada",
-  "Counting the lines … {percent} % ({lines} so far)": "Contando las líneas … {percent} % ({lines} hasta ahora)"
+  "Counting the lines … {percent} % ({lines} so far)": "Contando las líneas … {percent} % ({lines} hasta ahora)",
+  "Not saved: {encoding} has no place for some of the characters.": "No guardado: {encoding} no tiene sitio para algunos de los caracteres.",
+  "Not saved: {error}": "No guardado: {error}",
+  "Read it anew": "Volver a leer",
+  "Overwrite": "Sobrescribir",
+  "Changed on disk": "Cambiado en el disco",
+  "{name} was changed by someone else since it was read. Overwrite it with the text here, or read it anew and give up the changes here?": "Otra persona cambió {name} desde que se leyó. ¿Sobrescribirlo con el texto de aquí, o volver a leerlo y descartar los cambios de aquí?",
+  "Discard": "Descartar",
+  "Unsaved changes": "Cambios sin guardar",
+  "Save the changes to {name}?": "¿Guardar los cambios en {name}?",
+  "The file is gone.": "El archivo ya no está.",
+  "Changed on disk since it was read.": "Cambiado en el disco desde que se leyó.",
+  "Save (Ctrl+S)": "Guardar (Ctrl+S)",
+  "Read-only": "Solo lectura"
 }

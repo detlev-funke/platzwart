@@ -21,6 +21,15 @@ impl Platzwart {
         if self.panel_open(kind, cx) == open {
             return;
         }
+        // The first preview closed with text edited in it: saved or given up first.
+        if kind == PanelKind::Preview && !open && self.preview.read(cx).is_dirty() {
+            let (preview, weak) = (self.preview.clone(), cx.entity().downgrade());
+            let then = move |window: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.set_panel_open(kind, false, window, cx)).ok();
+            };
+            preview.update(cx, |p, cx| p.when_saved(Box::new(then), window, cx));
+            return;
+        }
         let (folders, treemap, details, preview, console) =
             (self.folders.clone(), self.treemap.clone(), self.details.clone(), self.preview.clone(), self.console.clone());
         self.dock.update(cx, |area, cx| match (kind, open) {

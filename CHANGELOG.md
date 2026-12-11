@@ -61,6 +61,19 @@ in the file properties of `platzwart.exe`.
   clicks and the bar beside it work as in the hex view; Ctrl+C copies the
   lines selected. A binary file's characters (the "Text" button) are shown
   there too, whole, control characters as dots.
+- **Text can be edited in the preview.** Text shown as it is (not rendered
+  or laid out) can be typed into and saved with Ctrl+S or the button in
+  the bar – as it was written: the same encoding, byte order mark and
+  line breaks (new lines get the file's own). It is saved on a thread, by
+  way of a new file that then takes the old one's place (on Windows with
+  its attributes, rights and creation time), so a failure leaves the old
+  file whole. Once typed into, the preview pins itself and its tab shows
+  a dot; the panel's keys (F, Space, ^, 1–9) are letters there. Changed by
+  someone else meanwhile, the file is not overwritten unasked; unchanged
+  here, it is read anew. Unpinning, closing the preview or the window
+  with changes not saved asks first. Text that would not be written back
+  byte for byte, files that may not be written and text beyond 8 MB stay
+  read-only, and say so.
 
 ### Changed
 

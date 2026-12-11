@@ -645,6 +645,11 @@ impl Platzwart {
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, trouble: &Trouble, window, cx| this.network_trouble(trouble, window, cx)));
         subscriptions.push(cx.subscribe(&index, |this, _, logged_in: &crate::index::LoggedIn, cx| this.logged_in(&logged_in.0, cx)));
+        // Closing the window: text edited in a preview saved or given up first.
+        window.on_window_should_close(cx, {
+            let weak = weak.clone();
+            move |window, cx| weak.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.all_saved(window, cx)))
+        });
         // Quitting: what the layout became is written.
         subscriptions.push(cx.on_app_quit(|this: &mut Self, _| {
             this.flush_layout();

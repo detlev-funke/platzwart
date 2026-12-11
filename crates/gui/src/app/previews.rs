@@ -61,11 +61,35 @@ impl Platzwart {
     /// its own, see `set_panel_open`).
     pub(super) fn close_preview(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.more_previews.iter().position(|p| p.entity_id() == id) else { return };
+        // Text edited in it: saved or given up first.
+        if self.more_previews[ix].read(cx).is_dirty() {
+            let (preview, weak) = (self.more_previews[ix].clone(), cx.entity().downgrade());
+            let then = move |window: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.close_preview(id, window, cx)).ok();
+            };
+            preview.update(cx, |p, cx| p.when_saved(Box::new(then), window, cx));
+            return;
+        }
         let preview = self.more_previews.remove(ix);
         panels::unregister(id);
         self.dock.update(cx, |area, cx| area.remove_panel(preview, window, cx));
         self.tidy_docks(window, cx);
         cx.notify();
+    }
+
+    /// Whether no preview holds text edited and not saved. Else the first
+    /// such one asks for it to be saved or given up – then the window
+    /// closes (or the next one asks).
+    pub(super) fn all_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(preview) = self.previews().find(|p| p.read(cx).is_dirty()).cloned() else { return true };
+        let weak = cx.entity().downgrade();
+        let then = move |window: &mut Window, cx: &mut App| {
+            if weak.update(cx, |this, cx| this.all_saved(window, cx)).unwrap_or(true) {
+                window.remove_window();
+            }
+        };
+        preview.update(cx, |p, cx| p.when_saved(Box::new(then), window, cx));
+        false
     }
 
     /// `preview` was clicked or brought to the front (or its pin

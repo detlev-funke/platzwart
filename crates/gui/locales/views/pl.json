@@ -338,5 +338,18 @@
   "{n} rows selected|one": "Zaznaczono {n} wiersz",
   "{n} rows selected|few": "Zaznaczono {n} wiersze",
   "{n} rows selected|many": "Zaznaczono {n} wierszy",
-  "Counting the lines … {percent} % ({lines} so far)": "Liczenie wierszy … {percent} % (na razie {lines})"
+  "Counting the lines … {percent} % ({lines} so far)": "Liczenie wierszy … {percent} % (na razie {lines})",
+  "Not saved: {encoding} has no place for some of the characters.": "Nie zapisano: {encoding} nie ma miejsca na niektóre znaki.",
+  "Not saved: {error}": "Nie zapisano: {error}",
+  "Read it anew": "Wczytaj ponownie",
+  "Overwrite": "Nadpisz",
+  "Changed on disk": "Zmieniono na dysku",
+  "{name} was changed by someone else since it was read. Overwrite it with the text here, or read it anew and give up the changes here?": "Ktoś inny zmienił {name} od czasu wczytania. Nadpisać tekstem stąd czy wczytać ponownie i porzucić zmiany wprowadzone tutaj?",
+  "Discard": "Odrzuć",
+  "Unsaved changes": "Niezapisane zmiany",
+  "Save the changes to {name}?": "Zapisać zmiany w {name}?",
+  "The file is gone.": "Pliku już nie ma.",
+  "Changed on disk since it was read.": "Zmieniono na dysku od czasu wczytania.",
+  "Save (Ctrl+S)": "Zapisz (Ctrl+S)",
+  "Read-only": "Tylko do odczytu"
 }
