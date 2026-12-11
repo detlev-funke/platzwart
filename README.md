@@ -40,7 +40,8 @@ Written in Rust with [GPUI](https://gpui.rs) via [GPUI Kit](https://gpui-kit.com
   files below a folder, several file lists side by side, dockable panels,
   light/dark theme, zoom.
 - **Preview:** text and source code with syntax highlighting, images (also full
-  screen), documents through the Windows preview handlers, contents of archives.
+  screen), documents through the Windows preview handlers or macOS's Quick Look,
+  contents of archives.
 - **Photos:** date taken, camera and dimensions (EXIF) as columns, marks with
   [^] [1] … [9].
 - **Rename many:** replace, template or regular expression, with a preview
@@ -169,8 +170,11 @@ packaging        packaging for Windows, macOS and Linux
 
 ## Not done yet
 
-- macOS: system icons, file clipboard, properties dialog, preview
-  handlers, thumbnails, Explorer context menu, restoring from the trash
+- macOS: not yet tried on a Mac (only built and checked); the context menu
+  offers "Open With" only, not the Finder's services and quick actions;
+  a cut is understood by Platzwart only (the Finder has none); the Trash,
+  "Get Info" and mounting shares go through the Finder and need the
+  permission to control it, which macOS asks for the first time
 - Linux: PDFs and videos preview as one picture (the first page, a frame),
   not page by page or played; under Wayland a window opened for a later start
   can come up without focus (gpui takes no activation token for a window of

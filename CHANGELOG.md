@@ -84,10 +84,12 @@ fixes.
 
 ### Known limitations
 
-- **macOS:** Not yet tried on a Mac. Still missing there: system icons,
-  the file clipboard (copying and cutting files to paste them), the
-  properties dialog, preview handlers and thumbnails, the Explorer
-  context menu and restoring from the Trash.
+- **macOS:** Not yet tried on a Mac – built and checked only. The
+  context menu offers "Open With" only, not the Finder's services and
+  quick actions; a cut is understood by Platzwart only (the Finder has
+  none). The Trash, "Get Info" and mounting shares go through the Finder:
+  macOS asks once whether Platzwart may control it, and without that
+  permission they fail.
 - **Network:** Folders on the network and on network drives are not
   watched; changes made by others only show up after F5.
 
