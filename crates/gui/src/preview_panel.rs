@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, Input};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
@@ -43,6 +43,7 @@ use platzwart_shell::{PreviewPane, PreviewStatus};
 
 use crate::explorer_menu;
 use crate::archive_table::ArchiveTable;
+use crate::hex_view::HexView;
 
 pub enum PreviewEvent {
     /// In full screen an arrow key: the next (1) or previous (-1) file of the list.
@@ -249,7 +250,9 @@ enum Content {
     Native(PathBuf),
     /// What an archive holds (shown in `archive_table`).
     Archive(Rc<Contents>),
-    /// No preview for this kind of file.
+    /// The bytes, in hex (the view is made when first shown: it needs the window).
+    Hex { path: PathBuf, len: u64, view: Option<Entity<HexView>> },
+    /// Not readable.
     Other(PathBuf),
 }
 
@@ -401,6 +404,12 @@ impl PreviewPanel {
         if self.archive_table.as_ref().is_some_and(|table| table.read(cx).delegate().filter_open()) {
             return;
         }
+        // A field has the keyboard (the hex view's offset): typing is not a key of the panel.
+        if let Content::Hex { view: Some(view), .. } = &self.content
+            && view.read(cx).typing(window, cx)
+        {
+            return;
+        }
         // [^], [1] … [9]: the file shown on that list, or off it.
         if let Some(list) = crate::marks::list_of_key(&k.key) {
             if let Some(path) = self.shown.clone() {
@@ -419,7 +428,7 @@ impl PreviewPanel {
             cx.stop_propagation();
             return;
         }
-        let text = matches!(self.content, Content::Text { .. } | Content::Archive(_));
+        let text = matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. });
         match k.key.as_str() {
             "f" => self.set_fullscreen(!self.fullscreen, window, cx),
             "space" if !self.fullscreen => self.set_fullscreen(true, window, cx),
@@ -517,40 +526,78 @@ impl PreviewPanel {
             .into_any_element()
     }
 
-    /// At the top right: full screen on or off, and in it what a photo tells.
-    fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let photo = self.fullscreen && self.shown.as_deref().is_some_and(is_photo_path);
+    /// At the top right: full screen on or off, and in it what a photo
+    /// tells – over the content, or at the end of its bar (`None` then).
+    fn render_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.has_bar() {
+            return None;
+        }
         let backdrop = cx.theme().background.opacity(0.75);
+        Some(
+            h_flex()
+                .absolute()
+                .top_1()
+                .right_1()
+                .gap_0p5()
+                // On the black of full screen the buttons keep a ground of their own.
+                .when(self.fullscreen, |this| this.rounded_md().bg(backdrop))
+                .children(self.control_buttons(cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The content has a bar of its own at the top (the buttons are at its end).
+    fn has_bar(&self) -> bool {
+        matches!(self.content, Content::Hex { .. })
+    }
+
+    /// A bar above the content: `items` at the left, the buttons at the right.
+    fn render_bar(&self, items: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
-            .absolute()
-            .top_1()
-            .right_1()
-            .gap_0p5()
-            // On the black of full screen the buttons keep a ground of their own.
-            .when(self.fullscreen, |this| this.rounded_md().bg(backdrop))
-            .when(photo, |this| {
-                this.child(
-                    Button::new("preview-exif")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(IconName::Info))
-                        .selected(self.show_exif)
-                        .tooltip(tr!("Photo details (I)"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_exif = !this.show_exif;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Button::new("preview-fullscreen")
+            .id("preview-bar")
+            .debug_selector(|| "preview-bar".into())
+            .flex_shrink_0()
+            .px_2()
+            .py_0p5()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .children(items)
+            .child(div().flex_1())
+            .child(h_flex().gap_0p5().children(self.control_buttons(cx)))
+            .into_any_element()
+    }
+
+    /// Full screen on or off, and in it what a photo tells.
+    fn control_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let photo = self.fullscreen && self.shown.as_deref().is_some_and(is_photo_path);
+        let mut buttons = Vec::new();
+        if photo {
+            buttons.push(
+                Button::new("preview-exif")
                     .xsmall()
                     .ghost()
-                    .icon(Icon::new(if self.fullscreen { IconName::Minimize } else { IconName::Maximize }))
-                    .tooltip(if self.fullscreen { tr!("Leave full screen (F or Esc)") } else { tr!("Full screen (Space)") })
-                    .on_click(cx.listener(|this, _, window, cx| this.set_fullscreen(!this.fullscreen, window, cx))),
-            )
-            .into_any_element()
+                    .icon(Icon::new(IconName::Info))
+                    .selected(self.show_exif)
+                    .tooltip(tr!("Photo details (I)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_exif = !this.show_exif;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons.push(
+            Button::new("preview-fullscreen")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(if self.fullscreen { IconName::Minimize } else { IconName::Maximize }))
+                .tooltip(if self.fullscreen { tr!("Leave full screen (F or Esc)") } else { tr!("Full screen (Space)") })
+                .on_click(cx.listener(|this, _, window, cx| this.set_fullscreen(!this.fullscreen, window, cx)))
+                .into_any_element(),
+        );
+        buttons
     }
 
     /// Looks on a thread when `path` was last written (once while it is
@@ -739,6 +786,7 @@ impl PreviewPanel {
                     }
                     Found::Archive(contents) => Content::Archive(Rc::new(contents)),
                     Found::Picture(picture) => Content::Image(picture),
+                    Found::Hex { len } => Content::Hex { path, len, view: None },
                     Found::Nothing => Content::Other(path),
                 };
                 cx.notify();
@@ -852,6 +900,9 @@ enum Found {
     Archive(Contents),
     /// A picture of it, this file (the system's thumbnail of it).
     Picture(PathBuf),
+    /// None of these: its bytes, `len` of them.
+    Hex { len: u64 },
+    /// Not readable.
     Nothing,
 }
 
@@ -889,7 +940,11 @@ fn find(path: &Path, native: bool, limit: u64) -> Found {
         return Found::Archive(contents);
     }
     // What the desktop's thumbnailers draw of it (Linux: PDFs, videos …).
-    platzwart_shell::thumbnail_file(path, PICTURE).map_or(Found::Nothing, Found::Picture)
+    if let Some(picture) = platzwart_shell::thumbnail_file(path, PICTURE) {
+        return Found::Picture(picture);
+    }
+    // Everything else: its bytes.
+    std::fs::File::open(path).and_then(|file| file.metadata()).map_or(Found::Nothing, |meta| Found::Hex { len: meta.len() })
 }
 
 /// An office document's text as Markdown, its text kept literally. List
@@ -1199,6 +1254,24 @@ impl Render for PreviewPanel {
             _ => None,
         };
         let mut archive = archive.map(|contents| self.render_archive(contents, window, cx));
+        let hex = match &mut self.content {
+            Content::Hex { path, len, view } => Some(
+                view.get_or_insert_with(|| {
+                    let (path, len) = (path.clone(), *len);
+                    cx.new(|cx| HexView::new(path, len, window, cx))
+                })
+                .clone(),
+            ),
+            _ => None,
+        };
+        let mut hex = hex.map(|view| {
+            let field = view.read(cx).goto_field().clone();
+            let bar = self.render_bar(
+                vec![div().w(px(170.)).debug_selector(|| "hex-goto".into()).child(Input::new(&field).xsmall()).into_any_element()],
+                cx,
+            );
+            v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(view)).into_any_element()
+        });
         let controls = self.render_controls(cx);
         // The lists the file shown is marked for, at the top left.
         let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_shown(path, cx), cx));
@@ -1317,6 +1390,7 @@ impl Render for PreviewPanel {
                     .into_any_element()
             }
             Content::Archive(_) => archive.take().unwrap_or_else(|| div().into_any_element()),
+            Content::Hex { .. } => hex.take().unwrap_or_else(|| div().into_any_element()),
             Content::Other(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let open = path.clone();
@@ -1326,7 +1400,7 @@ impl Render for PreviewPanel {
                         .gap_2()
                         .child(Icon::new(IconName::File).large())
                         .child(div().text_color(theme.foreground).child(name))
-                        .child(tr!("No preview for this kind of file."))
+                        .child(tr!("This file cannot be read."))
                         .child(
                             Button::new("preview-open")
                                 .small()
@@ -1339,7 +1413,7 @@ impl Render for PreviewPanel {
                 .into_any_element()
             }
         };
-        let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_));
+        let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. });
         // Full screen shows pictures on black, as a slide show (text and
         // archive tables keep the theme's ground).
         let ground = if self.fullscreen && double_click_toggles { black() } else { theme.background };
@@ -1389,7 +1463,7 @@ impl Render for PreviewPanel {
             })
             .child(body)
             .children(marks.map(|marks| div().id("preview-marks").debug_selector(|| "preview-marks".into()).absolute().top_1().left_1().child(marks)))
-            .child(controls)
+            .children(controls)
             .children(exif);
         // In full screen the app shows nothing else: the panel is the window.
         panel.into_any_element()
@@ -1593,7 +1667,14 @@ mod tests {
         panel.update(cx, |p, cx| p.show(Some(binary.clone()), false, cx));
         cx.executor().advance_clock(SETTLE * 2);
         cx.run_until_parked();
-        panel.read_with(cx, |p, _| assert!(matches!(&p.content, Content::Other(path) if *path == binary)));
+        panel.read_with(cx, |p, _| assert!(matches!(&p.content, Content::Hex { path, len: 3, .. } if *path == binary)));
+
+        // Gone meanwhile: not readable.
+        let gone = dir.join("weg.platzwart-bin");
+        panel.update(cx, |p, cx| p.show(Some(gone.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| assert!(matches!(&p.content, Content::Other(path) if *path == gone)));
 
         panel.update(cx, |p, cx| p.show(Some(dir.clone()), true, cx));
         panel.read_with(cx, |p, _| assert!(matches!(p.content, Content::Hint(_))));
@@ -2195,6 +2276,123 @@ mod wheel_tests {
         assert_eq!(*steps.borrow(), [1, -1], "a touchpad: not yet");
         wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-40.))));
         assert_eq!(*steps.borrow(), [1, -1, 1]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod hex_tests {
+    use super::{Content, PreviewPanel, SETTLE};
+    use crate::hex_view::HexView;
+    use gpui_kit::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+
+    fn hex_view(panel: &Entity<PreviewPanel>, cx: &mut VisualTestContext) -> Entity<HexView> {
+        panel.read_with(cx, |p, _| match &p.content {
+            Content::Hex { view: Some(view), .. } => view.clone(),
+            _ => panic!("not shown in hex"),
+        })
+    }
+
+    fn focus_view(view: &Entity<HexView>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+    }
+
+    /// A file of no other kind shows its bytes, below a bar with the field
+    /// for an offset; only the blocks shown are read – at the start, at the
+    /// end. Keys select, Ctrl+C copies the bytes as hex, a click selects the
+    /// byte under it, an offset typed is gone to – the keys typed are the
+    /// field's, not the panel's (in a window never shown).
+    #[gpui_kit::test]
+    fn binary_files_in_hex(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-hex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("daten.platzwart-bin");
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 256) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(size(px(700.), px(400.)));
+        panel.update(cx, |p, cx| p.show(Some(file.clone()), false, cx));
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| matches!(p.content, Content::Hex { len: 300_000, .. })));
+        cx.run_until_parked();
+        let view = hex_view(&panel, cx);
+        assert!(cx.debug_bounds("preview-bar").is_some() && cx.debug_bounds("hex-goto").is_some());
+        assert!(cx.debug_bounds("hex-rows").is_some() && cx.debug_bounds("hex-track").is_some());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.blocks_kept(), 1, "the first block only");
+            assert!(v.status().contains("0x0 (0)") && v.status().contains("0x00 = 0"), "{}", v.status());
+        });
+
+        focus_view(&view, cx);
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selection(), 299_999..300_000);
+            assert!(v.first_row() > 18_000, "scrolled to the end: row {}", v.first_row());
+            assert!(v.blocks_kept() < 5, "never the whole file: {} blocks", v.blocks_kept());
+            assert!(v.status().contains("0x493DF"), "{}", v.status());
+        });
+
+        cx.simulate_keystrokes("ctrl-home shift-right shift-right ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.selection()), 0..3);
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("00 07 0E"));
+
+        // An offset typed: "f" is a letter there, not full screen.
+        cx.update(|window, cx| {
+            let field = view.read(cx).goto_field().read(cx).focus_handle(cx);
+            window.focus(&field, cx);
+        });
+        cx.simulate_keystrokes("f f 0 0 enter");
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |p, _| p.is_fullscreen()));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selection(), 0xFF00..0xFF01);
+            assert!((0xFF0 - 20..=0xFF0).contains(&v.first_row()), "shown: row {}", v.first_row());
+        });
+
+        // A click at the top left: the first byte of the first row shown.
+        let rows = cx.debug_bounds("hex-rows").unwrap();
+        cx.simulate_click(rows.origin + point(px(9.), px(9.)), Modifiers::none());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.selection().start, v.first_row() * 16));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Rows are counted beyond what pixels reach: in a file of 10 GiB the
+    /// end is shown, offsets with nine digits (the file here is small: what
+    /// lies beyond its end shows as not read).
+    #[gpui_kit::test]
+    fn rows_beyond_four_gib(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-hex-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("gross.platzwart-bin");
+        std::fs::write(&file, [0u8; 100]).unwrap();
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
+        cx.simulate_resize(size(px(700.), px(400.)));
+        let len = 10u64 << 30;
+        panel.update(cx, |p, cx| {
+            p.shown = Some(file.clone());
+            p.content = Content::Hex { path: file.clone(), len, view: None };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let view = hex_view(&panel, cx);
+        focus_view(&view, cx);
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selection(), len - 1..len);
+            assert!(v.first_row() > (1 << 29), "row {}", v.first_row());
+            assert!(v.status().contains("0x27FFFFFFF"), "{}", v.status());
+        });
+        cx.simulate_keystrokes("pageup up");
+        cx.run_until_parked();
+        let page = view.read_with(cx, |v, _| v.selection().start);
+        assert!(page < len - 16 * 5 && page > len - 16 * 100, "a page up: {page}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -10,6 +10,20 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Added
+
+- **A hex view in the preview.** Files with no other preview show their
+  bytes instead of "No preview": 16 a row, the offset, the bytes in hex
+  in two groups of eight, the same as characters (`·` for what is no
+  printable ASCII; zero bytes dimmed). Only what is shown is read, in
+  blocks on a background thread, so even files of many gigabytes scroll
+  at once, to the end too. A click selects a byte, Shift+click or
+  dragging a range; the arrow keys, Page Up/Down and Home/End (with Ctrl:
+  start and end of the file) move, with Shift they select. Ctrl+C copies
+  the bytes selected as hex, Ctrl+A selects all, Ctrl+G or the field at
+  the top goes to an offset typed in hex. The line below tells the
+  offset and value of the byte selected, or the range, and the size.
+
 ### Changed
 
 - **Text in other encodings.** The preview and the content search read

@@ -142,7 +142,6 @@
   "Explorer menu is still loading …": "El menú del Explorador aún se está cargando …",
   "Folders have no preview – select a file.": "Las carpetas no tienen vista previa: elige un archivo.",
   "Loading …": "Cargando …",
-  "No preview for this kind of file.": "No hay vista previa para este tipo de archivo.",
   "Only the first {size} are shown.": "Solo se muestran los primeros {size}.",
   "Preview": "Vista previa",
   "Select a file to see it here.": "Elige un archivo para verlo aquí.",
@@ -288,5 +287,16 @@
   "Filter the folders by: {by}": "Filtrar las carpetas por: {by}",
   "Another preview": "Otra vista previa",
   "Pin: this preview keeps its file": "Anclar: esta vista previa conserva su archivo",
-  "Pinned – selected files go to another preview": "Anclada – los archivos seleccionados van a otra vista previa"
+  "Pinned – selected files go to another preview": "Anclada – los archivos seleccionados van a otra vista previa",
+  "This file cannot be read.": "No se puede leer este archivo.",
+  "Go to offset (hex)": "Ir al desplazamiento (hex)",
+  "Could not read the file: {error}": "No se pudo leer el archivo: {error}",
+  "Too much to copy: at most {size}.": "Demasiado para copiar: como máximo {size}.",
+  "Not an offset: {text}": "No es un desplazamiento: {text}",
+  "Offset": "Desplazamiento",
+  "Byte": "Byte",
+  "{n} bytes": "{n} bytes",
+  "{n} bytes|one": "{n} byte",
+  "{n} bytes selected": "{n} bytes seleccionados",
+  "{n} bytes selected|one": "{n} byte seleccionado"
 }

@@ -142,7 +142,6 @@
   "Explorer menu is still loading …": "Le menu de l’Explorateur se charge encore …",
   "Folders have no preview – select a file.": "Les dossiers n’ont pas d’aperçu – choisissez un fichier.",
   "Loading …": "Chargement …",
-  "No preview for this kind of file.": "Pas d’aperçu pour ce type de fichier.",
   "Only the first {size} are shown.": "Seuls les premiers {size} sont affichés.",
   "Preview": "Aperçu",
   "Select a file to see it here.": "Choisissez un fichier pour le voir ici.",
@@ -288,5 +287,16 @@
   "Filter the folders by: {by}": "Filtrer les dossiers par : {by}",
   "Another preview": "Autre aperçu",
   "Pin: this preview keeps its file": "Épingler : cet aperçu garde son fichier",
-  "Pinned – selected files go to another preview": "Épinglé – les fichiers sélectionnés vont dans un autre aperçu"
+  "Pinned – selected files go to another preview": "Épinglé – les fichiers sélectionnés vont dans un autre aperçu",
+  "This file cannot be read.": "Impossible de lire ce fichier.",
+  "Go to offset (hex)": "Aller au décalage (hex)",
+  "Could not read the file: {error}": "Impossible de lire le fichier : {error}",
+  "Too much to copy: at most {size}.": "Trop pour copier : {size} au plus.",
+  "Not an offset: {text}": "Pas un décalage : {text}",
+  "Offset": "Décalage",
+  "Byte": "Octet",
+  "{n} bytes": "{n} octets",
+  "{n} bytes|one": "{n} octet",
+  "{n} bytes selected": "{n} octets sélectionnés",
+  "{n} bytes selected|one": "{n} octet sélectionné"
 }

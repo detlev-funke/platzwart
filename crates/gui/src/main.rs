@@ -63,6 +63,7 @@ mod lines;
 mod entry_menu;
 mod menu_custom;
 mod preview_panel;
+mod hex_view;
 mod preview_limit;
 mod pretty;
 mod remote_panel;

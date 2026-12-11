@@ -142,7 +142,6 @@
   "Explorer menu is still loading …": "Verkenner-menu wordt nog geladen …",
   "Folders have no preview – select a file.": "Mappen hebben geen voorbeeld – kies een bestand.",
   "Loading …": "Laden …",
-  "No preview for this kind of file.": "Geen voorbeeld voor dit soort bestand.",
   "Only the first {size} are shown.": "Alleen de eerste {size} worden getoond.",
   "Preview": "Voorbeeld",
   "Select a file to see it here.": "Kies een bestand om het hier te zien.",
@@ -288,5 +287,16 @@
   "Filter the folders by: {by}": "Mappen filteren op: {by}",
   "Another preview": "Nog een voorbeeld",
   "Pin: this preview keeps its file": "Vastmaken: dit voorbeeld houdt zijn bestand",
-  "Pinned – selected files go to another preview": "Vastgemaakt – geselecteerde bestanden gaan naar een ander voorbeeld"
+  "Pinned – selected files go to another preview": "Vastgemaakt – geselecteerde bestanden gaan naar een ander voorbeeld",
+  "This file cannot be read.": "Dit bestand kan niet worden gelezen.",
+  "Go to offset (hex)": "Ga naar offset (hex)",
+  "Could not read the file: {error}": "Kon het bestand niet lezen: {error}",
+  "Too much to copy: at most {size}.": "Te veel om te kopiëren: hoogstens {size}.",
+  "Not an offset: {text}": "Geen offset: {text}",
+  "Offset": "Offset",
+  "Byte": "Byte",
+  "{n} bytes": "{n} bytes",
+  "{n} bytes|one": "{n} byte",
+  "{n} bytes selected": "{n} bytes geselecteerd",
+  "{n} bytes selected|one": "{n} byte geselecteerd"
 }
