@@ -72,7 +72,8 @@
 //! and shows its "Get Info" window ([`properties`]). Files go on the
 //! general pasteboard as the Finder puts them there (`public.file-url`
 //! items, [`copy_files_to_clipboard`]); a cut is marked with a type of
-//! Platzwart's own, which only Platzwart reads – the Finder has no cut.
+//! Platzwart's own, which only Platzwart reads – the Finder has no cut
+//! (its ⌥⌘V moves the files).
 //! The clipboard's forms ([`clipboard_formats`]) are the pasteboard's
 //! types by their UTIs. Icons are the Finder's (NSWorkspace), drawn at
 //! twice the size for Retina screens; [`program_name`] is an app's name

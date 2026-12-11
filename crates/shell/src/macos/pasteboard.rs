@@ -1,7 +1,7 @@
 //! The file clipboard: the general pasteboard, files as `public.file-url`
 //! items – what the Finder puts there on Cmd+C and takes on Cmd+V. A cut
 //! is Platzwart's alone (the Finder has none): the first item also carries
-//! [`CUT`], and only a paste in Platzwart moves.
+//! [`CUT`], and a paste in Platzwart moves – in the Finder ⌥⌘V does.
 
 use std::io;
 use std::path::PathBuf;

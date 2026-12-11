@@ -171,10 +171,11 @@ packaging        packaging for Windows, macOS and Linux
 ## Not done yet
 
 - macOS: not yet tried on a Mac (only built and checked); the context menu
-  offers "Open With" only, not the Finder's services and quick actions;
-  a cut is understood by Platzwart only (the Finder has none); the Trash,
-  "Get Info" and mounting shares go through the Finder and need the
-  permission to control it, which macOS asks for the first time
+  has no "Share" and no tags, and no Quick Actions but workflows (not the
+  Finder's own or those of app extensions); the Finder's Cmd+V copies what
+  was cut in Platzwart (its ⌥⌘V moves it); without the permission to
+  control the Finder, trashed items have no "Put Back" there and undo needs
+  macOS to let Platzwart into the Trash
 - Linux: PDFs and videos preview as one picture (the first page, a frame),
   not page by page or played; under Wayland a window opened for a later start
   can come up without focus (gpui takes no activation token for a window of

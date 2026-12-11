@@ -142,11 +142,14 @@ fixes.
 ### Known limitations
 
 - **macOS:** Not yet tried on a Mac – built and checked only. The
-  context menu offers "Open With" only, not the Finder's services and
-  quick actions; a cut is understood by Platzwart only (the Finder has
-  none). The Trash, "Get Info" and mounting shares go through the Finder:
-  macOS asks once whether Platzwart may control it, and without that
-  permission they fail.
+  context menu has no "Share" and no tags, and of the Quick Actions only
+  those made as workflows (Automator, Shortcuts saved as such) – not the
+  Finder's own ones (Rotate, Markup, Create PDF) or those of app
+  extensions. The Finder's Cmd+V copies what was cut in Platzwart (it has
+  no cut); its ⌥⌘V moves it. Without the permission to control the
+  Finder, what went to the Trash has no "Put Back" in the Finder, and
+  undo needs macOS to let Platzwart into the Trash (it may want Full
+  Disk Access).
 - **Network:** Folders on the network and on network drives are not
   watched; changes made by others only show up after F5.
 
