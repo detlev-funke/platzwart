@@ -4,6 +4,9 @@
 //! endings –, so that the preview can write it back the same way.
 
 use std::borrow::Cow;
+use std::io::{self, Write as _};
+use std::path::Path;
+use std::time::SystemTime;
 use std::sync::OnceLock;
 
 /// How much of the start decides between text and binary data.
@@ -387,6 +390,101 @@ pub fn with_line_ending(text: &str, ending: LineEnding) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// When a file was changed last, and its size: whether someone else
+/// changed it since it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// When it was changed last (if the system tells).
+    pub modified: Option<SystemTime>,
+    /// Its size.
+    pub len: u64,
+}
+
+impl Stamp {
+    /// The file's as it is now (blocking).
+    pub fn of(path: &Path) -> io::Result<Self> {
+        Ok(Self::from(&std::fs::metadata(path)?))
+    }
+}
+
+impl From<&std::fs::Metadata> for Stamp {
+    fn from(meta: &std::fs::Metadata) -> Self {
+        Self { modified: meta.modified().ok(), len: meta.len() }
+    }
+}
+
+/// Why text was not saved.
+#[derive(Debug)]
+pub enum SaveError {
+    /// It holds a character the encoding has none for.
+    Unwritable,
+    /// Reading or writing failed.
+    Io(io::Error),
+}
+
+/// Writes `text` over the file at `path` (blocking): as `encoding` (with a
+/// byte order mark if `bom`), its typed line breaks as the file's own (see
+/// [`with_line_ending`]). Safely: to a new file beside it first, which then
+/// takes the old one's place – on Windows keeping its attributes, rights
+/// and creation time –, so a failure in between leaves the old file whole.
+/// Gives the file's new [`Stamp`].
+pub fn save(path: &Path, text: &str, encoding: Encoding, bom: bool, ending: LineEnding) -> Result<Stamp, SaveError> {
+    let text = with_line_ending(text, ending);
+    let bytes = encode(&text, encoding, bom).ok_or(SaveError::Unwritable)?;
+    // A link: the file it leads to.
+    let path = std::fs::canonicalize(path).map_err(SaveError::Io)?;
+    replace_file(&path, &bytes).map_err(SaveError::Io)?;
+    Stamp::of(&path).map_err(SaveError::Io)
+}
+
+/// Puts `bytes` in the place of the file at `path` (blocking), by way of a
+/// new file beside it.
+fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let new = path.with_file_name(format!(".{name}.platzwart-{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        put_in_place(&new, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
+#[cfg(windows)]
+fn put_in_place(new: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (target, source) = (wide(path), wide(new));
+    // SAFETY: both paths are NUL-terminated wide strings that live through
+    // the call; the backup name and the reserved pointers may be null.
+    let replaced = unsafe {
+        ReplaceFileW(target.as_ptr(), source.as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, std::ptr::null(), std::ptr::null())
+    };
+    if replaced != 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    // Gone meanwhile: the new file is the file now.
+    if !path.exists() {
+        return std::fs::rename(new, path);
+    }
+    Err(err)
+}
+
+#[cfg(not(windows))]
+fn put_in_place(new: &Path, path: &Path) -> io::Result<()> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::fs::set_permissions(new, meta.permissions())?;
+    }
+    std::fs::rename(new, path)
+}
+
 fn dos_char(table: &[char; 128], b: u8) -> char {
     if b < 0x80 { char::from(b) } else { table[usize::from(b - 0x80)] }
 }
@@ -519,6 +617,56 @@ mod tests {
         assert_eq!(with_line_ending("a\rb\n", LineEnding::Cr), "a\rb\r");
         assert_eq!(with_line_ending("a\r\nb\n", LineEnding::Mixed), "a\r\nb\n");
         assert!(matches!(with_line_ending("a\r\nb", LineEnding::CrLf), Cow::Borrowed(_)));
+    }
+
+    /// Saved as read: the encoding, the byte order mark, the line breaks
+    /// (typed ones as the file's own); the old file whole if a character
+    /// has no byte in the encoding. No new file is left beside it.
+    #[test]
+    fn saved_as_read() {
+        let dir = std::env::temp_dir().join(format!("platzwart-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("brief.txt");
+        std::fs::write(&file, b"\xEF\xBB\xBFa\r\nb\r\n").unwrap();
+        let decoded = read(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(decoded.bom);
+        let typed = format!("{}c\n", decoded.text);
+        let stamp = save(&file, &typed, Encoding::Utf8, true, LineEnding::CrLf).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"\xEF\xBB\xBFa\r\nb\r\nc\r\n");
+        assert_eq!(stamp, Stamp::of(&file).unwrap());
+
+        let old = dir.join("alt.txt");
+        std::fs::write(&old, b"K\xF6ln\n").unwrap();
+        let latin = Encoding::Legacy(encoding_rs::WINDOWS_1252);
+        save(&old, "Köln €\n", latin, false, LineEnding::Lf).unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"K\xF6ln \x80\n");
+        assert!(matches!(save(&old, "Łódź\n", latin, false, LineEnding::Lf), Err(SaveError::Unwritable)));
+        assert_eq!(std::fs::read(&old).unwrap(), b"K\xF6ln \x80\n", "the old file kept");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "nothing beside them: {left:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// On Windows the file keeps what it was: hidden stays hidden, the
+    /// time it was made stays.
+    #[cfg(windows)]
+    #[test]
+    fn saved_in_place() {
+        use std::os::windows::fs::MetadataExt as _;
+        let dir = std::env::temp_dir().join(format!("platzwart-save-in-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("versteckt.txt");
+        std::fs::write(&file, "a\n").unwrap();
+        let status = std::process::Command::new("attrib").arg("+h").arg(&file).status().unwrap();
+        assert!(status.success());
+        let before = std::fs::metadata(&file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        save(&file, "b\n", Encoding::Utf8, false, LineEnding::Lf).unwrap();
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"b\n");
+        assert_ne!(after.file_attributes() & 2, 0, "still hidden");
+        assert_eq!(after.creation_time(), before.creation_time());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

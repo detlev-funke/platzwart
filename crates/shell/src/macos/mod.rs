@@ -39,12 +39,12 @@ pub(crate) use trash::{put_back, rename_no_replace, trash};
 
 /// No dialogs on macOS (as on Linux): a name taken gets a free one, as
 /// with [`OpUi::Silent`], and nothing is ever replaced.
-pub(crate) fn file_operation(op: FileOp, sources: &[PathBuf], dest_dir: &Path, _ui: OpUi) -> io::Result<OpOutcome> {
-    crate::copy::file_operation(op, sources, dest_dir)
+pub(crate) fn file_operation(op: FileOp, sources: &[PathBuf], dest_dir: &Path, _ui: OpUi, control: &crate::Control) -> io::Result<OpOutcome> {
+    crate::copy::file_operation(op, sources, dest_dir, control)
 }
 
-pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], _ui: OpUi) -> io::Result<OpOutcome> {
-    crate::copy::file_operation_each(op, pairs)
+pub(crate) fn file_operation_each(op: FileOp, pairs: &[(PathBuf, PathBuf)], _ui: OpUi, control: &crate::Control) -> io::Result<OpOutcome> {
+    crate::copy::file_operation_each(op, pairs, control)
 }
 
 /// The Finder's "Get Info" window, asked for on a thread of its own (the

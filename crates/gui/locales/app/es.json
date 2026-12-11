@@ -154,8 +154,6 @@
   "Past the Trash – this cannot be undone.": "Sin pasar por la Papelera: no se puede deshacer.",
   "Delete for good": "Eliminar definitivamente",
   "Nothing shown to delete – what is in it is hidden.": "Nada visible que eliminar: lo que contiene está oculto.",
-  "Moving to the Recycle Bin …": "Moviendo a la Papelera de reciclaje …",
-  "Moving to the Trash …": "Moviendo a la Papelera …",
   "Not everything could be deleted: {error}": "No se pudo eliminar todo: {error}",
   "{n} items deleted for good": "{n} elementos eliminados definitivamente",
   "{n} items deleted for good|one": "{n} elemento eliminado definitivamente",

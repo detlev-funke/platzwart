@@ -1,6 +1,6 @@
-//! Shared progress and cancellation of one [`crate::create`] or [`crate::extract`] call.
+//! Shared progress, pausing and cancellation of one [`crate::create`] or [`crate::extract`] call.
 
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use crate::ArchiveError;
@@ -16,7 +16,8 @@ pub enum Phase {
     Finished,
 }
 
-/// Shared progress and cancellation state of one [`crate::create`] call.
+/// Shared progress, pausing and cancellation state of one [`crate::create`] or
+/// [`crate::extract`] call.
 ///
 /// All methods take `&self`; share it with the UI thread (e.g. in an `Arc`).
 #[derive(Debug, Default)]
@@ -26,6 +27,10 @@ pub struct Progress {
     files_done: AtomicU64,
     bytes_done: AtomicU64,
     cancelled: AtomicBool,
+    paused: AtomicBool,
+    /// Held while the flags change that paused work waits for.
+    pause_lock: Mutex<()>,
+    wake: Condvar,
     phase: AtomicU8,
     current: Mutex<String>,
 }
@@ -40,12 +45,33 @@ impl Progress {
     /// chunks of a file) and returns `Err(Cancelled)`. [`crate::create`] deletes its partial
     /// archive; [`crate::extract`] removes only the file it was writing and keeps the rest.
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        let _guard = self.pause_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    /// The call waits at its next check (between files and between chunks of a file) until
+    /// [`Progress::resume`] or [`Progress::cancel`].
+    pub fn pause(&self) {
+        let _guard = self.pause_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    /// A paused call goes on.
+    pub fn resume(&self) {
+        let _guard = self.pause_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.paused.store(false, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    /// Whether [`Progress::pause`] was called (and not resumed since).
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// Whether [`Progress::cancel`] was called.
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     /// Where the call currently is.
@@ -123,8 +149,19 @@ impl Progress {
         }
     }
 
+    /// A check: waits while paused; `true` once cancelled.
+    pub(crate) fn halt(&self) -> bool {
+        if self.is_paused() && !self.is_cancelled() {
+            let mut guard = self.pause_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while self.is_paused() && !self.is_cancelled() {
+                guard = self.wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        self.is_cancelled()
+    }
+
     pub(crate) fn check_cancel(&self) -> Result<(), ArchiveError> {
-        if self.is_cancelled() {
+        if self.halt() {
             Err(ArchiveError::Cancelled)
         } else {
             Ok(())

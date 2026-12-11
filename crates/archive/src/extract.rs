@@ -833,6 +833,35 @@ mod tests {
         assert_eq!(super::nt_time(116_444_736_000_000_000), Some(std::time::SystemTime::UNIX_EPOCH));
     }
 
+    /// Paused, nothing is extracted; resumed, everything comes – in every
+    /// format.
+    #[test]
+    fn paused_waits_and_resumed_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Projekt");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "Hallo").unwrap();
+        fs::write(src.join("sub/b.bin"), vec![7u8; 3000]).unwrap();
+        for format in Format::ALL {
+            let archive = dir.path().join(format!("p.{}", format.extension()));
+            let spec = ArchiveSpec { output: archive.clone(), format, level: format.default_level(), base: dir.path().to_path_buf(), entries: vec![src.clone()] };
+            create(&spec, None, &Progress::new()).unwrap();
+            let dest = dir.path().join(format!("out-{}", format.extension()));
+            let progress = std::sync::Arc::new(Progress::new());
+            progress.pause();
+            let worker = std::thread::spawn({
+                let (archive, dest, progress) = (archive.clone(), dest.clone(), progress.clone());
+                move || extract(&archive, &dest, &progress)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!worker.is_finished(), "{format}: waits");
+            assert!(!dest.join("Projekt/a.txt").exists() && !dest.join("Projekt/sub/b.bin").exists(), "{format}: nothing yet");
+            progress.resume();
+            assert_eq!(worker.join().unwrap().unwrap().files, 2, "{format}");
+            assert_eq!(fs::read(dest.join("Projekt/sub/b.bin")).unwrap().len(), 3000, "{format}");
+        }
+    }
+
     /// Cancelling stops before the next file and deletes nothing – not even
     /// the folder that is already there.
     #[test]

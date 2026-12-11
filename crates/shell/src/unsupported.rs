@@ -125,11 +125,12 @@ pub(crate) fn file_operation(
     _sources: &[PathBuf],
     _dest_dir: &Path,
     _ui: OpUi,
+    _control: &crate::Control,
 ) -> io::Result<OpOutcome> {
     Err(unsupported())
 }
 
-pub(crate) fn file_operation_each(_op: FileOp, _pairs: &[(PathBuf, PathBuf)], _ui: OpUi) -> io::Result<OpOutcome> {
+pub(crate) fn file_operation_each(_op: FileOp, _pairs: &[(PathBuf, PathBuf)], _ui: OpUi, _control: &crate::Control) -> io::Result<OpOutcome> {
     Err(unsupported())
 }
 

@@ -114,7 +114,7 @@ fn windows_share_the_index(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!((size(&first, cx), size(&second, cx)), (11, 111), "the exclusions of the first only");
 
-    first.update_in(&mut first_cx, |app, window, cx| app.deleted(vec![root.join("c.txt")], Vec::new(), Ok(()), false, 0, window, cx));
+    first.update_in(&mut first_cx, |app, window, cx| app.deleted(vec![root.join("c.txt")], Vec::new(), Ok(()), false, 0, false, window, cx));
     assert_eq!((size(&first, cx), size(&second, cx)), (10, 110), "deleted in one, gone in both");
 
     // All drives read anew (here: another tree): both windows take it,

@@ -204,8 +204,6 @@
   "Past the Trash – this cannot be undone.": "Z pominięciem Kosza – tego nie da się cofnąć.",
   "Delete for good": "Usuń na stałe",
   "Nothing shown to delete – what is in it is hidden.": "Nic widocznego do usunięcia – zawartość jest ukryta.",
-  "Moving to the Recycle Bin …": "Przenoszenie do Kosza …",
-  "Moving to the Trash …": "Przenoszenie do Kosza …",
   "Not everything could be deleted: {error}": "Nie udało się usunąć wszystkiego: {error}",
   "{n} items deleted for good": "Usunięto na stałe {n} elementów",
   "{n} items deleted for good|one": "Usunięto na stałe {n} element",

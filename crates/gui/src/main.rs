@@ -57,6 +57,7 @@ mod column_fit;
 mod assets;
 mod favorites;
 mod icons;
+mod jobs;
 mod index;
 mod layout;
 mod lines;

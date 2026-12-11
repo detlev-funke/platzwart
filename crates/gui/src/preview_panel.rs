@@ -28,7 +28,7 @@
 //! screen and back. What a photo tells also shows while the mouse is at
 //! the middle of the picture's right edge.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -36,21 +36,22 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, Input};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use platzwart_archive::{Block, Contents, Document};
 use platzwart_core::format;
-use platzwart_core::text::{self, Encoding, LineEnding};
+use platzwart_core::text::{self, Encoding, LineEnding, SaveError, Stamp};
 use platzwart_shell::{PreviewPane, PreviewStatus};
 
 use crate::explorer_menu;
 use crate::archive_table::ArchiveTable;
+use crate::dialog_choices::{Choice, Choices, Kind, WithChoices as _};
 use crate::hex_view::HexView;
 use crate::line_view::{LineView, Source};
 
@@ -99,12 +100,13 @@ impl gpui_kit::component::dock::BasePanel for PreviewPanel {
 }
 
 impl gpui_kit::component::dock::Panel for PreviewPanel {
+    /// "Preview" – with a dot while text edited in it is not saved.
     fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some(tr!("Preview").into())
+        Some(self.name().into())
     }
 
     fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        SharedString::from(tr!("Preview"))
+        SharedString::from(self.name())
     }
 
     fn inner_padding(&self, _: &App) -> bool {
@@ -127,13 +129,7 @@ impl gpui_kit::component::dock::Panel for PreviewPanel {
             } else {
                 tr!("Pin: this preview keeps its file")
             })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.pinned = !this.pinned;
-                cx.emit(PreviewEvent::Activated);
-                cx.notify();
-                // The tab row belongs to the dock, which draws it anew.
-                window.refresh();
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.click_pin(window, cx)));
         Some(vec![another, pin])
     }
 }
@@ -244,18 +240,29 @@ pub enum ViewMode {
     Hex,
 }
 
-/// How a text file is written.
+/// How a text file is written, and whether it can be edited.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TextInfo {
     encoding: Encoding,
     line_ending: LineEnding,
+    bom: bool,
+    /// The file as read (or saved last): changed since by someone else?
+    stamp: Stamp,
+    /// Read whole, written back byte for byte as read, a file that may be
+    /// written.
+    editable: bool,
 }
+
+/// What runs once text edited is saved or given up (see `when_saved`).
+type AfterSaving = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 /// Text up to this size (and the size set) goes into the editor; larger
 /// text is shown in the line view – read-only, but whole.
 const MAX_EDIT: u64 = 8 * 1024 * 1024;
 /// How much of a file tells whether it is text.
 const SNIFF: u64 = 64 * 1024;
+/// How often the file shown as text is looked at: changed by someone else?
+const POLL: Duration = Duration::from_secs(2);
 /// Height of the strip above a previewer's native window, for the buttons
 /// at the top right (the window would cover them).
 const NATIVE_STRIP: f32 = 28.0;
@@ -334,6 +341,19 @@ pub struct PreviewPanel {
     encoding: Option<(PathBuf, Encoding)>,
     /// Lines wrap (`None`: prose does, code not).
     wrap: Option<bool>,
+    /// The text shown was changed and not saved yet; `revision` counts the
+    /// changes (what was saved is compared with it).
+    dirty: bool,
+    revision: u64,
+    /// Being saved, on a thread.
+    saving: Option<Task<()>>,
+    /// What saving – or looking at the file – had to say (in the bar).
+    note: Option<String>,
+    /// Where the text was scrolled to, for it read anew.
+    keep_scroll: Option<Point<Pixels>>,
+    _edits: Option<Subscription>,
+    /// Looks every few seconds whether the file shown as text changed.
+    _poll: Option<Task<()>>,
     /// When the native pane was given its file.
     native_since: Option<Instant>,
     /// The table archives show in, made when first needed (it needs the
@@ -386,6 +406,13 @@ impl PreviewPanel {
             mode: ViewMode::Preview,
             encoding: None,
             wrap: None,
+            dirty: false,
+            revision: 0,
+            saving: None,
+            note: None,
+            keep_scroll: None,
+            _edits: None,
+            _poll: None,
             native_since: None,
             archive_table: None,
             _archive_widths: None,
@@ -443,6 +470,11 @@ impl PreviewPanel {
     /// a photo tells.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        // Ctrl+S: the text edited saved.
+        if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt && k.key == "s" && self.dirty {
+            self.save(false, None, window, cx);
+            return cx.stop_propagation();
+        }
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             return;
         }
@@ -454,6 +486,10 @@ impl PreviewPanel {
         if let Content::Hex { view: Some(view), .. } = &self.content
             && view.read(cx).typing(window, cx)
         {
+            return;
+        }
+        // Text being edited has the keyboard: the keys are letters there.
+        if self.editing(window, cx) {
             return;
         }
         // [^], [1] … [9]: the file shown on that list, or off it.
@@ -619,6 +655,33 @@ impl PreviewPanel {
                     .selected(self.wraps(form))
                     .tooltip(tr!("Wrap lines"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_wrap(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        if self.editable() {
+            items.push(
+                Button::new("preview-save")
+                    .debug_selector(|| "preview-save".into())
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Save))
+                    .disabled(!self.dirty || self.saving.is_some())
+                    .tooltip(tr!("Save (Ctrl+S)"))
+                    .on_click(cx.listener(|this, _, window, cx| this.save(false, None, window, cx)))
+                    .into_any_element(),
+            );
+        } else if info.is_some() && !rendered {
+            items.push(div().debug_selector(|| "preview-read-only".into()).text_color(muted).child(tr!("Read-only")).into_any_element());
+        }
+        if let Some(note) = &self.note {
+            items.push(
+                div()
+                    .debug_selector(|| "preview-note".into())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(cx.theme().danger)
+                    .child(note.clone())
                     .into_any_element(),
             );
         }
@@ -873,6 +936,10 @@ impl PreviewPanel {
         if path == self.shown && !matches!(self.content, Content::Hint(_)) {
             return;
         }
+        // Text edited stays until saved or given up (see `when_saved`).
+        if self.dirty {
+            return;
+        }
         self.leave_native();
         let Some(path) = path.filter(|_| !is_dir) else {
             self.shown = None;
@@ -899,8 +966,12 @@ impl PreviewPanel {
         cx.notify();
     }
 
-    /// Reads the file shown again (another mode or encoding).
+    /// Reads the file shown again (another mode or encoding) – not while
+    /// text edited is not saved.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.dirty {
+            return;
+        }
         let Some(path) = self.shown.take() else { return cx.notify() };
         self.show(Some(path), false, cx);
     }
@@ -935,6 +1006,276 @@ impl PreviewPanel {
         }
         self.wrap = Some(wrap);
         cx.notify();
+    }
+
+    /// "Preview", with a dot while text edited in it is not saved.
+    fn name(&self) -> String {
+        if self.dirty { format!("{} •", tr!("Preview")) } else { tr!("Preview").to_string() }
+    }
+
+    /// Text edited in it is not saved yet.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The pin clicked: on or off – off only once text edited is saved or
+    /// given up (unpinned, it would show the next file selected).
+    fn click_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pinned && self.dirty {
+            let weak = cx.entity().downgrade();
+            let then = move |window: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.toggle_pin(window, cx)).ok();
+            };
+            return self.when_saved(Box::new(then), window, cx);
+        }
+        self.toggle_pin(window, cx);
+    }
+
+    /// Gives the editor the keyboard (tests).
+    #[cfg(test)]
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        if let Content::Text { editor: Some(editor), .. } = &self.content {
+            Focusable::focus_handle(editor.read(cx), cx).focus(window, cx);
+        }
+    }
+
+    fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pinned = !self.pinned;
+        cx.emit(PreviewEvent::Activated);
+        cx.notify();
+        // The tab row belongs to the dock, which draws it anew.
+        window.refresh();
+    }
+
+    /// The text shown can be edited: read whole and as it is (not laid out
+    /// or rendered), written back byte for byte, a file that may be written.
+    fn editable(&self) -> bool {
+        match &self.content {
+            Content::Text { info: Some(info), truncated: false, rendered, form, pretty, .. } => {
+                info.editable && (!rendered || form.is_some_and(Form::is_code) && pretty.is_none())
+            }
+            _ => false,
+        }
+    }
+
+    /// The text shown can be edited and has the keyboard.
+    fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.editable()
+            && matches!(&self.content, Content::Text { editor: Some(editor), .. } if Focusable::focus_handle(editor.read(cx), cx).contains_focused(window, cx))
+    }
+
+    /// The text shown was changed: the preview keeps it (it is pinned), its
+    /// tab says so.
+    fn edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        self.revision += 1;
+        if self.dirty {
+            return;
+        }
+        self.dirty = true;
+        if !self.pinned {
+            self.pinned = true;
+            cx.emit(PreviewEvent::Activated);
+        }
+        cx.notify();
+        window.refresh();
+    }
+
+    /// Writes the text edited over its file, on a thread (as it was
+    /// written: encoding, byte order mark, line breaks) – unless someone
+    /// changed the file since it was read and not `overwrite`: then asks.
+    /// `then` runs once it is saved.
+    fn save(&mut self, overwrite: bool, then: Option<AfterSaving>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Content::Text { info: Some(info), editor: Some(editor), .. }) = (self.shown.clone(), &self.content) else { return };
+        if !self.dirty || self.saving.is_some() || !self.editable() {
+            return;
+        }
+        let (info, text, revision) = (*info, editor.read(cx).text().clone(), self.revision);
+        self.note = None;
+        self.saving = Some(cx.spawn_in(window, async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move {
+                        if !overwrite && Stamp::of(&path).ok() != Some(info.stamp) {
+                            return Err(None);
+                        }
+                        text::save(&path, &text.to_string(), info.encoding, info.bom, info.line_ending).map_err(Some)
+                    }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| this.saved(&path, revision, saved, then, window, cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    /// Saving `path` (the text as of `revision`) ended.
+    fn saved(
+        &mut self,
+        path: &Path,
+        revision: u64,
+        saved: Result<Stamp, Option<SaveError>>,
+        then: Option<AfterSaving>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = None;
+        if self.shown.as_deref() != Some(path) {
+            return;
+        }
+        let encoding = match &mut self.content {
+            Content::Text { info: Some(info), .. } => {
+                if let Ok(stamp) = &saved {
+                    info.stamp = *stamp;
+                }
+                info.encoding
+            }
+            _ => return,
+        };
+        match saved {
+            Ok(_) => {
+                // Typed on while it was saved: still changed.
+                self.dirty = self.revision != revision;
+                self.note = None;
+                window.refresh();
+                if let Some(then) = then {
+                    window.defer(cx, then);
+                }
+            }
+            Err(None) => self.ask_overwrite(then, window, cx),
+            Err(Some(SaveError::Unwritable)) => {
+                self.note = Some(tr!("Not saved: {encoding} has no place for some of the characters.", encoding = encoding.name()));
+            }
+            Err(Some(SaveError::Io(err))) => self.note = Some(tr!("Not saved: {error}", error = err)),
+        }
+        cx.notify();
+    }
+
+    /// The file was changed by someone else since it was read: overwrite
+    /// it with the text here, read it anew – or neither.
+    fn ask_overwrite(&mut self, then: Option<AfterSaving>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.shown_name();
+        let weak = cx.entity().downgrade();
+        let then = Rc::new(RefCell::new(then));
+        let overwrite = {
+            let weak = weak.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let then = then.borrow_mut().take();
+                weak.update(cx, |this, cx| this.save(true, then, window, cx)).ok();
+            }
+        };
+        let reload = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.discard(window, cx)).ok();
+        };
+        let choices = Choices::new(
+            vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Read it anew"), Kind::Plain, reload), Choice::new(tr!("Overwrite"), Kind::Danger, overwrite)],
+            0,
+            cx,
+        );
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog
+                .title(tr!("Changed on disk"))
+                .w(px(460.))
+                .child(div().text_sm().child(tr!(
+                    "{name} was changed by someone else since it was read. Overwrite it with the text here, or read it anew and give up the changes here?",
+                    name = name.clone()
+                )))
+                .choices(&choices, window, cx)
+        });
+    }
+
+    /// Runs `then` once the text edited is saved or given up, asking which
+    /// (or neither) – right away (after this) if nothing was changed.
+    pub fn when_saved(&mut self, then: AfterSaving, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dirty {
+            return window.defer(cx, then);
+        }
+        let name = self.shown_name();
+        let weak = cx.entity().downgrade();
+        let then = Rc::new(RefCell::new(Some(then)));
+        let save = {
+            let (weak, then) = (weak.clone(), then.clone());
+            move |window: &mut Window, cx: &mut App| {
+                let then = then.borrow_mut().take();
+                weak.update(cx, |this, cx| this.save(false, then, window, cx)).ok();
+            }
+        };
+        let discard = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.discard(window, cx)).ok();
+            if let Some(then) = then.borrow_mut().take() {
+                then(window, cx);
+            }
+        };
+        let choices = Choices::new(
+            vec![Choice::cancel(tr!("Cancel")), Choice::new(tr!("Discard"), Kind::Danger, discard), Choice::new(tr!("Save"), Kind::Plain, save)],
+            2,
+            cx,
+        );
+        window.open_dialog(cx, move |dialog, window, cx| {
+            dialog
+                .title(tr!("Unsaved changes"))
+                .w(px(440.))
+                .child(div().text_sm().child(tr!("Save the changes to {name}?", name = name.clone())))
+                .choices(&choices, window, cx)
+        });
+    }
+
+    /// The changes given up: the file is read anew.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dirty = false;
+        self.note = None;
+        self.reload(cx);
+        window.refresh();
+    }
+
+    fn shown_name(&self) -> String {
+        self.shown.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Looks every few seconds (on a thread) whether the file shown as
+    /// text was changed by someone else: unchanged here, it is read anew.
+    fn watch_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.shown.clone() else { return };
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let now = cx.background_executor().spawn({
+                    let path = path.clone();
+                    async move { Stamp::of(&path).ok() }
+                });
+                let now = now.await;
+                if !this.update(cx, |this, cx| this.file_looked_at(&path, now, cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// The file shown as text is as `now` (`None`: gone). Whether to look
+    /// again.
+    fn file_looked_at(&mut self, path: &Path, now: Option<Stamp>, cx: &mut Context<Self>) -> bool {
+        let Content::Text { info: Some(info), editor, .. } = &self.content else { return false };
+        if self.shown.as_deref() != Some(path) {
+            return false;
+        }
+        if self.saving.is_some() || now == Some(info.stamp) {
+            return true;
+        }
+        if self.dirty || now.is_none() {
+            let note = if now.is_none() { tr!("The file is gone.") } else { tr!("Changed on disk since it was read.") };
+            if self.note.as_deref() != Some(note) {
+                self.note = Some(note.to_string());
+                cx.notify();
+            }
+            return true;
+        }
+        // Read anew where it was scrolled to.
+        self.keep_scroll = editor.as_ref().map(|editor| editor.read(cx).scroll_offset());
+        self.reload(cx);
+        false
     }
 
     /// Reads the file in the background, after a moment: arrowing through a
@@ -984,6 +1325,14 @@ impl PreviewPanel {
                     Found::Lines { start, encoding, binary } => Content::Lines { source: Source { path, start, encoding, binary }, view: None },
                     Found::Nothing => Content::Other(path),
                 };
+                this.dirty = false;
+                this.note = None;
+                this._edits = None;
+                if matches!(this.content, Content::Text { info: Some(_), .. }) {
+                    this.watch_file(cx);
+                } else {
+                    this._poll = None;
+                }
                 cx.notify();
             })
             .ok();
@@ -1105,10 +1454,9 @@ fn find(path: &Path, native: bool, limit: u64, encoding: Option<Encoding>) -> Fo
             return Found::Lines { start, encoding: written, binary: false };
         }
         let limit = form.map_or(limit, |f| f.limit(limit));
-        if let Some((decoded, truncated)) = read_text(path, limit, encoding) {
-            let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
+        if let Some((decoded, truncated, info)) = read_text(path, limit, encoding) {
             let pretty = form.and_then(|f| f.laid_out(&decoded.text));
-            return Found::Text { text: decoded.text, truncated, form, pretty, limit, info };
+            return Found::Text { text: decoded.text, truncated, form, pretty, limit, info: Some(info) };
         }
     }
     if previewer {
@@ -1149,10 +1497,7 @@ fn find_text(path: &Path, limit: u64, encoding: Option<Encoding>) -> Found {
     match sniff(path, encoding) {
         Some((len, Some((written, start)))) if len > limit.min(MAX_EDIT) => Found::Lines { start, encoding: written, binary: false },
         Some((_, Some(_))) => match read_text(path, limit, encoding) {
-            Some((decoded, truncated)) => {
-                let info = Some(TextInfo { encoding: decoded.encoding, line_ending: text::line_ending(&decoded.text) });
-                Found::Text { text: decoded.text, truncated, form: Form::of(path), pretty: None, limit, info }
-            }
+            Some((decoded, truncated, info)) => Found::Text { text: decoded.text, truncated, form: Form::of(path), pretty: None, limit, info: Some(info) },
             None => binary,
         },
         Some((_, None)) => binary,
@@ -1164,7 +1509,8 @@ fn find_text(path: &Path, limit: u64, encoding: Option<Encoding>) -> Found {
 /// or `encoding` was chosen – how it is written and where its text begins
 /// (after a byte order mark). `None` if it cannot be read.
 fn sniff(path: &Path, encoding: Option<Encoding>) -> Option<(u64, Option<(Encoding, u64)>)> {
-    let (bytes, len) = read_start(path, SNIFF)?;
+    let (bytes, meta) = read_start(path, SNIFF)?;
+    let len = meta.len();
     let found = text::detect(&bytes);
     let bom = |encoding: Encoding| match encoding {
         Encoding::Utf8 => 3,
@@ -1389,26 +1735,38 @@ fn language_of(path: &Path) -> String {
 }
 
 /// The start of a text file (up to `limit`; read as `encoding` if one is
-/// given) and whether there is more; `None` for binary files (see
-/// `text::detect`) or unreadable ones.
-fn read_text(path: &Path, limit: u64, encoding: Option<Encoding>) -> Option<(text::Decoded, bool)> {
-    let (bytes, len) = read_start(path, limit)?;
+/// given), whether there is more, and how it is written; `None` for binary
+/// files (see `text::detect`) or unreadable ones.
+fn read_text(path: &Path, limit: u64, encoding: Option<Encoding>) -> Option<(text::Decoded, bool, TextInfo)> {
+    let (bytes, meta) = read_start(path, limit)?;
     // Text by the rule the content search uses too.
     let decoded = match encoding {
         Some(encoding) => text::decode_as(&bytes, encoding),
         None => text::read(&bytes)?,
     };
-    Some((decoded, len > limit))
+    let truncated = meta.len() > limit;
+    let info = TextInfo {
+        encoding: decoded.encoding,
+        line_ending: text::line_ending(&decoded.text),
+        bom: decoded.bom,
+        stamp: Stamp::from(&meta),
+        editable: !truncated
+            && meta.len() <= MAX_EDIT
+            && meta.is_file()
+            && !meta.permissions().readonly()
+            && text::round_trips(&bytes, &decoded),
+    };
+    Some((decoded, truncated, info))
 }
 
-/// The first `limit` bytes of a file, and its size.
-fn read_start(path: &Path, limit: u64) -> Option<(Vec<u8>, u64)> {
+/// The first `limit` bytes of a file, and what the system tells of it.
+fn read_start(path: &Path, limit: u64) -> Option<(Vec<u8>, std::fs::Metadata)> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut bytes = Vec::with_capacity(len.min(limit) as usize);
+    let meta = file.metadata().ok()?;
+    let mut bytes = Vec::with_capacity(meta.len().min(limit) as usize);
     file.take(limit).read_to_end(&mut bytes).ok()?;
-    Some((bytes, len))
+    Some((bytes, meta))
 }
 
 /// Height of a row of the archive table at 100 % zoom.
@@ -1536,6 +1894,8 @@ impl Render for PreviewPanel {
             Content::Text { info, form, rendered, .. } => (Some(self.render_text_bar(*info, *form, *rendered, cx)), self.wraps(*form)),
             _ => (None, false),
         };
+        let editable = self.editable();
+        let mut fresh_editor = None;
         let controls = self.render_controls(cx);
         // The lists the file shown is marked for, at the top left.
         let marks = self.shown.as_ref().and_then(|path| crate::marks::badges(&crate::marks::lists_shown(path, cx), cx));
@@ -1577,6 +1937,7 @@ impl Render for PreviewPanel {
                     let markdown = matches!(form, Some(Form::Markdown | Form::Document));
                     // Code: laid out while formatted, else as it is.
                     let laid_out = pretty.as_ref().filter(|_| rendered);
+                    let fresh = editor.is_none();
                     let editor = editor
                         .get_or_insert_with(|| {
                             let (text, language) = (laid_out.unwrap_or(text).clone(), language.clone());
@@ -1589,7 +1950,10 @@ impl Render for PreviewPanel {
                             })
                         })
                         .clone();
-                    Editor::new(&editor).readonly(true).bordered(false).flex_1().min_h_0().into_any_element()
+                    if fresh {
+                        fresh_editor = Some(editor.clone());
+                    }
+                    Editor::new(&editor).readonly(!editable).bordered(false).flex_1().min_h_0().into_any_element()
                 };
                 v_flex()
                     .size_full()
@@ -1657,6 +2021,18 @@ impl Render for PreviewPanel {
                 .into_any_element()
             }
         };
+        // A new editor: scrolled as the one before it (the same file read
+        // anew), its changes followed.
+        if let Some(editor) = fresh_editor {
+            if let Some(offset) = self.keep_scroll.take() {
+                editor.update(cx, |e, cx| e.set_scroll_offset(offset, cx));
+            }
+            self._edits = Some(cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.edited(window, cx);
+                }
+            }));
+        }
         let double_click_toggles = !matches!(self.content, Content::Text { .. } | Content::Archive(_) | Content::Hex { .. } | Content::Lines { .. });
         // Full screen shows pictures on black, as a slide show (text and
         // archive tables keep the theme's ground).
@@ -2845,6 +3221,194 @@ mod mode_tests {
         panel.update(cx, |p, cx| p.show(Some(old.clone()), false, cx));
         settle(cx);
         assert!(panel.read_with(cx, |p, _| p.wraps(None)), "kept for the next file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::{Content, POLL, PreviewPanel, SETTLE};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::input::EditorState;
+    use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, px, size};
+    use platzwart_core::text::{LineEnding, with_line_ending};
+    use std::path::{Path, PathBuf};
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("platzwart-edit-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A window (with what dialogs need) showing `file` in a preview.
+    fn shown(file: &Path, cx: &mut TestAppContext) -> (Entity<PreviewPanel>, VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let (window, panel) = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(700.), px(400.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(PreviewPanel::new)).expect("test window")
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        panel.update(&mut cx, |p, cx| p.show(Some(file.to_path_buf()), false, cx));
+        settle(&mut cx);
+        (panel, cx)
+    }
+
+    fn editor(panel: &Entity<PreviewPanel>, cx: &mut VisualTestContext) -> Entity<EditorState> {
+        panel.read_with(cx, |p, _| match &p.content {
+            Content::Text { editor: Some(editor), .. } => editor.clone(),
+            _ => panic!("no editor"),
+        })
+    }
+
+    fn text(panel: &Entity<PreviewPanel>, cx: &mut VisualTestContext) -> String {
+        let editor = editor(panel, cx);
+        editor.read_with(cx, |e, _| e.text().to_string())
+    }
+
+    /// Keys typed into the editor (given the keyboard first).
+    fn typed(panel: &Entity<PreviewPanel>, keys: &str, cx: &mut VisualTestContext) {
+        panel.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    fn dialog_open(cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// Text shown can be edited: the panel's keys are letters there, the
+    /// preview pins itself and its tab says so. Ctrl+S writes it as it was
+    /// written – the byte order mark, CRLF lines (the typed ones too).
+    #[gpui_kit::test]
+    fn edited_and_saved(cx: &mut TestAppContext) {
+        let dir = folder("saved");
+        let file = dir.join("notiz.txt");
+        std::fs::write(&file, b"\xEF\xBB\xBFZeile 1\r\nZeile 2\r\n").unwrap();
+        let (panel, mut window) = shown(&file, cx);
+        let cx = &mut window;
+        panel.read_with(cx, |p, _| assert!(p.editable() && !p.dirty && !p.pinned, "shown, not changed"));
+        assert!(cx.debug_bounds("preview-save").is_some() && cx.debug_bounds("preview-read-only").is_none());
+
+        // [F] is full screen elsewhere.
+        typed(&panel, "f enter", cx);
+        let typed_text = text(&panel, cx);
+        assert!(typed_text.contains("Zeile 1\r\nZeile 2") && typed_text.contains('f') && typed_text.len() > 18, "{typed_text:?}");
+        panel.read_with(cx, |p, _| {
+            assert!(p.dirty && p.pinned && !p.is_fullscreen());
+            assert_eq!(p.name(), "Preview •");
+        });
+
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = String::from_utf8(std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, format!("\u{feff}{}", with_line_ending(&typed_text, LineEnding::CrLf)));
+        assert!(!saved.replace("\r\n", "").contains('\n'), "every line CRLF: {saved:?}");
+        panel.read_with(cx, |p, _| assert!(!p.dirty && p.name() == "Preview", "saved"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Changed by someone else: not edited here, the text is read anew;
+    /// edited here, the bar says so and saving asks – overwritten only then.
+    #[gpui_kit::test]
+    fn changed_by_someone_else(cx: &mut TestAppContext) {
+        let dir = folder("changed");
+        let file = dir.join("liste.txt");
+        std::fs::write(&file, "eins\n").unwrap();
+        let (panel, mut window) = shown(&file, cx);
+        let cx = &mut window;
+        std::fs::write(&file, "eins\nzwei\n").unwrap();
+        cx.executor().advance_clock(POLL * 2);
+        cx.run_until_parked();
+        settle(cx);
+        assert_eq!(text(&panel, cx), "eins\nzwei\n", "read anew");
+
+        typed(&panel, "x", cx);
+        let ours = text(&panel, cx);
+        std::fs::write(&file, "von außen\n").unwrap();
+        cx.executor().advance_clock(POLL * 2);
+        cx.run_until_parked();
+        assert_eq!(text(&panel, cx), ours, "the changes here kept");
+        panel.read_with(cx, |p, _| assert_eq!(p.note.as_deref(), Some("Changed on disk since it was read.")));
+        assert!(cx.debug_bounds("preview-note").is_some());
+
+        cx.simulate_keystrokes("ctrl-s");
+        assert!(dialog_open(cx), "asked first");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "von außen\n", "not overwritten unasked");
+        // Cancel, "Read it anew", "Overwrite".
+        cx.simulate_keystrokes("right right enter");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ours);
+        panel.read_with(cx, |p, _| assert!(!p.dirty && p.note.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Text that would not be written back as it was read – a stray byte –
+    /// and a file that may not be written are only shown.
+    #[gpui_kit::test]
+    fn some_text_only_shown(cx: &mut TestAppContext) {
+        let dir = folder("read-only");
+        let (stray, fixed) = (dir.join("kaputt.txt"), dir.join("fest.txt"));
+        std::fs::write(&stray, b"Gr\xC3\xBC\xC3\x9Fe \xFF und so weiter\n").unwrap();
+        std::fs::write(&fixed, "fest\n").unwrap();
+        let mut permissions = std::fs::metadata(&fixed).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&fixed, permissions.clone()).unwrap();
+        let (panel, mut window) = shown(&stray, cx);
+        let cx = &mut window;
+        for file in [&stray, &fixed] {
+            panel.update(cx, |p, cx| p.show(Some(file.clone()), false, cx));
+            settle(cx);
+            let before = text(&panel, cx);
+            panel.read_with(cx, |p, _| assert!(!p.editable(), "{file:?}"));
+            assert!(cx.debug_bounds("preview-read-only").is_some() && cx.debug_bounds("preview-save").is_none());
+            typed(&panel, "x", cx);
+            assert_eq!(text(&panel, cx), before);
+            panel.read_with(cx, |p, _| assert!(!p.dirty));
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&fixed, permissions).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Text edited stays until saved or given up: another file is not
+    /// shown; the pin off asks – Cancel keeps all, Discard reads the file
+    /// anew and unpins.
+    #[gpui_kit::test]
+    fn unsaved_text_is_asked_for(cx: &mut TestAppContext) {
+        let dir = folder("unsaved");
+        let (file, other) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&file, "alt\n").unwrap();
+        std::fs::write(&other, "anders\n").unwrap();
+        let (panel, mut window) = shown(&file, cx);
+        let cx = &mut window;
+        typed(&panel, "n e u", cx);
+        panel.update(cx, |p, cx| p.show(Some(other.clone()), false, cx));
+        settle(cx);
+        assert_eq!(panel.read_with(cx, |p, _| p.shown().map(Path::to_path_buf)), Some(file.clone()), "kept");
+
+        panel.update_in(cx, |p, window, cx| p.click_pin(window, cx));
+        assert!(dialog_open(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!dialog_open(cx));
+        panel.read_with(cx, |p, _| assert!(p.dirty && p.pinned, "cancelled: all kept"));
+
+        panel.update_in(cx, |p, window, cx| p.click_pin(window, cx));
+        assert!(dialog_open(cx));
+        // Cancel, Discard, Save (the main one).
+        cx.simulate_keystrokes("left enter");
+        cx.run_until_parked();
+        settle(cx);
+        panel.read_with(cx, |p, _| assert!(!p.dirty && !p.pinned, "given up, unpinned"));
+        assert_eq!(text(&panel, cx), "alt\n", "read anew");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "alt\n");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

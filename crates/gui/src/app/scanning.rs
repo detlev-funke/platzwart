@@ -116,7 +116,7 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         self.show_folders(&tree, cx);
         // The index puts what its scans find into the tree (see `Index`).
-        let mut busy = !self.archive_jobs.is_empty() || self.index.read(cx).busy();
+        let mut busy = !self.jobs.is_empty() || self.index.read(cx).busy();
         self.arrive(&tree, cx);
 
         let mut hits_changed = false;
@@ -137,6 +137,10 @@ impl Platzwart {
                     "{n} matches in {files} files searched",
                     files = format::count(searched)
                 );
+                if contents.control().is_cancelled() {
+                    active.summary.push_str(" · ");
+                    active.summary.push_str(tr!("cancelled"));
+                }
                 active.contents = None;
             }
         }

@@ -172,20 +172,17 @@ impl Platzwart {
         };
         let count = sources.len();
         let dest_name = dest_path.display().to_string();
-        self.message = Some(
-            if op == FileOp::Move {
-                trn!(count, "Moving {n} item to {dest} …", "Moving {n} items to {dest} …", dest = dest_name)
-            } else {
-                trn!(count, "Copying {n} item to {dest} …", "Copying {n} items to {dest} …", dest = dest_name)
-            }
-            .into(),
-        );
+        // On Windows Explorer's window shows how far it is and has the
+        // buttons; elsewhere they are in the status bar.
+        let control = Arc::new(platzwart_shell::Control::new());
+        let steer = (!cfg!(windows)).then(|| Steer::Files(control.clone()));
 
         // What undo may take back, decided before anything happens: only
         // what lands where nothing was. A name taken already (Explorer asks,
         // replaces or picks another name) is left out, so undo never touches
         // what was there before. Moves: the pairs whose target is free;
-        // copies: what is new there, whole.
+        // copies: what is new there, whole. Afterwards only what did land –
+        // also when it was stopped part way.
         let results: Vec<(PathBuf, PathBuf)> = match &shown {
             Some(pairs) => pairs.clone(),
             None => sources.iter().filter_map(|s| Some((s.clone(), dest_path.join(s.file_name()?)))).collect(),
@@ -200,27 +197,36 @@ impl Platzwart {
                 let copies = crate::clip_plan::copies(&sources, &dest_path);
                 let before = crate::own_change::Entries::of(&dest_path);
                 let result = match shown {
-                    Some(pairs) => platzwart_shell::file_operation_each(op, &pairs, OpUi::Explorer),
-                    None => platzwart_shell::file_operation(op, &sources, &dest_path, OpUi::Explorer),
+                    Some(pairs) => platzwart_shell::file_operation_each_with(op, &pairs, OpUi::Explorer, &control),
+                    None => platzwart_shell::file_operation_with(op, &sources, &dest_path, OpUi::Explorer, &control),
                 };
                 let change = crate::own_change::OwnChange { gone, ..crate::own_change::since(&dest_path, &before, &names) }.on_disk();
+                let (results, copies) = landed(results, copies);
                 (result, change, results, copies)
             }
         });
-        cx.spawn(async move |this, cx| {
+        let id = self.new_job_id();
+        let task = cx.spawn(async move |this, cx| {
             let (result, change, results, copies) = work.await;
             this.update(cx, |this, cx| {
+                this.end_job(id);
+                // What landed where nothing was can be undone – done, or
+                // stopped part way.
+                let undo = if op == FileOp::Move && !results.is_empty() {
+                    this.history.push(trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results));
+                    true
+                } else if op != FileOp::Move && !copies.is_empty() {
+                    this.history.push(trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies));
+                    true
+                } else {
+                    false
+                };
                 this.message = Some(match result {
+                    Ok(outcome) if outcome.aborted && undo => format!("{} · {}", tr!("Operation cancelled"), tr!("what arrived stays – Ctrl+Z takes it back")),
                     Ok(outcome) if outcome.aborted => tr!("Operation cancelled").to_string(),
                     Ok(_) => {
                         if clear_clipboard {
                             let _ = platzwart_shell::clear_file_clipboard();
-                        }
-                        // Nothing landed where nothing was: nothing to undo.
-                        if op == FileOp::Move && !results.is_empty() {
-                            this.history.push(trn!(count, "Move {n} item", "Move {n} items"), undo::moved(results));
-                        } else if op != FileOp::Move && !copies.is_empty() {
-                            this.history.push(trn!(count, "Copy {n} item", "Copy {n} items"), undo::Entry::Copied(copies));
                         }
                         let done = if op == FileOp::Move {
                             trn!(count, "{n} item moved to {dest}", "{n} items moved to {dest}", dest = dest_name)
@@ -235,8 +241,9 @@ impl Platzwart {
                 this.show_change(change, cx);
             })
             .ok();
-        })
-        .detach();
+        });
+        self.jobs.push(Job { id, work: Work::Transfer { op, count, dest: dest_path.display().to_string() }, steer, _task: Some(task) });
+        cx.notify();
     }
 
     /// Pastes into `dest` what the clipboard holds that is not on a drive
@@ -335,40 +342,42 @@ impl Platzwart {
     }
 
     /// Deletes `paths` on a thread of its own (many entries, large folders
-    /// take a while); then the tree follows what is gone.
+    /// take a while) – an operation that can be paused and cancelled (see
+    /// `crate::jobs`); then the tree follows what is gone.
     pub(super) fn delete_paths(&mut self, paths: Vec<PathBuf>, erase: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.message = Some(match erase {
-            true => tr!("Deleting …"),
-            false if cfg!(windows) => tr!("Moving to the Recycle Bin …"),
-            false => tr!("Moving to the Trash …"),
-        }
-        .into());
-        cx.notify();
         let at = undo::now();
-        let work = cx.background_executor().spawn(async move {
-            let (result, places) = match erase {
-                true => (shell::erase_all(&paths), Vec::new()),
-                false => match shell::trash_all(&paths) {
-                    Ok(places) => (Ok(()), places),
-                    Err(err) => (Err(err), Vec::new()),
-                },
-            };
-            // Where in the trash each one is, where that was told (macOS).
-            let mut placed: std::collections::HashMap<PathBuf, PathBuf> =
-                if places.len() == paths.len() { paths.iter().cloned().zip(places).collect() } else { Default::default() };
-            // What went, as the disk tells.
-            let gone: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
-            let places: Option<Vec<PathBuf>> = gone.iter().map(|p| placed.remove(p)).collect();
-            (gone, places.unwrap_or_default(), result)
+        let count = paths.len();
+        let control = Arc::new(platzwart_shell::Control::new());
+        let work = cx.background_executor().spawn({
+            let control = control.clone();
+            async move {
+                let (result, placed) = if erase { (shell::erase_all(&paths, &control), Vec::new()) } else { shell::trash_all(&paths, &control) };
+                // Where in the trash each one is, where that was told (macOS).
+                let mut placed: std::collections::HashMap<PathBuf, PathBuf> = placed.into_iter().collect();
+                // What went, as the disk tells.
+                let gone: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
+                let places: Option<Vec<PathBuf>> = gone.iter().map(|p| placed.remove(p)).collect();
+                (gone, places.unwrap_or_default(), result)
+            }
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let (gone, places, result) = work.await;
-            this.update_in(cx, |this, window, cx| this.deleted(gone, places, result, erase, at, window, cx)).ok();
-        })
-        .detach();
+        let id = self.new_job_id();
+        let task = cx.spawn_in(window, {
+            let control = control.clone();
+            async move |this, cx| {
+                let (gone, places, result) = work.await;
+                this.update_in(cx, |this, window, cx| {
+                    this.end_job(id);
+                    this.deleted(gone, places, result, erase, at, control.is_cancelled(), window, cx);
+                })
+                .ok();
+            }
+        });
+        self.jobs.push(Job { id, work: Work::Delete { count, erase }, steer: Some(Steer::Files(control)), _task: Some(task) });
+        cx.notify();
     }
 
-    /// `places`: where in the trash each of `gone` is, in the same order,
+    /// `gone` went (`cancelled`: stopped part way – what went, went);
+    /// `places`: where in the trash each of them is, in the same order,
     /// where that was told (macOS) – else empty.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn deleted(
@@ -378,6 +387,7 @@ impl Platzwart {
         result: Result<(), String>,
         erase: bool,
         at: i64,
+        cancelled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -389,12 +399,17 @@ impl Platzwart {
             }
         }
         let done = gone.len();
-        self.message = Some(match result {
-            Err(err) => tr!("Not everything could be deleted: {error}", error = err).into(),
-            Ok(()) if erase => trn!(done, "{n} item deleted for good", "{n} items deleted for good").into(),
-            Ok(()) if cfg!(windows) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin").into(),
-            Ok(()) => trn!(done, "{n} item moved to the Trash", "{n} items moved to the Trash").into(),
-        });
+        let mut message = match result {
+            Err(err) => tr!("Not everything could be deleted: {error}", error = err),
+            Ok(()) if erase => trn!(done, "{n} item deleted for good", "{n} items deleted for good"),
+            Ok(()) if cfg!(windows) => trn!(done, "{n} item moved to the Recycle Bin", "{n} items moved to the Recycle Bin"),
+            Ok(()) => trn!(done, "{n} item moved to the Trash", "{n} items moved to the Trash"),
+        };
+        if cancelled {
+            message.push_str(" · ");
+            message.push_str(tr!("cancelled"));
+        }
+        self.message = Some(message.into());
         if done > 0 {
             if !erase {
                 self.history.push(trn!(done, "Delete {n} item", "Delete {n} items"), undo::Entry::Trashed { paths: gone, at, places });
@@ -472,4 +487,15 @@ impl Platzwart {
             weak.update(cx, |this, cx| this.finish_rename(node, &new_name, window, cx)).ok();
         });
     }
+}
+
+/// Of what a copy or move meant to bring (moves: from, to; copies: the
+/// new entries), what did land, as the disk tells – all of it when it
+/// went through, a part when it was stopped. A move counts once its
+/// target is there and its source gone: one between drives stopped in the
+/// middle leaves its source whole, and the half target was removed.
+pub(super) fn landed(moved: Vec<(PathBuf, PathBuf)>, copies: Vec<PathBuf>) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>) {
+    let there = |path: &PathBuf| std::fs::symlink_metadata(path).is_ok();
+    let moved = moved.into_iter().filter(|(from, to)| there(to) && !there(from)).collect();
+    (moved, copies.into_iter().filter(there).collect())
 }

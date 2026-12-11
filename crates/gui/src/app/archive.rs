@@ -58,14 +58,19 @@ impl Platzwart {
                 (result, sealed, there)
             }
         });
+        let id = self.new_job_id();
         let task = cx.spawn({
             let output = output.clone();
             async move |this, cx| {
                 let (result, sealed, there) = work.await;
-                this.update(cx, |this, cx| this.finish_archive(&output, result, sealed, there, cx)).ok();
+                this.update(cx, |this, cx| {
+                    this.end_job(id);
+                    this.finish_archive(&output, result, sealed, there, cx);
+                })
+                .ok();
             }
         });
-        self.archive_jobs.push(ArchiveJob { output, extracting: None, progress, _task: task });
+        self.jobs.push(Job { id, work: Work::Pack(output), steer: Some(Steer::Archive(progress)), _task: Some(task) });
         cx.notify();
     }
 
@@ -146,14 +151,19 @@ impl Platzwart {
                     platzwart_archive::extract_choosing(&archive, &dest, &progress, &choose)
                 }
             });
+            let id = self.new_job_id();
             let task = cx.spawn({
-                let (archive, dest) = (archive.clone(), dest.clone());
+                let archive = archive.clone();
                 async move |this, cx| {
                     let result = work.await;
-                    this.update(cx, |this, cx| this.finish_extract(&archive, &dest, into_folder, result, cx)).ok();
+                    this.update(cx, |this, cx| {
+                        this.end_job(id);
+                        this.finish_extract(&archive, &dest, into_folder, result, cx);
+                    })
+                    .ok();
                 }
             });
-            self.archive_jobs.push(ArchiveJob { output: dest, extracting: Some(archive), progress, _task: task });
+            self.jobs.push(Job { id, work: Work::Extract(archive), steer: Some(Steer::Archive(progress)), _task: Some(task) });
         }
         cx.notify();
     }
@@ -166,7 +176,6 @@ impl Platzwart {
         result: Result<platzwart_archive::Extracted, Box<platzwart_archive::Stopped>>,
         cx: &mut Context<Self>,
     ) {
-        self.archive_jobs.retain(|job| job.extracting.as_deref() != Some(archive));
         let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Done or stopped: what it made can be undone – also what stays of
         // an extraction cancelled or failed.
@@ -242,7 +251,6 @@ impl Platzwart {
         there: bool,
         cx: &mut Context<Self>,
     ) {
-        self.archive_jobs.retain(|job| job.output != output);
         let name = match &sealed {
             Some(Ok(sealed)) => sealed.file_name(),
             _ => output.file_name(),
@@ -342,13 +350,6 @@ impl Platzwart {
                 .ok();
             }),
         );
-    }
-
-    pub(super) fn cancel_archives(&mut self, cx: &mut Context<Self>) {
-        for job in &self.archive_jobs {
-            job.progress.cancel();
-        }
-        cx.notify();
     }
 }
 

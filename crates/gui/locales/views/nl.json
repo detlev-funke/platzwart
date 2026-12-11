@@ -310,5 +310,18 @@
   "{n} lines|one": "{n} regel",
   "{n} rows selected": "{n} regels geselecteerd",
   "{n} rows selected|one": "{n} regel geselecteerd",
-  "Counting the lines … {percent} % ({lines} so far)": "Regels tellen … {percent} % (tot nu toe {lines})"
+  "Counting the lines … {percent} % ({lines} so far)": "Regels tellen … {percent} % (tot nu toe {lines})",
+  "Not saved: {encoding} has no place for some of the characters.": "Niet opgeslagen: {encoding} heeft voor sommige tekens geen plaats.",
+  "Not saved: {error}": "Niet opgeslagen: {error}",
+  "Read it anew": "Opnieuw inlezen",
+  "Overwrite": "Overschrijven",
+  "Changed on disk": "Gewijzigd op schijf",
+  "{name} was changed by someone else since it was read. Overwrite it with the text here, or read it anew and give up the changes here?": "{name} is sinds het inlezen door iemand anders gewijzigd. Overschrijven met de tekst hier, of opnieuw inlezen en de wijzigingen hier opgeven?",
+  "Discard": "Verwerpen",
+  "Unsaved changes": "Niet-opgeslagen wijzigingen",
+  "Save the changes to {name}?": "Wijzigingen in {name} opslaan?",
+  "The file is gone.": "Het bestand is weg.",
+  "Changed on disk since it was read.": "Gewijzigd op schijf sinds het inlezen.",
+  "Save (Ctrl+S)": "Opslaan (Ctrl+S)",
+  "Read-only": "Alleen-lezen"
 }

@@ -148,5 +148,21 @@
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E riaprirà Esplora file quando si riavvia: esci e accedi di nuovo.",
   "Open folders with Platzwart instead of Explorer": "Apri cartelle con Platzwart invece di Esplora file",
   "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E apre Platzwart (piccolo assistente, si avvia all’accesso)",
-  "The beginning all names share, into both fields": "Copia l'inizio comune a tutti i nomi in entrambi i campi"
+  "The beginning all names share, into both fields": "Copia l'inizio comune a tutti i nomi in entrambi i campi",
+  "Deleting {n} items for good": "Eliminazione definitiva di {n} elementi",
+  "Deleting {n} items for good|one": "Eliminazione definitiva di {n} elemento",
+  "Moving {n} items to the Recycle Bin": "Spostamento di {n} elementi nel Cestino",
+  "Moving {n} items to the Recycle Bin|one": "Spostamento di {n} elemento nel Cestino",
+  "Moving {n} items to the Trash": "Spostamento di {n} elementi nel Cestino",
+  "Moving {n} items to the Trash|one": "Spostamento di {n} elemento nel Cestino",
+  "Searching contents: {done} / {total} files": "Ricerca nei contenuti: {done} / {total} file",
+  "paused": "in pausa",
+  "Pause and cancel in Explorer's window": "Pausa e annulla nella finestra di Esplora file",
+  "Pause": "Metti in pausa",
+  "Resume": "Riprendi",
+  "Click to show all running operations": "Fai clic per vedere tutte le operazioni in corso",
+  "Nothing is running.": "Nessuna operazione in corso.",
+  "Running operations": "Operazioni in corso",
+  "cancelled": "annullato",
+  "what arrived stays – Ctrl+Z takes it back": "ciò che è arrivato resta – Ctrl+Z lo annulla"
 }

@@ -190,3 +190,58 @@ fn the_previews_come_back_with_the_layout(cx: &mut TestAppContext) {
     assert!(after[0].1.as_ref().is_some_and(|f| f.ends_with("a.txt")));
     assert!(after[2].1.as_ref().is_some_and(|f| f.ends_with("b.txt")));
 }
+
+/// A preview with text edited and not saved asks before it closes – and
+/// before the window does: Cancel keeps it; Discard closes it, the file as
+/// it was.
+#[gpui_kit::test]
+fn unsaved_text_asks_before_closing(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (app, mut cx, [a, _, _]) = app_with_preview(cx, "previews-unsaved");
+    let cx = &mut cx;
+    select(&app, a, cx);
+    click(cx, "another-preview");
+    let second = preview(&app, 1, cx);
+    // A file of its own (the scanned ones are gone).
+    let dir = std::env::temp_dir().join(format!("platzwart-previews-unsaved-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("notiz.txt");
+    std::fs::write(&file, "Text\n").unwrap();
+    second.update(cx, |p, cx| {
+        p.pinned = true;
+        p.show(Some(file.clone()), false, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    second.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
+    cx.simulate_keystrokes("n e u");
+    cx.run_until_parked();
+    assert!(second.read_with(cx, |p, _| p.is_dirty()), "edited");
+    let dialog = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    };
+
+    let id = second.entity_id();
+    app.update_in(cx, |app, window, cx| app.close_preview(id, window, cx));
+    assert!(dialog(cx), "asked");
+    cx.simulate_keystrokes("escape");
+    assert!(!dialog(cx));
+    assert_eq!(app.read_with(cx, |app, _| app.more_previews.len()), 1, "cancelled: still open");
+
+    assert!(!app.update_in(cx, |app, window, cx| app.all_saved(window, cx)), "the window stays");
+    assert!(dialog(cx), "asked for the window too");
+    cx.simulate_keystrokes("escape");
+    assert!(!dialog(cx));
+
+    app.update_in(cx, |app, window, cx| app.close_preview(id, window, cx));
+    assert!(dialog(cx));
+    // Cancel, Discard, Save (the main one).
+    cx.simulate_keystrokes("left enter");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |app, _| app.more_previews.len()), 0, "given up: closed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Text\n");
+    assert!(app.update_in(cx, |app, window, cx| app.all_saved(window, cx)), "nothing left to ask for");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -12,6 +12,23 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Pause and cancel what runs in the background.** Deleting, copying,
+  moving, packing, extracting and the search through contents show in
+  the status bar with a bar of how far they are and buttons to pause,
+  resume and cancel; with more than one, the oldest is shown and "+N"
+  tells how many more. A click on it opens a dialog listing them all,
+  one below the other, each with its own buttons. Paused, the work waits
+  at its next stop – between two entries, within big files too when
+  packing, extracting or copying on Linux – without using the processor.
+  Cancelled, what is done stays done: what went to the Recycle Bin is
+  brought back with Ctrl+Z, what was deleted for good stays gone (a
+  folder may be left half empty); a copy or move stopped part way
+  removes the file it was writing, keeps what arrived, and Ctrl+Z takes
+  that back – a move between drives leaves the original of the entry it
+  was working on whole. On Windows moving to the Recycle Bin now stops
+  between entries and shows how far it is; copying and moving stay in
+  Explorer's window, which has its own pause and cancel – the status
+  bar lists them and says so.
 - **A hex view in the preview.** Files with no other preview show their
   bytes instead of "No preview": 16 a row, the offset, the bytes in hex
   in two groups of eight, the same as characters (`·` for what is no
@@ -44,6 +61,19 @@ in the file properties of `platzwart.exe`.
   clicks and the bar beside it work as in the hex view; Ctrl+C copies the
   lines selected. A binary file's characters (the "Text" button) are shown
   there too, whole, control characters as dots.
+- **Text can be edited in the preview.** Text shown as it is (not rendered
+  or laid out) can be typed into and saved with Ctrl+S or the button in
+  the bar – as it was written: the same encoding, byte order mark and
+  line breaks (new lines get the file's own). It is saved on a thread, by
+  way of a new file that then takes the old one's place (on Windows with
+  its attributes, rights and creation time), so a failure leaves the old
+  file whole. Once typed into, the preview pins itself and its tab shows
+  a dot; the panel's keys (F, Space, ^, 1–9) are letters there. Changed by
+  someone else meanwhile, the file is not overwritten unasked; unchanged
+  here, it is read anew. Unpinning, closing the preview or the window
+  with changes not saved asks first. Text that would not be written back
+  byte for byte, files that may not be written and text beyond 8 MB stay
+  read-only, and say so.
 - **macOS: Ctrl+Z brings back what went to the Trash, and "Properties"
   shows the Finder's info.** Deleting moves files and folders to the
   Trash through the Finder – so its "Put Back" works for them too – and

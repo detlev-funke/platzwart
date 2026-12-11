@@ -154,8 +154,6 @@
   "Past the Trash – this cannot be undone.": "Sans passer par la Corbeille – impossible d’annuler.",
   "Delete for good": "Supprimer définitivement",
   "Nothing shown to delete – what is in it is hidden.": "Rien de visible à supprimer – son contenu est masqué.",
-  "Moving to the Recycle Bin …": "Déplacement vers la Corbeille …",
-  "Moving to the Trash …": "Déplacement vers la Corbeille …",
   "Not everything could be deleted: {error}": "Tout n’a pas pu être supprimé : {error}",
   "{n} items deleted for good": "{n} éléments supprimés définitivement",
   "{n} items deleted for good|one": "{n} élément supprimé définitivement",

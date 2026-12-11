@@ -15,6 +15,7 @@ mod paste;
 mod path;
 mod preview;
 mod program;
+mod recycle;
 pub(crate) mod registry;
 mod thumbnail;
 
@@ -28,6 +29,7 @@ pub(crate) use drop_menu::DropMenu;
 pub(crate) use link::create_link;
 pub(crate) use preview::PreviewPane;
 pub(crate) use program::program_name;
+pub(crate) use recycle::recycle;
 pub(crate) use clipboard::{
     clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard,
 };
