@@ -1,6 +1,6 @@
 //! How much of a file the preview reads – and of a form the clipboard card
-//! shows: a setting, remembered; 100 MB at first. Beyond it the preview
-//! says that only the start is shown.
+//! shows: a setting, remembered; 100 MB at first. Text beyond it (or beyond
+//! 8 MB) is shown in the line view: read-only, but whole.
 
 use gpui_kit::{App, Global};
 use platzwart_core::{format, settings};

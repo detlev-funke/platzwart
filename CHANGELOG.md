@@ -12,6 +12,38 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **A hex view in the preview.** Files with no other preview show their
+  bytes instead of "No preview": 16 a row, the offset, the bytes in hex
+  in two groups of eight, the same as characters (`·` for what is no
+  printable ASCII; zero bytes dimmed). Only what is shown is read, in
+  blocks on a background thread, so even files of many gigabytes scroll
+  at once, to the end too. A click selects a byte, Shift+click or
+  dragging a range; the arrow keys, Page Up/Down and Home/End (with Ctrl:
+  start and end of the file) move, with Shift they select. Ctrl+C copies
+  the bytes selected as hex, Ctrl+A selects all, Ctrl+G or the field at
+  the top goes to an offset typed in hex. The line below tells the
+  offset and value of the byte selected, or the range, and the size.
+- **Preview, text or bytes.** Three buttons at the top right of the
+  preview, beside the one for full screen, switch what it shows of a
+  file: its preview (a picture, rendered Markdown, a previewer, an
+  archive's table …), its text – the source of what is rendered, a binary
+  file's characters – or its bytes in hex. The choice stays for the next
+  files shown in that preview; it replaces the switches "Rendered /
+  Source" and "Formatted / Original". Over a previewer's window (PDF,
+  Office) the buttons have a strip of their own: the window used to cover
+  the full-screen button.
+- **Text shows how it is written.** The bar above it tells the encoding
+  – another can be chosen for the file shown (UTF-8, UTF-16, the Windows
+  code pages, ISO 8859, KOI8-R, Shift_JIS, GBK, Big5, EUC-KR, DOS 437
+  and 850) – and how its lines end (CRLF, LF, CR or mixed). A button
+  wraps the lines or not, for the next files too.
+- **Large text whole.** Text beyond 8 MB (or the size set for the preview)
+  is no longer cut off: a line view shows all of it, read-only, its lines
+  counted on a thread while the first ones can be read already. Only the
+  rows shown are read from the file, so its size does not matter. Keys,
+  clicks and the bar beside it work as in the hex view; Ctrl+C copies the
+  lines selected. A binary file's characters (the "Text" button) are shown
+  there too, whole, control characters as dots.
 - **macOS: Ctrl+Z brings back what went to the Trash, and "Properties"
   shows the Finder's info.** Deleting moves files and folders to the
   Trash through the Finder – so its "Put Back" works for them too – and
@@ -62,6 +94,19 @@ in the file properties of `platzwart.exe`.
   with a broken byte among many valid characters stays UTF-8. What has
   more than 1 % control characters in its first 8 KiB counts as binary
   data, as one with a NUL byte there did already.
+
+### Fixed
+
+- **Photos no longer stay unread while a list sorts by them:** A photo
+  wanted again while it was being read – the list sorting anew as the
+  first ones came – was read twice, and the second reading made the
+  first unknown again: sorted by "Date taken", a photo could stay among
+  those not read until the list was drawn again. What is read is now
+  kept only as it was asked for: read twice, nothing changes; read
+  before the file changed, it is read again. On the way, the checks on
+  Linux: tests of the folder tree and of Undo across drives no longer
+  assume Windows' names – there names count with their case, and
+  folders are not listed by name.
 
 ## [2026.1211.1752] – 2026-12-11
 
