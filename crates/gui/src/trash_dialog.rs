@@ -434,6 +434,13 @@ mod tests {
                 let (paths, control) = (paths.clone(), control.clone());
                 move || crate::shell::erase_all(&paths, &control)
             });
+            // Counted first, however long that takes on a busy machine; then
+            // it waits.
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while control.progress().1 < 5 && !worker.is_finished() {
+                assert!(std::time::Instant::now() < deadline, "counts what goes");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::thread::sleep(Duration::from_millis(200));
             assert!(!worker.is_finished(), "waits");
             assert_eq!(control.progress(), (0, 5), "five entries to go, none gone");

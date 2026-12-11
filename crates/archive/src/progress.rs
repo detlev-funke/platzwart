@@ -28,6 +28,8 @@ pub struct Progress {
     bytes_done: AtomicU64,
     cancelled: AtomicBool,
     paused: AtomicBool,
+    /// How many threads of the work stand at a check, waiting while paused.
+    held: AtomicU64,
     /// Held while the flags change that paused work waits for.
     pause_lock: Mutex<()>,
     wake: Condvar,
@@ -67,6 +69,13 @@ impl Progress {
     /// Whether [`Progress::pause`] was called (and not resumed since).
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Whether the call has reached a check since [`Progress::pause`] and waits there: from
+    /// then on it reads and writes nothing until resumed or cancelled. Before, what was on its
+    /// way when the pause came (a chunk being compressed) still arrives – pausing, not paused.
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst) > 0
     }
 
     /// Whether [`Progress::cancel`] was called.
@@ -153,9 +162,11 @@ impl Progress {
     pub(crate) fn halt(&self) -> bool {
         if self.is_paused() && !self.is_cancelled() {
             let mut guard = self.pause_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.held.fetch_add(1, Ordering::SeqCst);
             while self.is_paused() && !self.is_cancelled() {
                 guard = self.wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
             }
+            self.held.fetch_sub(1, Ordering::SeqCst);
         }
         self.is_cancelled()
     }
@@ -187,5 +198,37 @@ impl Progress {
                 .fetch_add(read - expected, Ordering::Relaxed);
         }
         self.files_done.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Held only while waiting at a check: not when merely paused, not after
+    /// resuming.
+    #[test]
+    fn held_while_waiting_at_a_check() {
+        let progress = Arc::new(Progress::new());
+        progress.pause();
+        assert!(!progress.is_held(), "paused, not yet at a check");
+        let worker = {
+            let progress = Arc::clone(&progress);
+            thread::spawn(move || progress.halt())
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !progress.is_held() {
+            assert!(Instant::now() < deadline, "reaches the check");
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(50));
+        assert!(!worker.is_finished(), "waits there");
+        progress.resume();
+        assert!(!worker.join().unwrap(), "not cancelled");
+        assert!(!progress.is_held(), "gone on");
     }
 }

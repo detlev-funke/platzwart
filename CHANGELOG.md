@@ -180,8 +180,11 @@ in the file properties of `platzwart.exe`.
   is made again.
 
 - **The checks on Windows and Linux:** The test of pausing an archive
-  waits until what was on its way when the pause came has arrived – a
-  chunk being compressed, slowly on a busy machine – instead of 150 ms.
+  no longer guesses how long what was on its way when the pause came (a
+  chunk being compressed, slowly on a busy machine) takes to arrive: the
+  progress of packing and extracting now tells when the work stands at
+  its next check, and the test waits for that. The test of deleting for
+  good while paused likewise waits until the entries are counted.
   On Linux the checks no longer stop when a package source the runner
   brings besides Ubuntu's fails (packages.microsoft.com answered 403).
 

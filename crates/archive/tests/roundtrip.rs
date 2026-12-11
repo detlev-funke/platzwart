@@ -148,22 +148,6 @@ fn run(spec: &ArchiveSpec, filter: Option<&Filter>) -> Summary {
     summary
 }
 
-/// The bytes counted and the archive's size once neither has changed for
-/// 300 ms: what was on its way when a pause came – a chunk being compressed,
-/// slowly on a busy machine – has arrived. At most 10 s.
-fn settled(progress: &Progress, output: &Path) -> (u64, Option<u64>) {
-    let sample = || (progress.bytes_done(), fs::metadata(output).map(|m| m.len()).ok());
-    let (start, mut last, mut since) = (Instant::now(), sample(), Instant::now());
-    while since.elapsed() < Duration::from_millis(300) && start.elapsed() < Duration::from_secs(10) {
-        thread::sleep(Duration::from_millis(10));
-        let now = sample();
-        if now != last {
-            (last, since) = (now, Instant::now());
-        }
-    }
-    last
-}
-
 fn assert_no_part_files(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
         let name = entry.unwrap().file_name();
@@ -647,9 +631,10 @@ fn paused_while_writing_then_cancelled() {
     for (format, level) in cases {
         let (source, size) = if format == Format::TarZst { (&large, LARGE) } else { (&small, SMALL) };
         let spec = spec(&tree, format, level, tree.src(), vec![source.clone()]);
-        // 7z takes a chunk for each thread at once, all of the smaller file:
-        // a busy machine may let it before the pause arrives. Then nothing is
-        // left to hold back, and it is tried again.
+        // A compressor may take all of the file before the pause arrives (7z
+        // takes a chunk for each thread at once, all of the smaller file), on
+        // a busy machine above all. Then nothing is left to hold back, and it
+        // is tried again.
         for attempt in 1.. {
             let progress = Arc::new(Progress::new());
             let worker = {
@@ -660,21 +645,33 @@ fn paused_while_writing_then_cancelled() {
                 thread::sleep(Duration::from_millis(1));
             }
             progress.pause();
-            // What was on its way when it paused arrives; then nothing more.
-            let (bytes, written) = settled(&progress, &spec.output);
-            thread::sleep(Duration::from_millis(300));
-            assert!(!worker.is_finished(), "{format} {level}: waits");
-            assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
-            assert_eq!(fs::metadata(&spec.output).map(|m| m.len()).ok(), written, "{format} {level}: nothing written while paused");
-            progress.cancel();
-            let result = worker.join().unwrap();
-            assert!(matches!(result, Err(ArchiveError::Cancelled)), "{format} {level}: {result:?}");
-            assert!(!spec.output.exists(), "{format} {level}");
-            assert_no_part_files(&tree.out_dir());
-            if bytes < size {
-                break;
+            // What was on its way when it paused arrives, then the work waits
+            // at its next check – however long that takes on a busy machine.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !progress.is_held() && !worker.is_finished() {
+                assert!(Instant::now() < deadline, "{format} {level}: reaches a check");
+                thread::sleep(Duration::from_millis(1));
             }
-            assert!(attempt < 5, "{format} {level}: paused part way (never in {attempt} attempts)");
+            if progress.is_held() {
+                let (bytes, written) = (progress.bytes_done(), fs::metadata(&spec.output).map(|m| m.len()).ok());
+                thread::sleep(Duration::from_millis(300));
+                assert!(!worker.is_finished(), "{format} {level}: waits");
+                assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
+                assert_eq!(fs::metadata(&spec.output).map(|m| m.len()).ok(), written, "{format} {level}: nothing written while paused");
+                progress.cancel();
+                let result = worker.join().unwrap();
+                assert!(matches!(result, Err(ArchiveError::Cancelled)), "{format} {level}: {result:?}");
+                assert!(!spec.output.exists(), "{format} {level}");
+                assert_no_part_files(&tree.out_dir());
+                if bytes < size {
+                    break;
+                }
+            } else {
+                // Finished: it had passed its last check when the pause came.
+                worker.join().unwrap().unwrap();
+                fs::remove_file(&spec.output).unwrap();
+            }
+            assert!(attempt < 5, "{format} {level}: held part way (never in {attempt} attempts)");
         }
     }
 }
