@@ -31,6 +31,11 @@ in the file properties of `platzwart.exe`.
   Platzwart's symbols; an app shows its own, also in the programs added
   to the context menu, which are named as the app names itself. Not yet
   tried on a Mac.
+- **macOS: thumbnails from Quick Look.** The tiles show the pictures the
+  Finder shows in its large views – photos, the first page of a PDF or a
+  document, a frame of a video – made by the Quick Look extensions
+  installed for each type, else the Finder's icon. The preview shows such
+  a picture of files it has no other preview for. Not yet tried on a Mac.
 
 ### Changed
 

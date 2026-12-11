@@ -76,7 +76,8 @@
 //! The clipboard's forms ([`clipboard_formats`]) are the pasteboard's
 //! types by their UTIs. Icons are the Finder's (NSWorkspace), drawn at
 //! twice the size for Retina screens; [`program_name`] is an app's name
-//! from its bundle.
+//! from its bundle. [`thumbnail`] and [`thumbnail_file`] are Quick Look's
+//! thumbnails (QLThumbnailGenerator).
 //!
 //! # Other platforms
 //!
@@ -117,7 +118,7 @@ mod copy;
 #[cfg(any(test, target_os = "macos"))]
 mod finder;
 #[cfg(any(test, target_os = "macos"))]
-mod rgba;
+mod pictures;
 mod freedesktop;
 #[cfg(any(test, target_os = "linux"))]
 mod icon_theme;
@@ -227,7 +228,8 @@ pub fn folder_icon(size: IconSize, open: bool) -> Option<Icon> {
 /// handler of the type when missing) or, unless `only_thumbnail`, the
 /// large icon. On Linux the picture the desktop's file manager cached
 /// (`~/.cache/thumbnails`), else for an image the image itself, else one
-/// the desktop's thumbnailers make now. `None` where the platform has none.
+/// the desktop's thumbnailers make now. On macOS Quick Look's thumbnail
+/// (the thumbnail extension of the type makes it), else the Finder's icon.
 ///
 /// Touches the disk and may run thumbnail handlers: call it from a
 /// background thread.
@@ -238,9 +240,10 @@ pub fn thumbnail(path: &Path, size: u32, only_thumbnail: bool) -> Option<Icon> {
 /// A picture of the file, to preview what has no other preview, as a PNG
 /// file of the system's thumbnail cache, about `size` pixels or the
 /// largest there is: on Linux the first page of a PDF, a frame of a video
-/// …, made now by the desktop's thumbnailers where none is cached. `None`
-/// where nothing can make one, and on Windows and macOS (their preview
-/// handlers show such files).
+/// …, made now by the desktop's thumbnailers where none is cached; on
+/// macOS Quick Look's thumbnail, kept in `~/Library/Caches/Platzwart/previews`.
+/// `None` where nothing can make one, and on Windows (its preview handlers
+/// show such files).
 ///
 /// Can take seconds: call it from a background thread.
 pub fn thumbnail_file(path: &Path, size: u32) -> Option<PathBuf> {

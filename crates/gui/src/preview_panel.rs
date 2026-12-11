@@ -888,7 +888,8 @@ fn find(path: &Path, native: bool, limit: u64) -> Found {
     {
         return Found::Archive(contents);
     }
-    // What the desktop's thumbnailers draw of it (Linux: PDFs, videos …).
+    // What the desktop's thumbnailers draw of it (Linux: PDFs, videos …;
+    // macOS: Quick Look's thumbnail).
     platzwart_shell::thumbnail_file(path, PICTURE).map_or(Found::Nothing, Found::Picture)
 }
 

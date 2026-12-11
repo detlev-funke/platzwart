@@ -43,6 +43,10 @@ resvg = { version = "0.49", default-features = false }
 # dependencies use already; only the classes asked for are compiled.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Quick Look's answers come to a block.
+block2 = "0.6"
+# Previews kept as PNG files (as on Linux).
+png = "0.18"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSEnumerator", "NSGeometry", "NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",

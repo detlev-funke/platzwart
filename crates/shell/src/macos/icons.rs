@@ -88,7 +88,13 @@ pub(super) fn rgba(picture: &CGImage, width: u32, height: u32) -> Option<Icon> {
     CGContext::set_interpolation_quality(Some(&context), CGInterpolationQuality::High);
     CGContext::draw_image(Some(&context), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(f64::from(width), f64::from(height))), Some(picture));
     drop(context);
-    crate::rgba::unpremultiply(&mut pixels);
+    crate::pictures::unpremultiply(&mut pixels);
     Some(Icon { width, height, rgba: pixels })
+}
+
+/// A picture's size in pixels.
+pub(super) fn size_of(picture: &CGImage) -> (u32, u32) {
+    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    (side(CGImage::width(Some(picture))), side(CGImage::height(Some(picture))))
 }
 

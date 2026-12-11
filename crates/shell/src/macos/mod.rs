@@ -1,11 +1,13 @@
 //! macOS backend: copy and move of its own ([`crate::copy`]), as on Linux –
 //! without Finder's dialogs; the Finder's "Get Info" window as the
 //! properties ([`crate::finder`]); files on the general pasteboard
-//! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`). What has
+//! (`pasteboard.rs`); icons as the Finder shows them (`icons.rs`) and
+//! pictures of files as Quick Look makes them (`quicklook.rs`). What has
 //! no backend here yet is [`crate::unsupported`]'s.
 
 mod icons;
 mod pasteboard;
+mod quicklook;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use crate::{FileOp, OpOutcome, OpUi};
 pub(crate) use crate::unsupported::*;
 pub(crate) use icons::{folder_icon, icon_for_extension, icon_for_path, program_name};
 pub(crate) use pasteboard::{clear_file_clipboard, clipboard_data, clipboard_formats, clipboard_sequence, copy_files_to_clipboard, files_from_clipboard};
+pub(crate) use quicklook::{thumbnail, thumbnail_file};
 
 /// No dialogs on macOS (as on Linux): a name taken gets a free one, as
 /// with [`OpUi::Silent`], and nothing is ever replaced.
