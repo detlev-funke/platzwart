@@ -39,7 +39,8 @@ use platzwart_core::tree::NO_NODE;
 use platzwart_core::{LensId, NodeId, TreeView, format};
 use platzwart_shell::{FileOp, OpUi};
 
-use crate::archive_dialog::{self, ArchiveForm, ArchiveJob};
+use crate::archive_dialog::{self, ArchiveForm};
+use crate::jobs::{Job, Steer, Work};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::dialog_choices::{Choice, Choices, Kind, TextAsk, WithChoices as _, ask_text, valid_name};
 use crate::search_bar::{SearchBar, SearchBarEvent, SearchFlags, SearchSnapshot};
@@ -89,6 +90,7 @@ mod keys;
 mod layout;
 mod navigation;
 mod new_entries;
+mod operations;
 mod panel_kinds;
 mod previews;
 mod render;
@@ -368,7 +370,10 @@ pub struct Platzwart {
     message: Option<SharedString>,
     /// Entries hidden from every view and left out of all sizes.
     exclusions: Option<Rc<Exclusions>>,
-    archive_jobs: Vec<ArchiveJob>,
+    /// The operations running in the background, the oldest first (see
+    /// [`crate::jobs`]); `next_job` numbers them.
+    jobs: Vec<Job>,
+    next_job: u64,
     /// File operations that can be undone (Ctrl+Z).
     history: undo::History,
     /// The panel buttons in the command bar, shown while there is room.
@@ -710,7 +715,8 @@ impl Platzwart {
             preview_slider,
             last_content_search: None,
             explorer_prepared: None,
-            archive_jobs: Vec::new(),
+            jobs: Vec::new(),
+            next_job: 0,
             history: undo::History::default(),
             panel_buttons: Rc::default(),
             clip: None,

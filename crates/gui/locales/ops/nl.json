@@ -148,5 +148,21 @@
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E opent weer Verkenner zodra die opnieuw start – meld je af en weer aan.",
   "Open folders with Platzwart instead of Explorer": "Mappen openen met Platzwart in plaats van Verkenner",
   "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E opent Platzwart (kleine helper, start bij het aanmelden)",
-  "The beginning all names share, into both fields": "Het gemeenschappelijke begin van alle namen in beide velden overnemen"
+  "The beginning all names share, into both fields": "Het gemeenschappelijke begin van alle namen in beide velden overnemen",
+  "Deleting {n} items for good": "{n} items definitief verwijderen",
+  "Deleting {n} items for good|one": "{n} item definitief verwijderen",
+  "Moving {n} items to the Recycle Bin": "{n} items naar de Prullenbak verplaatsen",
+  "Moving {n} items to the Recycle Bin|one": "{n} item naar de Prullenbak verplaatsen",
+  "Moving {n} items to the Trash": "{n} items naar de Prullenbak verplaatsen",
+  "Moving {n} items to the Trash|one": "{n} item naar de Prullenbak verplaatsen",
+  "Searching contents: {done} / {total} files": "Inhoud doorzoeken: {done} / {total} bestanden",
+  "paused": "gepauzeerd",
+  "Pause and cancel in Explorer's window": "Pauzeren en annuleren in het venster van Verkenner",
+  "Pause": "Pauzeren",
+  "Resume": "Hervatten",
+  "Click to show all running operations": "Klik om alle lopende bewerkingen te tonen",
+  "Nothing is running.": "Er loopt niets.",
+  "Running operations": "Lopende bewerkingen",
+  "cancelled": "geannuleerd",
+  "what arrived stays – Ctrl+Z takes it back": "wat is aangekomen blijft – Ctrl+Z maakt het ongedaan"
 }

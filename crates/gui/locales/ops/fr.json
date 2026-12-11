@@ -148,5 +148,21 @@
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E ouvrira de nouveau l’Explorateur dès qu’il redémarre – fermez la session et rouvrez-la.",
   "Open folders with Platzwart instead of Explorer": "Ouvrir les dossiers avec Platzwart au lieu de l’Explorateur",
   "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E ouvre Platzwart (petit assistant, démarre à l’ouverture de session)",
-  "The beginning all names share, into both fields": "Reprendre le début commun à tous les noms dans les deux champs"
+  "The beginning all names share, into both fields": "Reprendre le début commun à tous les noms dans les deux champs",
+  "Deleting {n} items for good": "Suppression définitive de {n} éléments",
+  "Deleting {n} items for good|one": "Suppression définitive de {n} élément",
+  "Moving {n} items to the Recycle Bin": "Déplacement de {n} éléments vers la Corbeille",
+  "Moving {n} items to the Recycle Bin|one": "Déplacement de {n} élément vers la Corbeille",
+  "Moving {n} items to the Trash": "Déplacement de {n} éléments vers la Corbeille",
+  "Moving {n} items to the Trash|one": "Déplacement de {n} élément vers la Corbeille",
+  "Searching contents: {done} / {total} files": "Recherche dans le contenu : {done} / {total} fichiers",
+  "paused": "en pause",
+  "Pause and cancel in Explorer's window": "Pause et annulation dans la fenêtre de l’Explorateur",
+  "Pause": "Mettre en pause",
+  "Resume": "Reprendre",
+  "Click to show all running operations": "Cliquez pour afficher toutes les opérations en cours",
+  "Nothing is running.": "Aucune opération en cours.",
+  "Running operations": "Opérations en cours",
+  "cancelled": "annulé",
+  "what arrived stays – Ctrl+Z takes it back": "ce qui est arrivé reste – Ctrl+Z l’annule"
 }

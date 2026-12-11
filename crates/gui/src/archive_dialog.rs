@@ -10,7 +10,6 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -594,44 +593,6 @@ pub fn sealed_path(archive: &Path) -> PathBuf {
     let mut name = archive.as_os_str().to_os_string();
     name.push(".gpg");
     PathBuf::from(name)
-}
-
-/// A running archive job (packing or unpacking), shown in the status bar.
-pub struct ArchiveJob {
-    /// The archive being written, or the folder being extracted into.
-    pub output: PathBuf,
-    /// Unpacking `output`'s archive (else packing into `output`).
-    pub extracting: Option<PathBuf>,
-    pub progress: Arc<Progress>,
-    pub _task: Task<()>,
-}
-
-impl ArchiveJob {
-    /// How far it is, 0.0 to 1.0.
-    pub fn fraction(&self) -> f32 {
-        let p = &self.progress;
-        (p.bytes_done() as f64 / p.total_bytes().max(1) as f64).clamp(0.0, 1.0) as f32
-    }
-
-    pub fn status(&self) -> String {
-        let p = &self.progress;
-        let (bytes_done, total_bytes) = (p.bytes_done(), p.total_bytes().max(1));
-        if let Some(archive) = &self.extracting {
-            return tr!(
-                "Extracting {name}: {percent}%",
-                name = archive.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                percent = (bytes_done * 100 / total_bytes).min(99)
-            );
-        }
-        trn!(
-            p.total_files(),
-            "Compressing {name}: {percent}% ({done} / {n} file)",
-            "Compressing {name}: {percent}% ({done} / {n} files)",
-            name = self.output.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-            percent = bytes_done * 100 / total_bytes,
-            done = format::count(p.files_done()),
-        )
-    }
 }
 
 /// The filter the archive crate calls per entry.

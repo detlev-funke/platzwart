@@ -154,8 +154,6 @@
   "Past the Trash – this cannot be undone.": "Senza passare dal Cestino – non si può annullare.",
   "Delete for good": "Elimina definitivamente",
   "Nothing shown to delete – what is in it is hidden.": "Niente di visibile da eliminare – il contenuto è nascosto.",
-  "Moving to the Recycle Bin …": "Spostamento nel Cestino …",
-  "Moving to the Trash …": "Spostamento nel Cestino …",
   "Not everything could be deleted: {error}": "Non è stato possibile eliminare tutto: {error}",
   "{n} items deleted for good": "{n} elementi eliminati definitivamente",
   "{n} items deleted for good|one": "{n} elemento eliminato definitivamente",

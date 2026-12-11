@@ -729,17 +729,12 @@ impl Render for Platzwart {
         let restriction = self.search.as_ref().filter(|s| s.from_details).map(|s| s.summary.clone());
         let middle = match (&self.search, &self.message) {
             (Some(active), _) if active.from_details => String::new(),
-            (Some(active), _) => {
-                let progress = active.contents.as_ref().map(|c| c.progress());
-                match progress {
-                    Some((done, total)) => format!("{} {} / {}", active.summary, format::count(done), format::count(total as u64)),
-                    None => active.summary.clone(),
-                }
-            }
+            // How far a search through contents is, its entry tells (see `jobs`).
+            (Some(active), _) => active.summary.clone(),
             (None, Some(message)) => message.to_string(),
             (None, None) => String::new(),
         };
-        let archive = self.archive_jobs.first().map(|job| (job.status(), job.fraction()));
+        let job_entry = self.render_job_entry(cx);
         let last_content_search = self.last_content_search;
         let exclusions_note = self.exclusions.as_ref().map(|_| tr!("Exclusions active"));
 
@@ -777,23 +772,8 @@ impl Render for Platzwart {
                     .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
             }))
             .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(middle))
-            .children(archive.map(|(status, fraction)| {
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .text_color(theme.foreground)
-                    // A bar for the progress, next to the text.
-                    .child(
-                        div()
-                            .w(zoom::scaled(160., cx))
-                            .h(px(6.))
-                            .rounded_sm()
-                            .bg(theme.muted)
-                            .child(div().h_full().rounded_sm().bg(theme.primary).w(relative(fraction))),
-                    )
-                    .child(status)
-                    .child(Button::new("archive-stop").xsmall().label(tr!("Cancel")).on_click(cx.listener(|this, _, _, cx| this.cancel_archives(cx))))
-            }))
+            // The oldest operation running, its buttons; a click lists all.
+            .children(job_entry)
             // The scan summary hides in the tooltip of an info icon; while a scan
             // runs, a short note of it stays visible.
             .children(self.index.read(cx).scanning().map(|elapsed| {

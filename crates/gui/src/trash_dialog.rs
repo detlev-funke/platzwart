@@ -407,10 +407,80 @@ mod tests {
         std::fs::set_permissions(&locked, permissions).unwrap();
         let missing = root.join("gibt-es-nicht");
 
-        let result = crate::shell::erase_all(&[root.join("ordner"), locked.clone(), missing.clone()]);
+        let result = crate::shell::erase_all(&[root.join("ordner"), locked.clone(), missing.clone()], &platzwart_shell::Control::new());
         assert!(!root.join("ordner").exists() && !locked.exists(), "gone, the read-only file too");
         assert!(result.is_err_and(|e| e.contains("gibt-es-nicht")), "what failed is told");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Deleting for good, paused: it counts what goes, then waits and
+    /// deletes nothing. Cancelled then, everything stays and that is no
+    /// error; resumed instead, everything goes, each entry counted.
+    #[test]
+    fn erasing_paused_cancelled_resumed() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("platzwart-erase-pause-{}", std::process::id()));
+        for resume in [false, true] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("ordner/innen")).unwrap();
+            for name in ["ordner/a.txt", "ordner/innen/b.txt", "c.txt"] {
+                std::fs::write(root.join(name), "x").unwrap();
+            }
+            let paths = vec![root.join("ordner"), root.join("c.txt")];
+            let control = Arc::new(platzwart_shell::Control::new());
+            control.pause();
+            let worker = std::thread::spawn({
+                let (paths, control) = (paths.clone(), control.clone());
+                move || crate::shell::erase_all(&paths, &control)
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!worker.is_finished(), "waits");
+            assert_eq!(control.progress(), (0, 5), "five entries to go, none gone");
+            assert!(root.join("ordner/innen/b.txt").exists() && root.join("c.txt").exists());
+            if resume {
+                control.resume();
+            } else {
+                control.cancel();
+            }
+            assert!(worker.join().unwrap().is_ok(), "a stop is no error");
+            if resume {
+                assert!(!root.join("ordner").exists() && !root.join("c.txt").exists(), "all gone");
+                assert_eq!(control.progress(), (5, 5));
+            } else {
+                assert!(root.join("ordner/innen/b.txt").exists() && root.join("c.txt").exists(), "all stays");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The trash a batch at a time: one, then twice as many each time;
+    /// stopped, no batch more – and one that fails does not stop the rest.
+    #[test]
+    fn trash_in_growing_batches() {
+        let paths: Vec<std::path::PathBuf> = (0..20).map(|i| format!("{i}").into()).collect();
+        let control = platzwart_shell::Control::new();
+        let mut sizes = Vec::new();
+        let result = crate::shell::in_batches(&paths, &control, |batch| {
+            sizes.push(batch.len());
+            if sizes.len() == 2 { Err("zwei".into()) } else { Ok(()) }
+        });
+        assert_eq!(sizes, [1, 2, 4, 8, 5]);
+        assert_eq!(result, Err("zwei".into()), "the first failure is told");
+        assert_eq!(control.progress(), (20, 20));
+
+        let control = platzwart_shell::Control::new();
+        let mut sizes = Vec::new();
+        crate::shell::in_batches(&paths, &control, |batch| {
+            sizes.push(batch.len());
+            if sizes.len() == 3 {
+                control.cancel();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sizes, [1, 2, 4], "stopped after the third");
+        assert_eq!(control.progress(), (7, 20));
     }
 
     fn open(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {

@@ -154,8 +154,6 @@
   "Past the Trash – this cannot be undone.": "Am Papierkorb vorbei – das lässt sich nicht rückgängig machen.",
   "Delete for good": "Endgültig löschen",
   "Nothing shown to delete – what is in it is hidden.": "Nichts Sichtbares zu löschen – was darin liegt, ist ausgeblendet.",
-  "Moving to the Recycle Bin …": "Verschiebe in den Papierkorb …",
-  "Moving to the Trash …": "Verschiebe in den Papierkorb …",
   "Not everything could be deleted: {error}": "Nicht alles ließ sich löschen: {error}",
   "{n} items deleted for good": "{n} Elemente endgültig gelöscht",
   "{n} items deleted for good|one": "{n} Element endgültig gelöscht",

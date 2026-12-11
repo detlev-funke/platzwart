@@ -12,6 +12,23 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Pause and cancel what runs in the background.** Deleting, copying,
+  moving, packing, extracting and the search through contents show in
+  the status bar with a bar of how far they are and buttons to pause,
+  resume and cancel; with more than one, the oldest is shown and "+N"
+  tells how many more. A click on it opens a dialog listing them all,
+  one below the other, each with its own buttons. Paused, the work waits
+  at its next stop – between two entries, within big files too when
+  packing, extracting or copying on Linux – without using the processor.
+  Cancelled, what is done stays done: what went to the Recycle Bin is
+  brought back with Ctrl+Z, what was deleted for good stays gone (a
+  folder may be left half empty); a copy or move stopped part way
+  removes the file it was writing, keeps what arrived, and Ctrl+Z takes
+  that back – a move between drives leaves the original of the entry it
+  was working on whole. On Windows moving to the Recycle Bin now stops
+  between entries and shows how far it is; copying and moving stay in
+  Explorer's window, which has its own pause and cancel – the status
+  bar lists them and says so.
 - **A hex view in the preview.** Files with no other preview show their
   bytes instead of "No preview": 16 a row, the offset, the bytes in hex
   in two groups of eight, the same as characters (`·` for what is no

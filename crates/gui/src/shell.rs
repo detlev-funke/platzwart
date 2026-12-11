@@ -6,8 +6,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::App;
+use platzwart_shell::Control;
 
 /// Whether the platform offers an "Open with" chooser: Windows always;
 /// Linux where the desktop portal answers on D-Bus, else the menu item is
@@ -138,43 +140,114 @@ thread_local! {
     static REVEALED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Moves `paths` to the recycle bin (Windows) or the trash (macOS) in one
-/// go – one shell operation, quick also for many entries. Whether each
-/// went, the caller sees on disk.
-pub fn trash_all(paths: &[PathBuf]) -> Result<(), String> {
-    trash::delete_all(paths).map_err(|e| e.to_string())
+/// Moves `paths` to the recycle bin (Windows) or the trash, paused and
+/// stopped through `control`, which tells how far it is. On Windows one
+/// shell operation (quick also for many entries) that stops between the
+/// items it reports; elsewhere a batch at a time. Stopped, what went is
+/// in the bin and the rest stays – no error. Whether each went, the caller
+/// sees on disk.
+pub fn trash_all(paths: &[PathBuf], control: &Arc<Control>) -> Result<(), String> {
+    #[cfg(windows)]
+    return platzwart_shell::recycle(paths, control).map_err(|e| e.to_string());
+    #[cfg(not(windows))]
+    in_batches(paths, control, |batch| trash::delete_all(batch).map_err(|e| e.to_string()))
+}
+
+/// `delete` on `paths` a batch at a time, a stop before each: one entry
+/// first, then twice as many while a batch takes less than a tenth of a
+/// second (the system's trash may cost the same for one as for many).
+/// Goes on past a batch that fails and tells the first failure.
+#[cfg(any(test, not(windows)))]
+pub fn in_batches(paths: &[PathBuf], control: &Control, mut delete: impl FnMut(&[PathBuf]) -> Result<(), String>) -> Result<(), String> {
+    control.add_total(paths.len() as u64);
+    let (mut rest, mut size, mut first) = (paths, 1, None);
+    while !rest.is_empty() && !control.stop_here() {
+        let (batch, after) = rest.split_at(size.min(rest.len()));
+        let started = std::time::Instant::now();
+        if let Err(err) = delete(batch) {
+            first.get_or_insert(err);
+        }
+        control.add_done(batch.len() as u64);
+        if started.elapsed() < std::time::Duration::from_millis(100) {
+            size = (size * 2).min(256);
+        }
+        rest = after;
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// Deletes `paths` for good, past the recycle bin: files (read-only ones
 /// too) and folders with everything in them; links are removed, never
-/// followed. Goes on past what fails and tells the first failure.
-pub fn erase_all(paths: &[PathBuf]) -> Result<(), String> {
+/// followed. Entry by entry, counted first: `control` pauses and stops it
+/// between them and tells how far it is – stopped, what is gone is gone,
+/// a folder may be left half empty. Goes on past what fails and tells the
+/// first failure.
+pub fn erase_all(paths: &[PathBuf], control: &Control) -> Result<(), String> {
+    control.add_total(paths.iter().map(|path| entries(path)).sum());
     let mut first = None;
     for path in paths {
-        if let Err(err) = erase(path) {
+        if let Err(err) = erase(path, control) {
+            if control.is_cancelled() {
+                break;
+            }
             first.get_or_insert_with(|| format!("{}: {err}", path.display()));
         }
     }
     first.map_or(Ok(()), Err)
 }
 
-fn erase(path: &Path) -> io::Result<()> {
+/// How many entries `path` is, itself and all in it (links not followed).
+fn entries(path: &Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => 1 + std::fs::read_dir(path).map_or(0, |list| list.flatten().map(|entry| entries(&entry.path())).sum()),
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+}
+
+fn erase(path: &Path, control: &Control) -> io::Result<()> {
+    if control.stop_here() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
     let kind = std::fs::symlink_metadata(path)?.file_type();
     if kind.is_dir() {
-        return std::fs::remove_dir_all(path);
-    }
-    if kind.is_symlink() {
+        // What is in it first, past what fails; then the folder.
+        let mut first = None;
+        for entry in std::fs::read_dir(path)? {
+            if let Err(err) = entry.and_then(|entry| erase(&entry.path(), control)) {
+                if control.is_cancelled() {
+                    return Err(err);
+                }
+                first.get_or_insert(err);
+            }
+        }
+        if let Some(err) = first {
+            return Err(err);
+        }
+        without_read_only(path, |path| std::fs::remove_dir(path))?;
+    } else if kind.is_symlink() {
         // A link to a folder is removed as a folder on Windows.
-        return std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))?;
+    } else {
+        without_read_only(path, |path| std::fs::remove_file(path))?;
     }
-    match std::fs::remove_file(path) {
+    control.add_done(1);
+    Ok(())
+}
+
+/// `remove` – again without the read-only mark if that is in the way:
+/// allowed to go, as in Explorer.
+fn without_read_only(path: &Path, remove: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    match remove(path) {
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            // Read-only: allowed to go, as in Explorer.
-            let mut permissions = std::fs::metadata(path)?.permissions();
+            let mut permissions = std::fs::symlink_metadata(path)?.permissions();
+            if !permissions.readonly() {
+                return Err(err);
+            }
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
             std::fs::set_permissions(path, permissions)?;
-            std::fs::remove_file(path)
+            remove(path)
         }
         other => other,
     }

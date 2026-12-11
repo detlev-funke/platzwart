@@ -14,6 +14,7 @@ mod esc;
 mod history_menu;
 mod lens;
 mod network;
+mod operations;
 mod own_change;
 #[cfg(windows)]
 mod own_console;

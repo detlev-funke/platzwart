@@ -148,5 +148,21 @@
   "Win+E opens Explorer again once Explorer restarts – sign out and in again.": "Win+E öffnet wieder den Explorer, sobald er neu startet – einmal ab- und wieder anmelden.",
   "Open folders with Platzwart instead of Explorer": "Ordner mit Platzwart statt Explorer öffnen",
   "Win+E opens Platzwart (small helper, starts at sign-in)": "Win+E öffnet Platzwart (kleiner Helfer, startet mit der Anmeldung)",
-  "The beginning all names share, into both fields": "Den gemeinsamen Anfang aller Namen in beide Felder übernehmen"
+  "The beginning all names share, into both fields": "Den gemeinsamen Anfang aller Namen in beide Felder übernehmen",
+  "Deleting {n} items for good": "Lösche {n} Elemente endgültig",
+  "Deleting {n} items for good|one": "Lösche {n} Element endgültig",
+  "Moving {n} items to the Recycle Bin": "Verschiebe {n} Elemente in den Papierkorb",
+  "Moving {n} items to the Recycle Bin|one": "Verschiebe {n} Element in den Papierkorb",
+  "Moving {n} items to the Trash": "Verschiebe {n} Elemente in den Papierkorb",
+  "Moving {n} items to the Trash|one": "Verschiebe {n} Element in den Papierkorb",
+  "Searching contents: {done} / {total} files": "Durchsuche Inhalte: {done} / {total} Dateien",
+  "paused": "angehalten",
+  "Pause and cancel in Explorer's window": "Pause und Abbrechen im Explorer-Fenster",
+  "Pause": "Anhalten",
+  "Resume": "Fortsetzen",
+  "Click to show all running operations": "Klicken, um alle laufenden Vorgänge zu zeigen",
+  "Nothing is running.": "Es läuft nichts.",
+  "Running operations": "Laufende Vorgänge",
+  "cancelled": "abgebrochen",
+  "what arrived stays – Ctrl+Z takes it back": "Angekommenes bleibt – Strg+Z nimmt es zurück"
 }
