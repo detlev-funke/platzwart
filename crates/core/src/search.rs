@@ -7,7 +7,7 @@ pub mod chips;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use rayon::prelude::*;
@@ -642,10 +642,11 @@ pub fn matched_below(tree: &TreeView, hits: &[NodeId]) -> std::collections::Hash
 /// Files larger than this are not searched.
 pub const MAX_CONTENT_SIZE: u64 = 64 * 1024 * 1024;
 
-/// A running content search. Dropping it stops the search.
+/// A running content search. Its [`Control`](platzwart_shell::Control) pauses
+/// and stops it (between files); dropping it stops it too.
 pub struct ContentSearch {
     hits: Receiver<NodeId>,
-    cancelled: Arc<AtomicBool>,
+    control: Arc<platzwart_shell::Control>,
     searched: Arc<AtomicU64>,
     from_memory: Arc<AtomicU64>,
     total: usize,
@@ -656,6 +657,11 @@ impl ContentSearch {
     /// Files read so far, and files to read in total.
     pub fn progress(&self) -> (u64, usize) {
         (self.searched.load(Ordering::Relaxed), self.total)
+    }
+
+    /// Pauses, resumes and stops the reading.
+    pub fn control(&self) -> &Arc<platzwart_shell::Control> {
+        &self.control
     }
 
     /// Files read from the content cache instead of the disk so far.
@@ -680,7 +686,7 @@ impl ContentSearch {
 
 impl Drop for ContentSearch {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.control.cancel();
     }
 }
 
@@ -689,14 +695,18 @@ impl Drop for ContentSearch {
 /// skipped. What is read goes into `cache`, and what the cache holds is not
 /// read again.
 pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query, cache: Arc<ContentCache>) -> ContentSearch {
+    search_steered(files, query, cache, Arc::new(platzwart_shell::Control::new()))
+}
+
+/// [`search_contents`], steered by `control` from the start.
+fn search_steered(files: Vec<(NodeId, PathBuf)>, query: &Query, cache: Arc<ContentCache>, control: Arc<platzwart_shell::Control>) -> ContentSearch {
     let (tx, rx) = mpsc::channel();
-    let cancelled = Arc::new(AtomicBool::new(false));
     let searched = Arc::new(AtomicU64::new(0));
     let from_memory = Arc::new(AtomicU64::new(0));
     let total = files.len();
     let query = query.clone();
 
-    let (stop, count, memory) = (cancelled.clone(), searched.clone(), from_memory.clone());
+    let (stop, count, memory) = (control.clone(), searched.clone(), from_memory.clone());
     std::thread::Builder::new()
         .name("platzwart-search".into())
         .spawn(move || {
@@ -708,7 +718,7 @@ pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query, cache: Arc<
             };
             pool.install(|| {
                 files.into_par_iter().for_each(|(id, path)| {
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.stop_here() {
                         return;
                     }
                     let (found, cached) = file_contains(&path, &query, &cache);
@@ -724,7 +734,7 @@ pub fn search_contents(files: Vec<(NodeId, PathBuf)>, query: &Query, cache: Arc<
         })
         .expect("search thread");
 
-    ContentSearch { hits: rx, cancelled, searched, from_memory, total, done: false }
+    ContentSearch { hits: rx, control, searched, from_memory, total, done: false }
 }
 
 /// Whether the file contains a term, and whether its contents came from the cache.
@@ -1023,6 +1033,48 @@ mod tests {
         let (names, from_memory) = run(files);
         assert_eq!((names, from_memory), (vec!["notes.txt"], 3));
         assert_eq!(cache.stats().files, 3);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Paused, a search through contents reads nothing; cancelled then, it
+    /// ends with what it read – resumed instead, it reads everything.
+    #[test]
+    fn a_content_search_pauses_and_stops() {
+        let root = std::env::temp_dir().join(format!("platzwart-search-pause-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for i in 0..40 {
+            fs::write(root.join(format!("{i}.txt")), "am Montag").unwrap();
+        }
+        let tree = scan(&root).unwrap();
+        let top = tree.node(tree.root()).first_child;
+        let files = files_below(&tree.view(crate::tree::ALL), top, &Exclusions::default());
+        assert_eq!(files.len(), 40);
+        let query = query(&["montag"], |o| o.contents = true);
+        let wait = |search: &mut ContentSearch, found: &mut Vec<NodeId>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !search.drain(found) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        for resume in [false, true] {
+            let control = Arc::new(platzwart_shell::Control::new());
+            control.pause();
+            let mut search = search_steered(files.clone(), &query, Arc::new(ContentCache::new(1 << 20)), control);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut found = Vec::new();
+            assert!(!search.drain(&mut found), "waits");
+            assert_eq!((search.progress().0, found.len()), (0, 0), "nothing read while paused");
+            if resume {
+                search.control().resume();
+            } else {
+                search.control().cancel();
+            }
+            wait(&mut search, &mut found);
+            assert!(search.drain(&mut found), "ended");
+            let expected = if resume { 40 } else { 0 };
+            assert_eq!((search.progress().0, found.len()), (expected, expected as usize));
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
