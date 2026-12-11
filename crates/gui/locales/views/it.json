@@ -243,8 +243,6 @@
   "“{device}” wants to send {n} files ({size}):": "«{device}» vuole inviare {n} file ({size}):",
   "“{device}” wants to send {n} files ({size}):|one": "«{device}» vuole inviare {n} file ({size}):",
   "New host …": "Configura un nuovo host …",
-  "Rendered": "Anteprima",
-  "Source": "Sorgente",
   "Only what the search found": "Solo ciò che ha trovato la ricerca",
   "Date taken": "Data di scatto",
   "Camera": "Fotocamera",
@@ -273,8 +271,6 @@
   "Only the beginning is shown.": "Viene mostrato solo l’inizio.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Questo formato viene passato come oggetto grafico; la sua immagine è in CF_DIB.",
   "only what is shown": "solo il visibile",
-  "Formatted": "Formattato",
-  "Original": "Originale",
   "Preview: read files up to": "Anteprima: leggi i file fino a",
   "Full screen (Space)": "Schermo intero (Spazio)",
   "Into a panel of its own": "In un pannello a sé",
@@ -298,5 +294,12 @@
   "{n} bytes": "{n} byte",
   "{n} bytes|one": "{n} byte",
   "{n} bytes selected": "{n} byte selezionati",
-  "{n} bytes selected|one": "{n} byte selezionato"
+  "{n} bytes selected|one": "{n} byte selezionato",
+  "Text": "Testo",
+  "Bytes (hex)": "Byte (hex)",
+  "Read as another encoding": "Leggi con un’altra codifica",
+  "Binary file: its characters": "File binario: i suoi caratteri",
+  "Wrap lines": "A capo automatico",
+  "Rendered": "Anteprima",
+  "Source": "Sorgente"
 }

@@ -243,8 +243,6 @@
   "“{device}” wants to send {n} files ({size}):": "„{device}“ möchte {n} Dateien senden ({size}):",
   "“{device}” wants to send {n} files ({size}):|one": "„{device}“ möchte {n} Datei senden ({size}):",
   "New host …": "Neuen Host einrichten …",
-  "Rendered": "Ansicht",
-  "Source": "Quelltext",
   "Only what the search found": "Nur, was die Suche gefunden hat",
   "Date taken": "Aufnahmedatum",
   "Camera": "Kamera",
@@ -273,8 +271,6 @@
   "Only the beginning is shown.": "Nur der Anfang wird gezeigt.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Diese Form wird als Zeichenobjekt übergeben; ihr Bild steckt in CF_DIB.",
   "only what is shown": "nur Sichtbares",
-  "Formatted": "Formatiert",
-  "Original": "Original",
   "Preview: read files up to": "Vorschau: Dateien lesen bis",
   "Full screen (Space)": "Vollbild (Leertaste)",
   "Into a panel of its own": "In ein eigenes Panel",
@@ -298,5 +294,12 @@
   "{n} bytes": "{n} Bytes",
   "{n} bytes|one": "{n} Byte",
   "{n} bytes selected": "{n} Bytes ausgewählt",
-  "{n} bytes selected|one": "{n} Byte ausgewählt"
+  "{n} bytes selected|one": "{n} Byte ausgewählt",
+  "Text": "Text",
+  "Bytes (hex)": "Bytes (hex)",
+  "Read as another encoding": "Mit anderer Kodierung lesen",
+  "Binary file: its characters": "Binärdatei: ihre Zeichen",
+  "Wrap lines": "Zeilen umbrechen",
+  "Rendered": "Ansicht",
+  "Source": "Quelltext"
 }

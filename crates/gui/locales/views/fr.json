@@ -243,8 +243,6 @@
   "“{device}” wants to send {n} files ({size}):": "« {device} » veut envoyer {n} fichiers ({size}) :",
   "“{device}” wants to send {n} files ({size}):|one": "« {device} » veut envoyer {n} fichier ({size}) :",
   "New host …": "Configurer un nouvel hôte …",
-  "Rendered": "Rendu",
-  "Source": "Source",
   "Only what the search found": "Seulement ce que la recherche a trouvé",
   "Date taken": "Date de prise de vue",
   "Camera": "Appareil photo",
@@ -273,8 +271,6 @@
   "Only the beginning is shown.": "Seul le début est affiché.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Ce format est transmis comme objet de dessin ; son image se trouve dans CF_DIB.",
   "only what is shown": "seulement le visible",
-  "Formatted": "Mis en forme",
-  "Original": "Original",
   "Preview: read files up to": "Aperçu : lire les fichiers jusqu’à",
   "Full screen (Space)": "Plein écran (Espace)",
   "Into a panel of its own": "Dans un panneau à part",
@@ -298,5 +294,12 @@
   "{n} bytes": "{n} octets",
   "{n} bytes|one": "{n} octet",
   "{n} bytes selected": "{n} octets sélectionnés",
-  "{n} bytes selected|one": "{n} octet sélectionné"
+  "{n} bytes selected|one": "{n} octet sélectionné",
+  "Text": "Texte",
+  "Bytes (hex)": "Octets (hex)",
+  "Read as another encoding": "Lire avec un autre encodage",
+  "Binary file: its characters": "Fichier binaire : ses caractères",
+  "Wrap lines": "Renvoyer à la ligne",
+  "Rendered": "Rendu",
+  "Source": "Source"
 }

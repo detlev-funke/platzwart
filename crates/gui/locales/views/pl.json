@@ -267,8 +267,6 @@
   "“{device}” wants to send {n} files ({size}):|few": "„{device}” chce wysłać {n} pliki ({size}):",
   "“{device}” wants to send {n} files ({size}):|many": "„{device}” chce wysłać {n} plików ({size}):",
   "New host …": "Skonfiguruj nowy host …",
-  "Rendered": "Widok",
-  "Source": "Źródło",
   "Only what the search found": "Tylko to, co znalazło wyszukiwanie",
   "Date taken": "Data wykonania",
   "Camera": "Aparat",
@@ -297,8 +295,6 @@
   "Only the beginning is shown.": "Pokazano tylko początek.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Ten format jest przekazywany jako obiekt graficzny; jego obraz jest w CF_DIB.",
   "only what is shown": "tylko widoczne",
-  "Formatted": "Sformatowany",
-  "Original": "Oryginał",
   "Preview: read files up to": "Podgląd: czytaj pliki do",
   "Full screen (Space)": "Pełny ekran (spacja)",
   "Into a panel of its own": "Do osobnego panelu",
@@ -326,5 +322,12 @@
   "{n} bytes selected": "Zaznaczono {n} bajtów",
   "{n} bytes selected|one": "Zaznaczono {n} bajt",
   "{n} bytes selected|few": "Zaznaczono {n} bajty",
-  "{n} bytes selected|many": "Zaznaczono {n} bajtów"
+  "{n} bytes selected|many": "Zaznaczono {n} bajtów",
+  "Text": "Tekst",
+  "Bytes (hex)": "Bajty (hex)",
+  "Read as another encoding": "Odczytaj w innym kodowaniu",
+  "Binary file: its characters": "Plik binarny: jego znaki",
+  "Wrap lines": "Zawijaj wiersze",
+  "Rendered": "Widok",
+  "Source": "Źródło"
 }

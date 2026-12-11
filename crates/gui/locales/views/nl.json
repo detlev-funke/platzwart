@@ -243,8 +243,6 @@
   "“{device}” wants to send {n} files ({size}):": "‘{device}’ wil {n} bestanden versturen ({size}):",
   "“{device}” wants to send {n} files ({size}):|one": "‘{device}’ wil {n} bestand versturen ({size}):",
   "New host …": "Nieuwe host instellen …",
-  "Rendered": "Weergave",
-  "Source": "Bron",
   "Only what the search found": "Alleen wat de zoekopdracht vond",
   "Date taken": "Opnamedatum",
   "Camera": "Camera",
@@ -273,8 +271,6 @@
   "Only the beginning is shown.": "Alleen het begin wordt getoond.",
   "This form is handed over as a drawing object; its picture is in CF_DIB.": "Deze vorm wordt als tekenobject doorgegeven; de afbeelding staat in CF_DIB.",
   "only what is shown": "alleen het zichtbare",
-  "Formatted": "Opgemaakt",
-  "Original": "Origineel",
   "Preview: read files up to": "Voorbeeld: bestanden lezen tot",
   "Full screen (Space)": "Volledig scherm (spatiebalk)",
   "Into a panel of its own": "In een eigen paneel",
@@ -298,5 +294,12 @@
   "{n} bytes": "{n} bytes",
   "{n} bytes|one": "{n} byte",
   "{n} bytes selected": "{n} bytes geselecteerd",
-  "{n} bytes selected|one": "{n} byte geselecteerd"
+  "{n} bytes selected|one": "{n} byte geselecteerd",
+  "Text": "Tekst",
+  "Bytes (hex)": "Bytes (hex)",
+  "Read as another encoding": "Met een andere codering lezen",
+  "Binary file: its characters": "Binair bestand: de tekens",
+  "Wrap lines": "Regels afbreken",
+  "Rendered": "Weergave",
+  "Source": "Bron"
 }

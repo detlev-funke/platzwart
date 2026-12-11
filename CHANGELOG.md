@@ -23,6 +23,20 @@ in the file properties of `platzwart.exe`.
   the bytes selected as hex, Ctrl+A selects all, Ctrl+G or the field at
   the top goes to an offset typed in hex. The line below tells the
   offset and value of the byte selected, or the range, and the size.
+- **Preview, text or bytes.** Three buttons at the top right of the
+  preview, beside the one for full screen, switch what it shows of a
+  file: its preview (a picture, rendered Markdown, a previewer, an
+  archive's table …), its text – the source of what is rendered, a binary
+  file's characters – or its bytes in hex. The choice stays for the next
+  files shown in that preview; it replaces the switches "Rendered /
+  Source" and "Formatted / Original". Over a previewer's window (PDF,
+  Office) the buttons have a strip of their own: the window used to cover
+  the full-screen button.
+- **Text shows how it is written.** The bar above it tells the encoding
+  – another can be chosen for the file shown (UTF-8, UTF-16, the Windows
+  code pages, ISO 8859, KOI8-R, Shift_JIS, GBK, Big5, EUC-KR, DOS 437
+  and 850) – and how its lines end (CRLF, LF, CR or mixed). A button
+  wraps the lines or not, for the next files too.
 
 ### Changed
 
