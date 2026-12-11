@@ -1,4 +1,5 @@
-//! System file icons (Windows shell; on Linux the icon theme), cached.
+//! System file icons (Windows shell; on Linux the icon theme; on macOS
+//! the Finder's), cached.
 //! Each is fetched on a thread the first time it is wanted – by extension,
 //! the folder's, or one that belongs to one file (exe, lnk, ico, drives …):
 //! the shell may load icon handlers, a file's own is read from disk.
@@ -113,6 +114,10 @@ impl IconCache {
             return Self::path_icon(this, &tree.path(id), cx);
         }
         match node.kind {
+            // An app on macOS is a folder that shows as one, with its icon.
+            NodeKind::Dir if cfg!(target_os = "macos") && platzwart_shell::needs_own_icon(Path::new(tree.name(id))) => {
+                Self::path_icon(this, &tree.path(id), cx).or_else(|| Self::icon(this, Key::Folder(expanded), cx))
+            }
             NodeKind::Dir => Self::icon(this, Key::Folder(expanded), cx),
             NodeKind::Link => None,
             NodeKind::File => {

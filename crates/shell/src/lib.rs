@@ -74,15 +74,17 @@
 //! items, [`copy_files_to_clipboard`]); a cut is marked with a type of
 //! Platzwart's own, which only Platzwart reads – the Finder has no cut.
 //! The clipboard's forms ([`clipboard_formats`]) are the pasteboard's
-//! types by their UTIs.
+//! types by their UTIs. Icons are the Finder's (NSWorkspace), drawn at
+//! twice the size for Retina screens; [`program_name`] is an app's name
+//! from its bundle.
 //!
 //! # Other platforms
 //!
 //! Everything compiles everywhere. What a platform has no backend for (on
 //! Linux: Explorer's menu and preview pane, the registry; on macOS
 //! what the sections above do not name) returns `None`, `false` or an
-//! [`io::ErrorKind::Unsupported`] error, and [`needs_own_icon`] returns
-//! `false`.
+//! [`io::ErrorKind::Unsupported`] error; [`needs_own_icon`] returns `false`
+//! (on macOS it is `true` for apps).
 
 #![warn(missing_docs)]
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -114,6 +116,8 @@ use unsupported as sys;
 mod copy;
 #[cfg(any(test, target_os = "macos"))]
 mod finder;
+#[cfg(any(test, target_os = "macos"))]
+mod rgba;
 mod freedesktop;
 #[cfg(any(test, target_os = "linux"))]
 mod icon_theme;
@@ -269,8 +273,13 @@ const PER_FILE_ICON_EXTENSIONS: &[&str] = &[
 /// `library-ms`) and for drive / share roots such as `C:\`. Pure string check,
 /// no disk access, so it cannot know about directories: callers should use
 /// [`folder_icon`] for ordinary directories and [`icon_for_path`] for special
-/// ones. Always `false` on non-Windows targets.
+/// ones. On macOS true for apps (`.app`, folders that show as one file with
+/// their own icon) and pictures of icons (`.icns`); `false` on other
+/// non-Windows targets.
 pub fn needs_own_icon(path: &Path) -> bool {
+    if cfg!(target_os = "macos") {
+        return path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("icns"));
+    }
     if !cfg!(windows) {
         return false;
     }

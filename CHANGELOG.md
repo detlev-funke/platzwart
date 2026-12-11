@@ -26,6 +26,11 @@ in the file properties of `platzwart.exe`.
   moves only when pasted in Platzwart (the Finder has no cut). The
   clipboard card names the pasteboard's types (`public.png`,
   `public.html` …) and shows their content. Not yet tried on a Mac.
+- **macOS: the Finder's icons.** Files, folders, drives and apps show
+  the icons the Finder shows (drawn sharp for Retina screens) instead of
+  Platzwart's symbols; an app shows its own, also in the programs added
+  to the context menu, which are named as the app names itself. Not yet
+  tried on a Mac.
 
 ### Changed
 
