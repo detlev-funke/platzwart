@@ -1,6 +1,7 @@
 //! Light or dark: chosen in the settings, or following the system (the
 //! default). Remembered between runs. Scrollbars always stay (slightly)
-//! visible, also where Windows hides them until hovered.
+//! visible, also where Windows hides them until hovered; their thumb is
+//! paler until the mouse is on it.
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -84,6 +85,21 @@ fn apply(window: &mut Window, cx: &mut App) {
     if cx.theme().scrollbar_mode != ScrollbarMode::Always {
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
     }
+    soften_scrollbars(cx);
+}
+
+/// How much of its hovered color a scrollbar's thumb keeps at rest.
+const RESTING_THUMB: f32 = 0.55;
+
+/// The thumb at rest: the color it has under the mouse, paler – a
+/// scrollbar draws less of the eye until it is wanted. The theme's own
+/// thumb is nearly as strong at rest as hovered. A fresh theme (light ↔
+/// dark) brings its own colors, so this follows every switch.
+fn soften_scrollbars(cx: &mut App) {
+    let resting = cx.theme().scrollbar_thumb_hover.opacity(RESTING_THUMB);
+    if cx.theme().scrollbar_thumb != resting {
+        Theme::update(cx, |theme| theme.scrollbar_thumb = resting);
+    }
 }
 
 const FILE: &str = "design.txt";
@@ -125,6 +141,38 @@ mod tests {
             assert_eq!(cx.theme().font_size, px(20.));
             // Scrollbars stay visible, whatever the system hides.
             assert_eq!(cx.theme().scrollbar_mode, gpui_kit::component::scroll::ScrollbarMode::Always);
+        })
+        .unwrap();
+    }
+
+    /// At rest a scrollbar's thumb is paler than under the mouse, in light
+    /// and in dark, also after switching; hovered it keeps the theme's own
+    /// color.
+    #[gpui_kit::test]
+    fn the_resting_scrollbar_thumb_is_paler(cx: &mut TestAppContext) {
+        use super::RESTING_THUMB;
+        use gpui_kit::component::{Theme, ThemeMode};
+        cx.update(gpui_kit::init);
+        let window = cx.update(|cx| {
+            let bounds = Bounds { origin: point(px(0.), px(0.)), size: size(px(200.), px(100.)) };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Blank)).expect("test window").0
+        });
+        cx.update_window(window, |_, window, cx| {
+            // The themes' own hovered colors, before anything is changed.
+            let own = |mode: ThemeMode, cx: &mut gpui_kit::App| {
+                Theme::change(mode, None, cx);
+                cx.theme().tokens.scrollbar_thumb_hover.color
+            };
+            let (dark_hover, light_hover) = (own(ThemeMode::Dark, cx), own(ThemeMode::Light, cx));
+            assert!(cx.theme().scrollbar_thumb.a > 0.85, "the theme's own thumb at rest is nearly as strong");
+            for (design, hover) in [(Design::Light, light_hover), (Design::Dark, dark_hover), (Design::Light, light_hover)] {
+                set(design, window, cx);
+                let tokens = cx.theme().tokens;
+                assert_eq!(tokens.scrollbar_thumb_hover.color, hover, "{design:?}: hovered as the theme has it");
+                assert_eq!(tokens.scrollbar_thumb.color, hover.opacity(RESTING_THUMB), "{design:?}: paler at rest");
+                assert!(tokens.scrollbar_thumb.color.a < hover.a, "{design:?}");
+            }
         })
         .unwrap();
     }

@@ -257,6 +257,10 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- **Scrollbars are paler until the mouse is on them:** At rest a
+  scrollbar's thumb is lighter (in dark mode darker) and draws less of
+  the eye; under the mouse and while dragged it has its full color, as
+  before.
 - **Shift+Enter in a dialog is Enter:** It does the button that is marked
   – the main action, or the one marked with ←, → or Tab. Who deletes for
   good with Shift+Del often still holds Shift for the Enter after it;
