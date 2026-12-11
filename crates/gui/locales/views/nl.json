@@ -319,5 +319,19 @@
   "The file is gone.": "Het bestand is weg.",
   "Changed on disk since it was read.": "Gewijzigd op schijf sinds het inlezen.",
   "Save (Ctrl+S)": "Opslaan (Ctrl+S)",
-  "Read-only": "Alleen-lezen"
+  "Read-only": "Alleen-lezen",
+  "mostly zero bytes": "vooral nulbytes",
+  "mostly FF bytes": "vooral FF-bytes",
+  "mostly text (ASCII)": "vooral tekst (ASCII)",
+  "mostly control characters": "vooral stuurtekens",
+  "mostly bytes 80–FE": "vooral bytes 80–FE",
+  "mixed bytes": "gemengde bytes",
+  "not looked at yet": "nog niet bekeken",
+  "Entropy {value} bits/byte": "Entropie {value} bits/byte",
+  "χ² {value}, like random": "χ² {value}, als willekeurig",
+  "χ² {value}": "χ² {value}",
+  "most frequent: {values}": "meest voorkomend: {values}",
+  "sample of {size}": "steekproef van {size}",
+  "Map: samples {percent}": "Kaart: steekproeven {percent}",
+  "Map: {percent}": "Kaart: {percent}"
 }

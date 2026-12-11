@@ -61,6 +61,16 @@ in the file properties of `platzwart.exe`.
   clicks and the bar beside it work as in the hex view; Ctrl+C copies the
   lines selected. A binary file's characters (the "Text" button) are shown
   there too, whole, control characters as dots.
+- **A map of the whole file beside the bytes.** The bar beside the hex
+  view shows each block of the file (at most 4096): on the left its entropy
+  (light: one value over and over, dark: compressed or encrypted), on the
+  right the kind of byte most of it is made of – zero bytes, FF, text,
+  control characters, bytes 80–FE. The pointer on it tells the block's
+  offsets, entropy, χ² (whether it looks random, which tells encrypted
+  from compressed data), its kind and its most frequent values. Worked out
+  on a thread: the start of each block first, then the blocks whole; on a
+  network drive the samples only. A map read is kept for the file as it
+  is and shown again at once.
 - **Text can be edited in the preview.** Text shown as it is (not rendered
   or laid out) can be typed into and saved with Ctrl+S or the button in
   the bar – as it was written: the same encoding, byte order mark and

@@ -91,6 +91,35 @@ pub fn network_drive_servers() -> Vec<String> {
     platform::network_drive_servers()
 }
 
+/// Whether `path` lies on another computer: a UNC path or a network drive
+/// on Windows, a network file system on Linux (GVfs's folder too), a
+/// network volume on macOS. Reading all of a large file there is slow.
+pub fn on_network(path: &Path) -> bool {
+    is_unc(path) || platform::on_network(path)
+}
+
+/// Whether `path` names a share of a computer (`\\server\share\…`, also
+/// as `\\?\UNC\…`) – not a drive's own long form (`\\?\C:\…`) or a device
+/// (`\\.\…`).
+pub fn is_unc(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let text = text.replace('/', "\\");
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return rest.get(..4).is_some_and(|unc| unc.eq_ignore_ascii_case(r"UNC\"));
+    }
+    cfg!(windows) && text.starts_with(r"\\") && !text.starts_with(r"\\.\")
+}
+
+/// Whether `path` lies on a network file system of `mounts` (the mount
+/// with the longest mount point above it).
+pub fn on_network_mount(mounts: &[Mount], path: &Path) -> bool {
+    mounts
+        .iter()
+        .filter(|m| path.starts_with(&m.point))
+        .max_by_key(|m| m.point.as_os_str().len())
+        .is_some_and(|m| NETWORK_FS.contains(&m.fs_type.as_str()))
+}
+
 /// The folders read only when opened: network drives (whole, once opened)
 /// and on Windows and Linux the network (one level at a time; see
 /// [`crate::network`]). The startup scan leaves them out.
@@ -480,6 +509,19 @@ mod platform {
         drives
     }
 
+    /// A drive letter of a network drive (UNC paths: see `is_unc`).
+    pub fn on_network(path: &std::path::Path) -> bool {
+        let text = path.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let root = match text.as_bytes() {
+            [letter, b':', ..] if letter.is_ascii_alphabetic() => format!("{}:\\", char::from(*letter)),
+            _ => return false,
+        };
+        let root_w = wide(&root);
+        // SAFETY: NUL-terminated UTF-16 path that outlives the call.
+        unsafe { GetDriveTypeW(root_w.as_ptr()) == 4 }
+    }
+
     pub fn network_drive_servers() -> Vec<String> {
         crate::network::servers_of(('A'..='Z').filter_map(|letter| remote_name(&format!("{letter}:"))))
     }
@@ -601,6 +643,26 @@ mod platform {
     use std::path::PathBuf;
 
     use super::{DriveInfo, DriveKind};
+
+    /// A network file system (Linux), a network volume (macOS).
+    pub fn on_network(path: &std::path::Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            super::gvfs_dir().is_some_and(|gvfs| path.starts_with(gvfs)) || super::on_network_mount(&mounts(), path)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("/sbin/mount")
+                .output()
+                .map(|out| super::network_mounts(&String::from_utf8_lossy(&out.stdout)).iter().any(|point| path.starts_with(point)))
+                .unwrap_or(false)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = path;
+            false
+        }
+    }
 
     pub fn is_hidden(_: &DirEntry) -> bool {
         false
@@ -725,6 +787,27 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On another computer: shares (also in their long form; on Windows),
+    /// Linux mounts of a network file system – the innermost mount counts.
+    #[test]
+    fn on_another_computer() {
+        assert_eq!(is_unc(Path::new(r"\\nas\daten\bild.png")), cfg!(windows));
+        assert!(is_unc(Path::new(r"\\?\UNC\nas\daten\bild.png")));
+        assert!(!is_unc(Path::new(r"\\?\C:\daten\bild.png")));
+        assert!(!is_unc(Path::new(r"\\.\PhysicalDrive0")));
+        assert!(!is_unc(Path::new(r"C:\daten")) && !is_unc(Path::new("/home/a")));
+        let mounts = mountinfo(
+            "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+             40 22 0:50 / /mnt/nas rw - cifs //nas/daten rw\n\
+             41 40 8:17 / /mnt/nas/lokal rw - ext4 /dev/sdb1 rw\n\
+             42 22 0:51 / /srv/nfs rw - nfs4 nas:/export rw",
+        );
+        let on = |path: &str| on_network_mount(&mounts, Path::new(path));
+        assert!(on("/mnt/nas/bild.png") && on("/srv/nfs/a/b"));
+        assert!(!on("/home/a/bild.png") && !on("/mnt/nas/lokal/bild.png") && !on("/mnt/nasa"));
+        assert!(!on_network(&std::env::temp_dir()), "the temp folder is local");
+    }
 
     /// Linux and macOS: `/` comes first, with its size and what is free
     /// (read only; on Windows the drives have their own test).

@@ -9,19 +9,32 @@
 //! Page Up/Down, Home/End (with Ctrl: the file's start and end) move, with
 //! Shift they select. Ctrl+C copies the bytes selected as hex, Ctrl+A
 //! selects all, Ctrl+G goes to the field for an offset.
+//!
+//! Beside the rows a map of the whole file scrolls through it: on the left
+//! each block's entropy (light: one value over and over, dark: compressed
+//! or encrypted; reversed in a dark theme), on the right the kind of byte
+//! most of the block is made of (zero bytes dark grey, FF light grey, text
+//! green, control characters blue, bytes 80–FE orange). The pointer on it
+//! tells the block's figures in the line below. It is worked out on a
+//! thread: the start of each block first, then the blocks whole – on a
+//! network drive the samples only. Maps read lately are kept, by file,
+//! size and time changed.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
-use platzwart_core::format;
+use platzwart_core::byte_map::{ByteMap, Class, Mapper, Stage};
+use platzwart_core::text::Stamp;
+use platzwart_core::{browse, format};
 
 /// Bytes a row.
 pub const WIDTH: u64 = 16;
@@ -36,6 +49,141 @@ const FONT_SIZE: f32 = 13.0;
 const PAD: f32 = 8.0;
 /// Width of the bar beside the rows that scrolls through the whole file.
 pub const TRACK: f32 = 14.0;
+/// Width of the map beside the hex rows (it scrolls through the file too).
+pub const MAP: f32 = 22.0;
+/// The map's lanes: entropy, then the kind of byte (with a gap).
+const ENTROPY_LANE: Range<f32> = 2.0..13.0;
+const CLASS_LANE: Range<f32> = 15.0..20.0;
+/// The map is worked out in steps of about this long (on a thread).
+const MAP_STEP: Duration = Duration::from_millis(30);
+/// Maps read lately, kept.
+const MAPS_KEPT: usize = 8;
+
+/// Maps read lately (whole, or of a file on the network the samples), by
+/// file and when it was changed: shown again at once.
+static MAPS: Mutex<Vec<(PathBuf, Stamp, Arc<ByteMap>)>> = Mutex::new(Vec::new());
+
+fn cached_map(path: &Path, stamp: Stamp) -> Option<Arc<ByteMap>> {
+    let maps = MAPS.lock().unwrap_or_else(|e| e.into_inner());
+    maps.iter().find(|(p, s, _)| p == path && *s == stamp).map(|(_, _, map)| map.clone())
+}
+
+fn keep_map(path: PathBuf, stamp: Stamp, map: Arc<ByteMap>) {
+    let mut maps = MAPS.lock().unwrap_or_else(|e| e.into_inner());
+    maps.retain(|(p, ..)| *p != path);
+    maps.push((path, stamp, map));
+    if maps.len() > MAPS_KEPT {
+        maps.remove(0);
+    }
+}
+
+/// Entropy's ramp, light to dark (one hue).
+const RAMP: [u32; 13] = [
+    0xcce3fd, 0xb6d5f8, 0x9dc8f7, 0x84b9f3, 0x6aabf1, 0x519ced, 0x338ced, 0x257de0, 0x2370cd, 0x1b64be, 0x1757ac, 0x0f4a96, 0x0e3d7e,
+];
+
+/// The colour of `entropy` (0 to 8 bits): light to dark, in a dark theme
+/// the other way round (little entropy fades into the background).
+pub fn entropy_color(entropy: f32, dark: bool) -> Hsla {
+    let t = (entropy / 8.0).clamp(0.0, 1.0);
+    let t = if dark { 1.0 - t } else { t };
+    let at = t * (RAMP.len() - 1) as f32;
+    let ix = (at.floor() as usize).min(RAMP.len() - 2);
+    let frac = at - ix as f32;
+    let (a, b) = (rgb(RAMP[ix]), rgb(RAMP[ix + 1]));
+    let mix = |x: f32, y: f32| x + (y - x) * frac;
+    Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1.0 }.into()
+}
+
+/// The colour of a kind of byte; none for blocks of no one kind.
+pub fn class_color(class: Class, dark: bool) -> Option<Hsla> {
+    let hex = match (class, dark) {
+        (Class::Mixed, _) => return None,
+        (Class::Zero, false) => 0x4d4d4d,
+        (Class::Zero, true) => 0x6b6b6b,
+        (Class::Ones, false) => 0xb8b8b8,
+        (Class::Ones, true) => 0xd6d6d6,
+        (Class::Text, false) => 0x00b894,
+        (Class::Text, true) => 0x00a888,
+        (Class::Control, false) => 0x257de0,
+        (Class::Control, true) => 0x338ced,
+        (Class::High, false) => 0xf47230,
+        (Class::High, true) => 0xe76624,
+    };
+    Some(rgb(hex).into())
+}
+
+/// What a block of a kind is made of, in words.
+fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::Zero => tr!("mostly zero bytes"),
+        Class::Ones => tr!("mostly FF bytes"),
+        Class::Text => tr!("mostly text (ASCII)"),
+        Class::Control => tr!("mostly control characters"),
+        Class::High => tr!("mostly bytes 80–FE"),
+        Class::Mixed => tr!("mixed bytes"),
+    }
+}
+
+/// What the map shows of the blocks `from..to` (one row of its pixels): the
+/// mean entropy (to 1/16 bit, so that rows alike are painted at once) and
+/// the kind most of them are; `None` for blocks not looked at yet.
+fn map_row(map: &ByteMap, from: usize, to: usize) -> Option<(u16, Class)> {
+    let mut sum = 0.0;
+    let mut known = 0usize;
+    let mut kinds = [0usize; 6];
+    for stats in map.blocks[from..to].iter().flatten() {
+        sum += stats.entropy;
+        known += 1;
+        kinds[stats.class as usize] += 1;
+    }
+    if known == 0 {
+        return None;
+    }
+    let order = [Class::Zero, Class::Ones, Class::Text, Class::Control, Class::High, Class::Mixed];
+    let class = order.into_iter().max_by_key(|c| kinds[*c as usize]).unwrap_or(Class::Mixed);
+    Some((((sum / known as f32) * 16.0).round() as u16, class))
+}
+
+/// Paints the map's lanes into `bounds`, a row of pixels at a time (rows
+/// alike at once).
+fn paint_map(bounds: Bounds<Pixels>, map: &ByteMap, dark: bool, window: &mut Window) {
+    let count = map.blocks.len();
+    let rows = f32::from(bounds.size.height).floor() as usize;
+    if count == 0 || rows == 0 {
+        return;
+    }
+    let lane = |x: &Range<f32>, from: usize, to: usize| {
+        Bounds::from_corners(
+            point(bounds.origin.x + px(x.start), bounds.origin.y + px(from as f32)),
+            point(bounds.origin.x + px(x.end), bounds.origin.y + px(to as f32)),
+        )
+    };
+    let mut run: Option<(usize, Option<(u16, Class)>)> = None;
+    let paint = |from: usize, to: usize, row: Option<(u16, Class)>, window: &mut Window| {
+        let Some((entropy, class)) = row else { return };
+        window.paint_quad(fill(lane(&ENTROPY_LANE, from, to), entropy_color(f32::from(entropy) / 16.0, dark)));
+        if let Some(color) = class_color(class, dark) {
+            window.paint_quad(fill(lane(&CLASS_LANE, from, to), color));
+        }
+    };
+    for y in 0..rows {
+        let from = (y * count / rows).min(count - 1);
+        let to = ((y + 1) * count / rows).clamp(from + 1, count);
+        let row = map_row(map, from, to);
+        match run {
+            Some((_, last)) if last == row => {}
+            Some((start, last)) => {
+                paint(start, y, last, window);
+                run = Some((y, row));
+            }
+            None => run = Some((y, row)),
+        }
+    }
+    if let Some((start, last)) = run {
+        paint(start, rows, last, window);
+    }
+}
 
 /// Where a row's parts are, in characters of the monospace font: the
 /// offset (`digits` wide), two spaces, the bytes in hex (`XX `, one more
@@ -207,6 +355,12 @@ pub struct HexView {
     goto: Entity<InputState>,
     goto_failed: Option<String>,
     copying: Option<Task<()>>,
+    /// The map of the whole file, as far as worked out.
+    map: Option<Arc<ByteMap>>,
+    map_stage: Stage,
+    /// The block of the map under the pointer.
+    hover: Option<usize>,
+    _map: Task<()>,
     _goto: Subscription,
 }
 
@@ -222,6 +376,7 @@ impl HexView {
                 }
             }
         });
+        let map = Self::work_out_map(path.clone(), cx);
         Self {
             path,
             len,
@@ -243,8 +398,138 @@ impl HexView {
             goto,
             goto_failed: None,
             copying: None,
+            map: None,
+            map_stage: Stage::Samples(0),
+            hover: None,
+            _map: map,
             _goto: subscription,
         }
+    }
+
+    /// Works the map of the file out on a thread, a step at a time – or
+    /// takes the one kept, if the file is unchanged.
+    fn work_out_map(path: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let background = cx.background_executor().clone();
+            let opened = background
+                .spawn({
+                    let path = path.clone();
+                    async move {
+                        let stamp = Stamp::of(&path).ok();
+                        if let Some(map) = stamp.and_then(|stamp| cached_map(&path, stamp)) {
+                            return Ok(Err(map));
+                        }
+                        Mapper::open(&path, !browse::on_network(&path)).map(|mapper| Ok((mapper, stamp)))
+                    }
+                })
+                .await;
+            let (mut mapper, stamp) = match opened {
+                Ok(Ok(fresh)) => fresh,
+                Ok(Err(kept)) => {
+                    this.update(cx, |this, cx| {
+                        this.map = Some(kept);
+                        this.map_stage = Stage::Done;
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                // Reading the rows tells what went wrong.
+                Err(_) => {
+                    this.update(cx, |this, _| this.map_stage = Stage::Done).ok();
+                    return;
+                }
+            };
+            let empty = Arc::new(mapper.map());
+            let stage = mapper.stage();
+            if this.update(cx, |this, _| (this.map, this.map_stage) = (Some(empty), stage)).is_err() {
+                return;
+            }
+            let mut failed = false;
+            while mapper.stage() != Stage::Done && !failed {
+                let (back, found) = background
+                    .spawn(async move {
+                        let found = mapper.step(MAP_STEP);
+                        (mapper, found)
+                    })
+                    .await;
+                mapper = back;
+                let stage = mapper.stage();
+                let shown = this.update(cx, |this, cx| {
+                    match found {
+                        Ok(found) => {
+                            let map = Arc::make_mut(this.map.get_or_insert_default());
+                            for (ix, stats) in found {
+                                if let Some(block) = map.blocks.get_mut(ix) {
+                                    *block = Some(stats);
+                                }
+                            }
+                            this.map_stage = stage;
+                        }
+                        Err(_) => {
+                            failed = true;
+                            this.map_stage = Stage::Done;
+                        }
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            if !failed {
+                this.update(cx, |this, _| {
+                    if let (Some(map), Some(stamp)) = (&this.map, stamp) {
+                        keep_map(path, stamp, map.clone());
+                    }
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// The map as far as worked out (tests).
+    #[cfg(test)]
+    pub fn byte_map(&self) -> Option<&ByteMap> {
+        self.map.as_deref().filter(|_| self.map_stage == Stage::Done)
+    }
+
+    /// The pointer over the map at `position`: its block is told below.
+    fn hover_map(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(track), Some(map)) = (self.track.get(), &self.map) else { return };
+        let height = f32::from(track.size.height).max(1.);
+        let share = f64::from(f32::from(position.y - track.origin.y) / height);
+        let hover = map.at(share);
+        if hover != self.hover {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
+    /// What the line below says of block `ix` of the map: where it is, its
+    /// entropy and χ², its kind, its most frequent values.
+    fn map_status(&self, map: &ByteMap, ix: usize) -> String {
+        let range = map.range(ix);
+        let mut parts = vec![format!("0x{:X}–0x{:X}", range.start, range.end.saturating_sub(1))];
+        match map.blocks.get(ix).copied().flatten() {
+            None => parts.push(tr!("not looked at yet").to_string()),
+            Some(stats) => {
+                parts.push(tr!("Entropy {value} bits/byte", value = format::fixed(f64::from(stats.entropy), 2)));
+                let chi = format::count(stats.chi_square.round() as u64);
+                parts.push(match stats.random_like() {
+                    Some(true) => tr!("χ² {value}, like random", value = chi),
+                    _ => tr!("χ² {value}", value = chi),
+                });
+                parts.push(class_name(stats.class).to_string());
+                let top: Vec<String> =
+                    stats.top.iter().flatten().map(|(value, share)| format!("{value:02X} ({})", format::percent(f64::from(*share)))).collect();
+                parts.push(tr!("most frequent: {values}", values = top.join(", ")));
+                if stats.sampled {
+                    parts.push(tr!("sample of {size}", size = format::bytes(stats.bytes)));
+                }
+            }
+        }
+        parts.join(" · ")
     }
 
     /// The field for an offset (drawn in the preview's bar).
@@ -511,6 +796,9 @@ impl HexView {
         if let Some(error) = &self.error {
             return error.clone();
         }
+        if let (Some(ix), Some(map)) = (self.hover, &self.map) {
+            return self.map_status(map, ix);
+        }
         if let Some(text) = &self.goto_failed {
             return tr!("Not an offset: {text}", text = text);
         }
@@ -526,7 +814,15 @@ impl HexView {
         } else {
             format!("0x{:X}–0x{:X} · {}", range.start, range.end - 1, trn!(count, "{n} byte selected", "{n} bytes selected"))
         };
-        format!("{at} · {}", trn!(self.len, "{n} byte", "{n} bytes"))
+        let size = trn!(self.len, "{n} byte", "{n} bytes");
+        let count = self.map.as_ref().map_or(0, |map| map.blocks.len()).max(1) as f64;
+        match self.map_stage {
+            Stage::Samples(done) if self.map.is_some() => {
+                format!("{at} · {size} · {}", tr!("Map: samples {percent}", percent = format::percent(done as f64 / count)))
+            }
+            Stage::Whole(done) => format!("{at} · {size} · {}", tr!("Map: {percent}", percent = format::percent(done as f64 / count))),
+            _ => format!("{at} · {size}"),
+        }
     }
 }
 
@@ -623,17 +919,19 @@ impl Render for HexView {
                 .size_full(),
             );
 
-        // The bar: where the rows shown are in the whole file.
+        // The map: the whole file, and where the rows shown are in it.
         let total = self.rows() as f64;
         let thumb_top = (self.first as f64 / total) as f32;
         let thumb_height = ((self.fit as f64 / total) as f32).min(1.);
         let track = self.track.clone();
+        let map = self.map.clone();
+        let dark = theme.is_dark();
         let track_view = div()
             .id("hex-track")
             .debug_selector(|| "hex-track".into())
             .relative()
             .flex_shrink_0()
-            .w(px(TRACK))
+            .w(px(MAP))
             .h_full()
             .bg(theme.muted.opacity(0.5))
             .on_mouse_down(
@@ -643,19 +941,38 @@ impl Render for HexView {
                     this.track_to(event.position, cx);
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.hover_map(event.position, cx)))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| track.set(Some(bounds)),
+                    move |bounds, _, window, _| {
+                        if let Some(map) = map {
+                            paint_map(bounds, &map, dark, window);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(
                 div()
                     .absolute()
-                    .left(px(2.))
-                    .right(px(2.))
+                    .left_0()
+                    .right_0()
                     .top(relative(thumb_top))
                     .h(relative(thumb_height))
-                    .min_h(px(8.))
+                    .min_h(px(6.))
+                    .border_1()
                     .rounded_sm()
-                    .bg(theme.muted_foreground.opacity(0.6)),
-            )
-            .child(
-                canvas(move |bounds, _, _| track.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+                    .border_color(theme.foreground.opacity(0.7))
+                    .bg(theme.foreground.opacity(0.1)),
             );
 
         v_flex()
@@ -694,7 +1011,9 @@ impl Render for HexView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` would come along and stand in for the standard one.
-    use super::{Layout, Part, hex_string, parse_offset, row_text};
+    use super::{Layout, Part, RAMP, class_color, entropy_color, hex_string, map_row, parse_offset, row_text};
+    use gpui_kit::{Hsla, rgb};
+    use platzwart_core::byte_map::{ByteMap, Class, Histogram};
 
     /// Offsets with 8 digits up to 4 GiB, then more; bytes found by their
     /// column on both sides.
@@ -749,5 +1068,111 @@ mod tests {
         assert_eq!(parse_offset(""), None);
         assert_eq!(parse_offset("xyz"), None);
         assert_eq!(hex_string(&[0x48, 0x00, 0xFF]), "48 00 FF");
+    }
+
+    /// Entropy light to dark (in a dark theme dark to light), one hue; the
+    /// kinds of byte their own colours, none for mixed blocks.
+    #[test]
+    fn colors_of_the_map() {
+        let at = |hex: u32| -> Hsla { rgb(hex).into() };
+        assert_eq!(entropy_color(0.0, false), at(RAMP[0]));
+        assert_eq!(entropy_color(8.0, false), at(RAMP[12]));
+        assert_eq!(entropy_color(0.0, true), at(RAMP[12]));
+        assert_eq!(entropy_color(8.0, true), at(RAMP[0]));
+        let (low, mid, high) = (entropy_color(2.0, false), entropy_color(4.0, false), entropy_color(6.0, false));
+        assert!(low.l > mid.l && mid.l > high.l, "darker with more entropy");
+        assert_eq!(class_color(Class::Mixed, false), None);
+        let kinds = [Class::Zero, Class::Ones, Class::Text, Class::Control, Class::High];
+        for dark in [false, true] {
+            let colors: Vec<Hsla> = kinds.iter().map(|k| class_color(*k, dark).unwrap()).collect();
+            for (i, a) in colors.iter().enumerate() {
+                assert!(colors[i + 1..].iter().all(|b| a != b), "each kind its own colour");
+            }
+        }
+    }
+
+    /// A row of the map's pixels: the mean entropy of its blocks (to 1/16
+    /// bit) and the kind most of them are; nothing for blocks not looked at.
+    #[test]
+    fn rows_of_the_map() {
+        let stats = |bytes: &[u8]| {
+            let mut h = Histogram::default();
+            h.add(bytes);
+            Some(h.stats(false))
+        };
+        let mut map = ByteMap::new(4 * 4096);
+        map.blocks = vec![stats(&[0; 64]), stats(&[0; 64]), stats(&[0, 1]), None];
+        assert_eq!(map_row(&map, 0, 3), Some((5, Class::Zero)), "1 bit in 3 blocks");
+        assert_eq!(map_row(&map, 2, 4), Some((16, Class::Mixed)));
+        assert_eq!(map_row(&map, 3, 4), None);
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::{HexView, cached_map};
+    use gpui_kit::{AppContext as _, Modifiers, TestAppContext, point, px, size};
+    use platzwart_core::byte_map::Class;
+    use platzwart_core::text::Stamp;
+
+    /// Zero bytes, then noise, then text: the map shows each – and the
+    /// pointer over it tells the block below the rows; taken away, the
+    /// line tells the selection again. The map is kept for the file as it
+    /// is, not once it is changed.
+    #[gpui_kit::test]
+    fn a_map_of_the_whole_file(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("platzwart-hex-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drei.platzwart-bin");
+        let mut x = 99u64;
+        let mut bytes = vec![0u8; 64 * 1024];
+        bytes.extend((0..64 * 1024).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        }));
+        bytes.extend("Eine Zeile Text.\n".repeat(4096).as_bytes()[..64 * 1024].iter());
+        std::fs::write(&file, &bytes).unwrap();
+        cx.update(gpui_kit::init);
+        let len = bytes.len() as u64;
+        let (view, cx) = cx.add_window_view(|window, cx| HexView::new(file.clone(), len, window, cx));
+        cx.simulate_resize(size(px(700.), px(480.)));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let map = v.byte_map().expect("worked out");
+            assert_eq!(map.blocks.len(), 48);
+            let at = |ix: usize| map.blocks[ix].expect("every block");
+            assert_eq!((at(0).class, at(15).entropy), (Class::Zero, 0.0));
+            assert_eq!((at(24).random_like(), at(24).sampled), (Some(true), false));
+            assert_eq!(at(40).class, Class::Text);
+            assert!(v.status().starts_with("Offset 0x0"), "{}", v.status());
+        });
+
+        let track = cx.debug_bounds("hex-track").expect("the map");
+        let over = |share: f32| track.origin + point(track.size.width / 2., track.size.height * share);
+        cx.simulate_mouse_move(over(0.85), None, Modifiers::none());
+        let status = view.read_with(cx, |v, _| v.status());
+        assert!(status.starts_with("0x28000–0x28FFF") && status.contains("mostly text (ASCII)") && status.contains("Entropy"), "{status}");
+        cx.simulate_mouse_move(over(0.5), None, Modifiers::none());
+        let status = view.read_with(cx, |v, _| v.status());
+        assert!(status.contains("like random") && status.contains("bits/byte"), "{status}");
+        cx.simulate_mouse_move(over(0.1), None, Modifiers::none());
+        let status = view.read_with(cx, |v, _| v.status());
+        assert!(status.contains("mostly zero bytes") && status.contains("00 (100.0 %)"), "{status}");
+        let rows = cx.debug_bounds("hex-rows").unwrap();
+        cx.simulate_mouse_move(rows.center(), None, Modifiers::none());
+        assert!(view.read_with(cx, |v, _| v.status()).starts_with("Offset"));
+
+        // Kept, for the file as it is.
+        let stamp = Stamp::of(&file).unwrap();
+        let kept = cached_map(&file, stamp).expect("kept");
+        assert_eq!(Some(&*kept), view.read_with(cx, |v, _| v.byte_map().cloned()).as_ref());
+        let again = cx.update(|window, cx| cx.new(|cx| HexView::new(file.clone(), len, window, cx)));
+        cx.run_until_parked();
+        assert!(again.read_with(cx, |v, _| v.map.as_ref().is_some_and(|map| std::sync::Arc::ptr_eq(map, &kept))), "the one kept");
+        std::fs::write(&file, b"anders").unwrap();
+        assert!(cached_map(&file, Stamp::of(&file).unwrap()).is_none(), "not for the file changed");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
