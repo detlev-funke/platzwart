@@ -29,5 +29,7 @@ codegen-units = 1
 [profile.dev.package.platzwart-core]
 opt-level = 2
 
+# Only the tests build the GUI in dev; Platzwart runs from release builds.
+# Optimizing it here cost about 40 s per rebuild and made no test faster.
 [profile.dev.package.platzwart]
-opt-level = 1
+opt-level = 0

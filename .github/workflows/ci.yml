@@ -19,6 +19,9 @@ env:
 
 jobs:
   test:
+    # A run that hangs stops here, not after GitHub's six hours. The slowest
+    # job so far, without a cache, took about half an hour.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +43,11 @@ jobs:
             libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Rust as pinned in rust-toolchain.toml
         run: rustup toolchain install
+      # Saved also when a job fails: otherwise a job that is red every time
+      # builds all the dependencies from scratch every time.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Every crate's tests, also after one failed: all failures at once.

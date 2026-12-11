@@ -147,6 +147,12 @@ in the file properties of `platzwart.exe`.
   more than 1 % control characters in its first 8 KiB counts as binary
   data, as one with a NUL byte there did already.
 
+- **Faster checks.** The checks on GitHub keep the dependencies they built
+  after a run that failed too, so a check that stays red no longer builds
+  them all again every time, and one that hangs ends after an hour. The
+  tests build the GUI without optimizing it: about 40 s less for each
+  rebuild, and the tests run as fast as before.
+
 ### Fixed
 
 - **Photos no longer stay unread while a list sorts by them:** A photo
