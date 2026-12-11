@@ -37,17 +37,32 @@ jobs:
           persist-credentials: false
       - name: Build dependencies
         if: runner.os == 'Linux'
+        # Only Ubuntu's own archive is needed. A source the runner brings
+        # besides (packages.microsoft.com once answered 403) must not stop
+        # the check: install takes what update could fetch, and fails itself
+        # if that is not enough.
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "::warning::apt-get update failed in part"
           sudo apt-get install -y --no-install-recommends pkg-config \
             libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Rust as pinned in rust-toolchain.toml
         run: rustup toolchain install
+      # rust-cache's own key takes only the dependencies from Cargo.toml,
+      # not the profiles: after a change there it restored what was built
+      # with the old ones, built everything anew and kept the old cache as
+      # "up to date" – in every run. So the profiles go into the key.
+      - name: Profiles for the cache key
+        id: profiles
+        shell: bash
+        run: |
+          hash=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | tr -d '\r' | git hash-object --stdin | cut -c1-12)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       # Saved also when a job fails: otherwise a job that is red every time
       # builds all the dependencies from scratch every time.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          key: profiles-${{ steps.profiles.outputs.hash }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Every crate's tests, also after one failed: all failures at once.

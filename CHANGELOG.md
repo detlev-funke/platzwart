@@ -149,7 +149,8 @@ in the file properties of `platzwart.exe`.
 
 - **Faster checks.** The checks on GitHub keep the dependencies they built
   after a run that failed too, so a check that stays red no longer builds
-  them all again every time, and one that hangs ends after an hour. The
+  them all again every time, and build them anew when the build settings
+  change, not in every run after; one that hangs ends after an hour. The
   tests build Platzwart's own crates without optimizing them and with
   line numbers as their only debug information, the dependencies with
   none: after a small change in the GUI its tests are built again in
@@ -177,6 +178,12 @@ in the file properties of `platzwart.exe`.
   the file ahead of their work: zstd gets a file larger than it can take
   at once, and a try in which the pause came after everything was taken
   is made again.
+
+- **The checks on Windows and Linux:** The test of pausing an archive
+  waits until what was on its way when the pause came has arrived – a
+  chunk being compressed, slowly on a busy machine – instead of 150 ms.
+  On Linux the checks no longer stop when a package source the runner
+  brings besides Ubuntu's fails (packages.microsoft.com answered 403).
 
 ## [2026.1211.1752] – 2026-12-11
 

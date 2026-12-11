@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use platzwart_archive::{
     ArchiveError, ArchiveSpec, Filter, Format, Phase, Progress, Summary, common_base, create,
@@ -146,6 +146,22 @@ fn run(spec: &ArchiveSpec, filter: Option<&Filter>) -> Summary {
     assert_eq!(summary.bytes_out, fs::metadata(&spec.output).unwrap().len());
     assert_no_part_files(spec.output.parent().unwrap());
     summary
+}
+
+/// The bytes counted and the archive's size once neither has changed for
+/// 300 ms: what was on its way when a pause came – a chunk being compressed,
+/// slowly on a busy machine – has arrived. At most 10 s.
+fn settled(progress: &Progress, output: &Path) -> (u64, Option<u64>) {
+    let sample = || (progress.bytes_done(), fs::metadata(output).map(|m| m.len()).ok());
+    let (start, mut last, mut since) = (Instant::now(), sample(), Instant::now());
+    while since.elapsed() < Duration::from_millis(300) && start.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(10));
+        let now = sample();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+    last
 }
 
 fn assert_no_part_files(dir: &Path) {
@@ -645,8 +661,7 @@ fn paused_while_writing_then_cancelled() {
             }
             progress.pause();
             // What was on its way when it paused arrives; then nothing more.
-            thread::sleep(Duration::from_millis(150));
-            let (bytes, written) = (progress.bytes_done(), fs::metadata(&spec.output).map(|m| m.len()).ok());
+            let (bytes, written) = settled(&progress, &spec.output);
             thread::sleep(Duration::from_millis(300));
             assert!(!worker.is_finished(), "{format} {level}: waits");
             assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
