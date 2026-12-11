@@ -10,6 +10,15 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+## [2026.1211.1752] – 2026-12-11
+
+The packages of 2026.1211.1705 were never published – its Mac disk
+image failed to build. This version brings all of it (see its entry in
+CHANGELOG.md: more than one preview with pins, dragging with the right
+mouse button, the overwrite dialog for extracting, logins for network
+shares, copying and moving on macOS, quieter scrollbars) and these
+fixes.
+
 ### Fixed
 
 - **The checks and the Mac package of 2026.1211.1705:** on Linux and
@@ -19,6 +28,15 @@ in the file properties of `platzwart.exe`.
   image failed with "No space left on device" – hdiutil guessed its size
   too small. It is now given the size: the content's, a fifth more and
   20 MB.
+
+### Known limitations
+
+- **macOS:** Not yet tried on a Mac. Still missing there: system icons,
+  the file clipboard (copying and cutting files to paste them), the
+  properties dialog, preview handlers and thumbnails, the Explorer
+  context menu and restoring from the Trash.
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5.
 
 ## [2026.1211.1705] – 2026-12-11
 
