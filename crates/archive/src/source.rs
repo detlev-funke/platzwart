@@ -129,7 +129,7 @@ pub(crate) fn copy(
     progress: &Progress,
 ) -> Result<(), CopyError> {
     while *copied < limit {
-        if progress.is_cancelled() {
+        if progress.halt() {
             return Err(CopyError::Cancelled);
         }
         let buf = match src.fill_buf() {
@@ -188,7 +188,7 @@ impl<'a, R: Read> Tracked<'a, R> {
 
 impl<R: Read> Read for Tracked<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.progress.is_cancelled() {
+        if self.progress.halt() {
             return Err(io::Error::other("Archiving cancelled"));
         }
         if !self.started {

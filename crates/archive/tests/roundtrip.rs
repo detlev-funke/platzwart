@@ -573,6 +573,74 @@ fn cancel_during_write_deletes_partial_output() {
 }
 
 /// Large enough for several LZMA2 chunks, so 7z compresses it with multiple threads.
+/// Paused from the start, nothing is read or written; resumed, the archive
+/// comes whole – in every format.
+#[test]
+fn paused_waits_and_resumed_finishes() {
+    let tree = Tree::new();
+    for format in Format::ALL {
+        let spec = spec(&tree, format, format.default_level(), tree.root().to_owned(), vec![tree.src()]);
+        let progress = Arc::new(Progress::new());
+        progress.pause();
+        let worker = {
+            let (spec, progress) = (spec.clone(), Arc::clone(&progress));
+            thread::spawn(move || create(&spec, None, &progress))
+        };
+        thread::sleep(Duration::from_millis(200));
+        assert!(!worker.is_finished(), "{format}: waits");
+        assert_eq!((progress.total_files(), progress.files_done()), (0, 0), "{format}: nothing read yet");
+        progress.resume();
+        let summary = worker.join().unwrap().unwrap();
+        assert_eq!(summary.files, progress.total_files(), "{format}");
+        assert!(spec.output.exists(), "{format}");
+    }
+}
+
+/// Paused while writing, the archive does not grow; cancelled then, the
+/// part written goes – in every format, 7z with several threads too.
+#[test]
+fn paused_while_writing_then_cancelled() {
+    let tree = Tree::new();
+    let mut data = Vec::with_capacity(16 << 20);
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    while data.len() < 16 << 20 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.extend_from_slice(&x.to_le_bytes());
+    }
+    let huge = tree.src().join("huge.bin");
+    fs::write(&huge, &data).unwrap();
+    drop(data);
+    let mut cases: Vec<(Format, u32)> = Format::ALL.iter().map(|f| (*f, *f.level_range().end())).collect();
+    cases.push((Format::SevenZ, 3));
+    for (format, level) in cases {
+        let spec = spec(&tree, format, level, tree.src(), vec![huge.clone()]);
+        let progress = Arc::new(Progress::new());
+        let worker = {
+            let (spec, progress) = (spec.clone(), Arc::clone(&progress));
+            thread::spawn(move || create(&spec, None, &progress))
+        };
+        while progress.bytes_done() == 0 && !worker.is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        progress.pause();
+        // What was on its way when it paused arrives; then nothing more.
+        thread::sleep(Duration::from_millis(150));
+        let (bytes, written) = (progress.bytes_done(), fs::metadata(&spec.output).map(|m| m.len()).ok());
+        thread::sleep(Duration::from_millis(300));
+        assert!(!worker.is_finished(), "{format} {level}: waits");
+        assert!(bytes < 16 << 20, "{format} {level}: paused part way");
+        assert_eq!(progress.bytes_done(), bytes, "{format} {level}: nothing read while paused");
+        assert_eq!(fs::metadata(&spec.output).map(|m| m.len()).ok(), written, "{format} {level}: nothing written while paused");
+        progress.cancel();
+        let result = worker.join().unwrap();
+        assert!(matches!(result, Err(ArchiveError::Cancelled)), "{format} {level}: {result:?}");
+        assert!(!spec.output.exists(), "{format} {level}");
+        assert_no_part_files(&tree.out_dir());
+    }
+}
+
 #[test]
 fn sevenz_multithreaded_large_file() {
     let tree = Tree::new();
