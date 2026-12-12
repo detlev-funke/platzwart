@@ -2445,13 +2445,11 @@ fn tree_menu(view: Entity<FolderTree>, menu: PopupMenu, window: &mut Window, cx:
 }
 
 /// The options of "Recently changed": in its menu (the gear) and when it
-/// is right-clicked. `panel`: whether the Changes panel is open.
+/// is right-clicked. `panel`: whether the Changes panel is open. (System
+/// files never show here; only the panel may show them.)
 fn changes_menu(menu: PopupMenu, tree: WeakEntity<FolderTree>, panel: bool, options: crate::changes::Options) -> PopupMenu {
     let own = tree.clone();
-    menu.item(PopupMenuItem::new(tr!("Exclude system files")).checked(options.system).on_click(move |_, _, cx| {
-        crate::changes::set_options(crate::changes::Options { system: !options.system, ..options }, cx);
-    }))
-    .item(PopupMenuItem::new(tr!("Custom filter …")).checked(options.own).on_click(move |_, _, cx| {
+    menu.item(PopupMenuItem::new(tr!("Custom filter …")).checked(options.own).on_click(move |_, _, cx| {
         own.update(cx, |_, cx| cx.emit(FolderEvent::OwnFilter(!options.own))).ok();
     }))
     .item(PopupMenuItem::new(tr!("Show rate")).checked(options.rate).on_click(move |_, _, cx| {

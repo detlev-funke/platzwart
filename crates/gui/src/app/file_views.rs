@@ -170,8 +170,21 @@ impl Platzwart {
         preview.update(cx, |p, cx| p.set_fullscreen(true, window, cx));
     }
 
+    /// A file chosen in the Changes panel: into the preview and the details,
+    /// until the list's selection changes.
+    pub(super) fn choose_changed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        self.changes_chosen = Some((path, selection));
+        self.update_details(cx);
+    }
+
     pub(super) fn update_details(&mut self, cx: &mut Context<Self>) {
         let selection = self.table().map(|t| t.read(cx).delegate().selection()).unwrap_or_default();
+        match self.changes_chosen.clone() {
+            Some((path, listed)) if listed == selection => return self.show_chosen(&path, cx),
+            Some(_) => self.changes_chosen = None,
+            None => {}
+        }
         let current = self.current;
         // The preview shows the file under the cursor (or the first selected).
         let (path, is_dir, ahead) = match (&self.tree, self.table()) {
@@ -199,6 +212,24 @@ impl Platzwart {
             preview.update(cx, |p, cx| {
                 p.show(path, is_dir, cx);
                 p.set_ahead(ahead, cx);
+            });
+        }
+    }
+
+    /// The file chosen among the changes in the preview, and in the details
+    /// where the tree knows it.
+    fn show_chosen(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let found = self.tree.as_ref().and_then(|tree| {
+            let tree = tree.borrow();
+            tree.find_path(path).map(|node| (node, tree.node(node).parent))
+        });
+        if let Some((node, folder)) = found {
+            self.details.update(cx, |d, cx| d.show(vec![node], folder, cx));
+        }
+        if let Some(preview) = self.preview_target(cx) {
+            preview.update(cx, |p, cx| {
+                p.show(Some(path.to_path_buf()), false, cx);
+                p.set_ahead(Vec::new(), cx);
             });
         }
     }

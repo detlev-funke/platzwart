@@ -245,3 +245,31 @@ fn unsaved_text_asks_before_closing(cx: &mut TestAppContext) {
     assert!(app.update_in(cx, |app, window, cx| app.all_saved(window, cx)), "nothing left to ask for");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A file chosen in the Changes panel goes into the preview and the
+/// details – also when the list's details are brought up to date again
+/// (the tree changing, a tick) – until the list's selection changes: then
+/// the list's file again.
+#[gpui_kit::test]
+fn a_file_chosen_among_the_changes_is_previewed(cx: &mut TestAppContext) {
+    use crate::changes_panel::ChangesEvent;
+    let (app, mut cx, [a, b, c]) = app_with_preview(cx, "previews-changes");
+    let cx = &mut cx;
+    select(&app, a, cx);
+    assert_eq!(shown(&app, cx), names(&["a.txt"]));
+    let details = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.details.read(cx).nodes().to_vec());
+    let path = app.read_with(cx, |app, _| app.tree.as_ref().unwrap().borrow().path(b));
+    app.update(cx, |app, cx| app.changes.update(cx, |_, cx| cx.emit(ChangesEvent::Chosen(path.clone()))));
+    cx.run_until_parked();
+    assert_eq!(shown(&app, cx), names(&["b.txt"]), "the file chosen among the changes");
+    assert_eq!(details(cx), [b]);
+
+    app.update(cx, |app, cx| app.update_details(cx));
+    cx.run_until_parked();
+    assert_eq!(shown(&app, cx), names(&["b.txt"]), "brought up to date: still the one chosen");
+    assert_eq!(details(cx), [b]);
+
+    select(&app, c, cx);
+    assert_eq!(shown(&app, cx), names(&["c.txt"]), "chosen in the list: the list's file");
+    assert_eq!(details(cx), [c]);
+}

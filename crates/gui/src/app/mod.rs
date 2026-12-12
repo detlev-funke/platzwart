@@ -342,6 +342,9 @@ pub struct Platzwart {
     folders: Entity<FolderTree>,
     treemap: Entity<TreemapView>,
     details: Entity<DetailsPanel>,
+    /// The file chosen in the Changes panel, with the list's selection then:
+    /// in the preview and the details until that selection changes.
+    changes_chosen: Option<(PathBuf, Vec<NodeId>)>,
     preview: Entity<PreviewPanel>,
     /// The previews opened beside the first (see `previews`).
     more_previews: Vec<Entity<PreviewPanel>>,
@@ -550,6 +553,7 @@ impl Platzwart {
             }),
             cx.subscribe_in(&changes, window, |this, _, event: &ChangesEvent, window, cx| match event {
                 ChangesEvent::ShowFile(path) => this.show_file(path, window, cx),
+                ChangesEvent::Chosen(path) => this.choose_changed(path.clone(), cx),
             }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
                 match event {
@@ -713,6 +717,7 @@ impl Platzwart {
             folders,
             treemap,
             details,
+            changes_chosen: None,
             preview,
             more_previews: Vec::new(),
             preview_clock: 0,

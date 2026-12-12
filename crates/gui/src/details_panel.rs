@@ -110,6 +110,12 @@ impl DetailsPanel {
         cx.notify();
     }
 
+    /// What it describes (tests).
+    #[cfg(test)]
+    pub fn nodes(&self) -> &[NodeId] {
+        &self.nodes
+    }
+
     /// Describe `nodes`, or `folder` if nothing is selected. Cheap to call
     /// often: it only recounts when the selection or the tree changed –
     /// and only once the panel is drawn, on a thread.

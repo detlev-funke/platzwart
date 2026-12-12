@@ -190,17 +190,33 @@ fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
 /// What the activity leaves out: none of it, at first.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
-    /// The system's files, when they are left out.
+    /// The system's files: never among the files changed last (nor in
+    /// their rate); in the log only with `log_system`.
     pub system: Option<Arc<SystemPlaces>>,
+    /// The log keeps the system's files too (a Changes panel shows them).
+    pub log_system: bool,
     /// The user's own exclusions, when they are on.
     pub own: Option<ExclusionMatcher>,
 }
 
 impl Filter {
-    /// Whether the file at `path` (of `size`, if known) counts.
+    /// Whether the file at `path` (of `size`, if known) counts among the
+    /// files changed last.
     pub fn passes(&self, path: &Path, size: Option<u64>) -> bool {
-        !self.system.as_ref().is_some_and(|system| system.holds(path))
-            && !self.own.as_ref().is_some_and(|own| own.excludes_file_path(path, size))
+        !self.is_system(path) && self.own_passes(path, size)
+    }
+
+    /// Whether it counts in the log.
+    pub fn logs(&self, path: &Path, size: Option<u64>) -> bool {
+        (self.log_system || !self.is_system(path)) && self.own_passes(path, size)
+    }
+
+    fn is_system(&self, path: &Path) -> bool {
+        self.system.as_ref().is_some_and(|system| system.holds(path))
+    }
+
+    fn own_passes(&self, path: &Path, size: Option<u64>) -> bool {
+        !self.own.as_ref().is_some_and(|own| own.excludes_file_path(path, size))
     }
 }
 
@@ -290,16 +306,10 @@ impl Activity {
     pub fn take(&mut self, heard: &[Heard], now: Instant, at: SystemTime) {
         for heard in heard {
             match heard {
-                Heard::File { path, kind, size } => {
-                    if self.filter.passes(path, Some(*size)) {
-                        self.touch(path, *kind, Some(*size), None, now, at);
-                    }
-                }
+                Heard::File { path, kind, size } => self.touch(path, *kind, Some(*size), None, now, at),
                 Heard::Renamed { from, to, size: Some(size) } => {
                     let before = self.forget(from);
-                    if self.filter.passes(to, Some(*size)) {
-                        self.touch(to, Kind::Renamed, Some(*size), before, now, at);
-                    }
+                    self.touch(to, Kind::Renamed, Some(*size), before, now, at);
                 }
                 Heard::Renamed { from, to, size: None } => self.move_below(from, to),
                 Heard::Removed(path) => self.removed(path, now, at),
@@ -310,12 +320,17 @@ impl Activity {
 
     /// `path` changed (`kind`): first in the files changed last, counted,
     /// and in the log – where `before` is what the log had of it under
-    /// its old name.
+    /// its old name – as far as the filter lets it.
     fn touch(&mut self, path: &Path, kind: Kind, size: Option<u64>, before: Option<Entry>, now: Instant, at: SystemTime) {
-        self.beat(now);
-        self.recent.retain(|recent| recent.path != path);
-        self.recent.push_front(Recent { path: path.to_path_buf(), at });
-        self.recent.truncate(RECENT_KEPT);
+        if self.filter.passes(path, size) {
+            self.beat(now);
+            self.recent.retain(|recent| recent.path != path);
+            self.recent.push_front(Recent { path: path.to_path_buf(), at });
+            self.recent.truncate(RECENT_KEPT);
+        }
+        if !self.filter.logs(path, size) {
+            return;
+        }
         let Some(log) = &mut self.log else { return };
         if !log.entries.contains_key(path) && log.entries.len() >= LOG_KEPT {
             let oldest = log.entries.iter().min_by_key(|(_, entry)| entry.seen).map(|(path, _)| path.clone());
@@ -343,22 +358,26 @@ impl Activity {
     /// `path` is gone, or a folder with it: out of the files changed last;
     /// in the log, what it had there is marked gone.
     fn removed(&mut self, path: &Path, now: Instant, at: SystemTime) {
-        if !self.filter.passes(path, None) {
+        let (counts, logs) = (self.filter.passes(path, None), self.filter.logs(path, None));
+        if counts {
+            let before = self.recent.len();
+            self.recent.retain(|recent| !recent.path.starts_with(path));
+            let mut any = self.recent.len() != before;
+            // Counted where the log had it too.
+            any |= self.log.iter().flat_map(|log| log.entries.iter()).any(|(file, entry)| file.starts_with(path) && entry.kind != Kind::Removed);
+            if any {
+                self.beat(now);
+            }
+        }
+        if !logs {
             return;
         }
-        let before = self.recent.len();
-        self.recent.retain(|recent| !recent.path.starts_with(path));
-        let mut any = self.recent.len() != before;
         let entries = self.log.iter_mut().flat_map(|log| log.entries.iter_mut());
         for (_, entry) in entries.filter(|(file, entry)| file.starts_with(path) && entry.kind != Kind::Removed) {
             entry.kind = Kind::Removed;
             entry.changes += 1;
             entry.last = at;
             entry.seen = now;
-            any = true;
-        }
-        if any {
-            self.beat(now);
         }
     }
 
@@ -384,7 +403,7 @@ impl Activity {
             let below: Vec<PathBuf> = log.entries.keys().filter(|path| path.starts_with(from)).cloned().collect();
             for old in below {
                 let (Some(entry), Some(new)) = (log.entries.remove(&old), moved(&old)) else { continue };
-                if filter.passes(&new, entry.size) {
+                if filter.logs(&new, entry.size) {
                     log.entries.insert(new, entry);
                 }
             }
@@ -437,7 +456,7 @@ impl Activity {
     pub fn set_filter(&mut self, filter: Filter) {
         self.recent.retain(|recent| filter.passes(&recent.path, None));
         if let Some(log) = &mut self.log {
-            log.entries.retain(|path, entry| filter.passes(path, entry.size));
+            log.entries.retain(|path, entry| filter.logs(path, entry.size));
         }
         self.filter = filter;
         self.generation += 1;
@@ -617,7 +636,7 @@ mod tests {
         let mut own = Exclusions::default();
         own.add(ExclusionKind::Extension, "log".into());
         let system = Arc::new(SystemPlaces::new(vec![p("Windows")], None));
-        activity.set_filter(Filter { system: Some(system), own: Some(own.matcher()) });
+        activity.set_filter(Filter { system: Some(system.clone()), log_system: false, own: Some(own.matcher()) });
         assert_eq!(recent(&activity), [p("Users/jan/y.txt")], "what it holds already");
         assert_eq!(activity.log().len(), 1);
         activity.take(&heard, t, at(1));
@@ -625,6 +644,18 @@ mod tests {
         assert_eq!(logged(&activity, "Users/jan/y.txt").unwrap().changes, 2);
         assert_eq!(activity.log().len(), 1);
         assert_eq!(activity.rate(t), 2.0, "only what passes is counted: 3 before the filter, 1 after it – 4 in 2 s");
+
+        // The log may keep the system's files: never the files changed
+        // last, nor their rate; the own exclusions still apply to both.
+        activity.set_filter(Filter { system: Some(system), log_system: true, own: Some(own.matcher()) });
+        activity.take(&heard, t, at(2));
+        assert_eq!(recent(&activity), [p("Users/jan/y.txt")], "no system file among the files changed last");
+        assert_eq!(logged(&activity, "Windows/a.dll").map(|e| e.changes), Some(1), "but in the log");
+        assert!(logged(&activity, "Users/jan/x.log").is_none(), "the own exclusions in the log too");
+        assert_eq!(activity.rate(t), 2.5, "the system file not counted: 5 in 2 s");
+        activity.take(&[Heard::Removed(p("Windows/a.dll"))], t, at(3));
+        assert_eq!(logged(&activity, "Windows/a.dll").map(|e| e.kind), Some(Kind::Removed), "gone, in the log");
+        assert_eq!(activity.rate(t), 2.5, "not counted either");
     }
 
     /// Changes per second over the last two seconds.

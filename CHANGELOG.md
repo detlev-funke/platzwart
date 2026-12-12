@@ -27,19 +27,23 @@ in the file properties of `platzwart.exe`.
 - **What changes on disk, file by file.** Beside "Recent folders" in the
   folder tree a second column, "Recently changed", lists the files that
   changed last outside Platzwart (as the watcher sees them); a click shows
-  a file in its folder, selected. A gear beside the title offers: leave
-  out system files (Windows, Program Files, AppData, Temp, $Recycle.Bin,
-  pagefile.sys …; on macOS /System, ~/Library, .DS_Store …; on Linux
-  /proc, /tmp, ~/.cache …; on by default), a filter of one's own, the
+  a file in its folder, selected. System files (Windows, Program Files,
+  AppData, Temp, $Recycle.Bin, pagefile.sys …; on macOS /System,
+  ~/Library, .DS_Store …; on Linux /proc, /tmp, ~/.cache …) never show
+  there. A gear beside the title offers a filter of one's own, the
   changes per second beside the title, and the new **Changes** panel
   (also under View, and a click on "Recently changed" opens it). The
   panel counts from the moment it opens, up to 500 files (the one changed
-  longest ago goes): kind of change, size, created, last change, how
-  often – and which program has the file open, with how much that
-  program writes per second (in all: exact where it writes only this
-  file; asked while the file changes, no administrator rights needed).
-  The same table as elsewhere: sort, filter by value, double-click to
-  show the file. "Reset" counts anew; its own exclusion chips (as in the
+  longest ago goes), system files only when let in there: kind of
+  change, size, created, last change, how often – and which program has
+  the file open, with how much that program writes per second (in all:
+  exact where it writes only this file; asked while the file changes, no
+  administrator rights needed). For a virtual disk of Hyper-V (`.vhdx`,
+  `.vhd`) it shows what is written to that disk, from Hyper-V's own
+  counters. The same table as elsewhere: sort, filter by value, move a
+  column by dragging its title, double-click to show the file; the file
+  selected shows in the preview and the details until something else is
+  selected in the list. "Reset" counts anew; its own exclusion chips (as in the
   search, remembered apart) leave files out. The menu of a file, in the
   column and in the panel, leaves out that file or its folder: a chip
   with the whole path, as `C:\Daten\Cache/` may be typed too. On Linux

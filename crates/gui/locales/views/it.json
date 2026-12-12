@@ -362,6 +362,7 @@
   "The program that has the file open (found by asking while it changes)": "Il programma che ha il file aperto (chiesto mentre cambia)",
   "How much that program writes per second – in all: exact only if it writes nothing else": "Quanto scrive quel programma al secondo, in totale: esatto solo se non scrive nient'altro",
   "What it writes in all – to this file and to others, if any": "Quanto scrive in totale: in questo file ed eventualmente in altri",
+  "What Hyper-V writes to this virtual disk": "Ciò che Hyper-V scrive su questo disco virtuale",
   "Forget what was counted and count anew from now on": "Dimentica il conteggio e ricomincia da adesso",
   "those changed longest ago leave": "escono quelli modificati da più tempo",
   "{n} files changed since {time}": "{n} file modificati da {time}",

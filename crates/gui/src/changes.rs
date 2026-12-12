@@ -14,7 +14,8 @@ use platzwart_core::settings;
 /// How the changes are filtered and shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// System files are left out (see [`SystemPlaces`]).
+    /// System files are left out of the Changes panel too (see
+    /// [`SystemPlaces`]); among the files changed last they never show.
     pub system: bool,
     /// The own filter applies (the exclusions edited in the Changes panel).
     pub own: bool,
@@ -106,11 +107,20 @@ pub fn set_own(exclusions: Exclusions, cx: &mut App) {
     apply(cx);
 }
 
+/// Other places as the system's (tests: their folders lie in the
+/// temporary folder, which is the system's).
+#[cfg(test)]
+pub fn set_places(places: SystemPlaces, cx: &mut App) {
+    held(cx).places = Arc::new(places);
+    apply(cx);
+}
+
 /// What the activity leaves out, as the options say.
 pub fn filter(cx: &mut App) -> Filter {
     let held = held(cx);
     Filter {
-        system: held.options.system.then(|| held.places.clone()),
+        system: Some(held.places.clone()),
+        log_system: !held.options.system,
         own: (held.options.own && !held.own.is_empty()).then(|| held.own.matcher()),
     }
 }
@@ -166,27 +176,34 @@ mod filter_tests {
     use super::{Options, init, options, set_options, set_own};
 
     /// The options filter the activity: system files (the temporary folder
-    /// is one) left out by default, in once switched off; the own filter
+    /// is one) never show among the files changed last; in the log (the
+    /// Changes panel) only once they are let in there. The own filter
     /// leaves out what its exclusions say – only while it is on.
     #[gpui_kit::test]
     fn the_options_filter_the_activity(cx: &mut TestAppContext) {
         let activity = Activity::shared(Filter::default());
         cx.update(|cx| init(activity.clone(), cx));
+        Activity::lock(&activity).open_log(SystemTime::now());
         let temp = std::env::temp_dir().join("platzwart-system.txt");
         let take = |path: &std::path::Path| {
             let heard = Heard::File { path: path.to_path_buf(), kind: Kind::Modified, size: 1 };
             Activity::lock(&activity).take(&[heard], Instant::now(), SystemTime::now());
         };
         let recent = || Activity::lock(&activity).recent(8).into_iter().map(|r| r.path).collect::<Vec<_>>();
+        let logged = || Activity::lock(&activity).log().into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+        let none = Vec::<std::path::PathBuf>::new();
         take(&temp);
-        assert_eq!(recent(), Vec::<std::path::PathBuf>::new(), "a system file: left out");
+        assert_eq!(recent(), none, "a system file: not among the files changed last");
+        assert_eq!(logged(), none, "nor in the log, at first");
         cx.update(|cx| set_options(Options { system: false, ..options(cx) }, cx));
         take(&temp);
-        assert_eq!(recent(), std::slice::from_ref(&temp), "system files in");
+        assert_eq!(recent(), none, "never among the files changed last");
+        assert_eq!(logged(), std::slice::from_ref(&temp), "in the log once let in");
         cx.update(|cx| set_options(Options { system: true, ..options(cx) }, cx));
-        assert_eq!(recent(), Vec::<std::path::PathBuf>::new(), "left out again: it goes");
+        assert_eq!(logged(), none, "left out again: it goes");
 
-        let (log, txt) = (temp.with_file_name("bericht.log"), temp.with_file_name("bericht.txt"));
+        let root = if cfg!(windows) { std::path::PathBuf::from(r"C:\Daten") } else { std::path::PathBuf::from("/daten") };
+        let (log, txt) = (root.join("bericht.log"), root.join("bericht.txt"));
         let mut own = Exclusions::default();
         own.add(ExclusionKind::Extension, "log".into());
         cx.update(|cx| {

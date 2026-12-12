@@ -185,8 +185,8 @@ fn opened_it_is_compared_with_the_disk(cx: &mut TestAppContext) {
 }
 
 /// A file another program writes shows beside the recent folders ("Recently
-/// changed", system files let in: the test's folder is a temporary one)
-/// and, once the Changes panel is open, in it – counted from the opening
+/// changed"; the temporary folder, where the test's folder is, taken for
+/// the user's) and, once the Changes panel is open, in it – counted from the opening
 /// on. Shown from there, its folder opens with it selected. The panel
 /// closed, nothing is counted any more (the whole app, the real watcher).
 #[gpui_kit::test]
@@ -207,7 +207,7 @@ fn a_changed_file_is_shown_and_counted(cx: &mut TestAppContext) {
     let a = tree.find_path(&root.join("unter/a.txt")).unwrap();
     let (app, mut cx) = app_in_window(cx, tree);
     let cx = &mut cx;
-    cx.update(|_, cx| crate::changes::set_options(crate::changes::Options { system: false, ..crate::changes::options(cx) }, cx));
+    cx.update(|_, cx| crate::changes::set_places(platzwart_core::activity::SystemPlaces::new(Vec::new(), None), cx));
     // Watched whole, as a drive is.
     app.update(cx, |app, cx| app.index.update(cx, |index, _| index.follow_whole(vec![root.clone()], Vec::new(), Vec::new())));
     app.update_in(cx, |app, window, cx| {

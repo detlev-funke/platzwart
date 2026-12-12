@@ -56,6 +56,8 @@ const MADE_AT_ONCE: usize = 100;
 pub enum ChangesEvent {
     /// Show this file in its folder.
     ShowFile(PathBuf),
+    /// This file was chosen in the table: into the preview and the details.
+    Chosen(PathBuf),
 }
 
 impl EventEmitter<ChangesEvent> for ChangesPanel {}
@@ -139,6 +141,9 @@ struct Looked {
     written: HashMap<u32, (Instant, u64)>,
     /// Per process: the bytes per second it writes, as last measured.
     rates: HashMap<u32, f64>,
+    /// Per virtual disk of Hyper-V: what is written to it per second (see
+    /// `processes::virtual_disk_rates`).
+    disks: HashMap<PathBuf, f64>,
 }
 
 /// What one round on a thread found.
@@ -148,13 +153,34 @@ struct Found {
     created: Vec<(PathBuf, Option<SystemTime>)>,
     written: HashMap<u32, (Instant, u64)>,
     rates: HashMap<u32, f64>,
+    disks: Vec<(PathBuf, f64)>,
+}
+
+/// What a round asks about.
+#[derive(Default)]
+struct Ask {
+    /// Files changed just now: who has them open.
+    fresh: Vec<PathBuf>,
+    /// Processes found before for files changed just now: what they write.
+    known: Vec<u32>,
+    /// Files not yet asked when they were made.
+    unmade: Vec<PathBuf>,
+    /// Virtual disks of Hyper-V: what is written to them.
+    disks: Vec<PathBuf>,
+}
+
+impl Ask {
+    fn is_empty(&self) -> bool {
+        self.fresh.is_empty() && self.known.is_empty() && self.unmade.is_empty() && self.disks.is_empty()
+    }
 }
 
 /// One round (on a thread): the processes that have the files `fresh`
 /// open – and of those already known for them – how much each wrote since
 /// `written` (what each had written before, and when); when the files
-/// `unmade` were made.
-fn look(fresh: Vec<PathBuf>, known: Vec<u32>, unmade: Vec<PathBuf>, written: HashMap<u32, (Instant, u64)>) -> Found {
+/// `unmade` were made; what Hyper-V writes to the `disks`.
+fn look(ask: Ask, written: HashMap<u32, (Instant, u64)>) -> Found {
+    let Ask { fresh, known, unmade, disks } = ask;
     let created = unmade
         .into_iter()
         .map(|path| {
@@ -185,6 +211,10 @@ fn look(fresh: Vec<PathBuf>, known: Vec<u32>, unmade: Vec<PathBuf>, written: Has
             }
         }
     }
+    if !disks.is_empty() {
+        let rates = processes::virtual_disk_rates();
+        found.disks = disks.into_iter().filter_map(|disk| processes::virtual_disk_rate(&rates, &disk).map(|rate| (disk, rate))).collect();
+    }
     found
 }
 
@@ -210,6 +240,8 @@ struct Row {
     removed: bool,
     /// The processes holding it, one per line (the tooltip of its cells).
     holders: Option<String>,
+    /// Its rate is what Hyper-V writes to it (a virtual disk).
+    disk: bool,
     /// What each column's value filter compares, in the columns' order.
     values: [String; 9],
 }
@@ -222,10 +254,16 @@ impl Row {
         let held = looked.holders.get(&path).filter(|held| !held.is_empty());
         let process = held.map(|held| held.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         let holders = held.map(|held| held.iter().map(|p| format!("{} ({})", p.name, p.pid)).collect::<Vec<_>>().join("\n"));
-        // Only while the file is being written: the most any of its
+        let fresh = now.saturating_duration_since(entry.seen) < FRESH;
+        // A virtual disk: what Hyper-V writes to it, exact – while it
+        // writes, also when the watcher hears little of it.
+        let disk = looked.disks.get(&path).copied().filter(|&rate| rate > 0.0 || fresh);
+        // Else only while the file is being written: the most any of its
         // processes writes.
-        let per_second = held.filter(|_| now.saturating_duration_since(entry.seen) < FRESH).and_then(|held| {
-            held.iter().filter_map(|p| looked.rates.get(&p.pid).copied()).fold(None, |most: Option<f64>, rate| Some(most.map_or(rate, |m| m.max(rate))))
+        let per_second = disk.or_else(|| {
+            held.filter(|_| fresh).and_then(|held| {
+                held.iter().filter_map(|p| looked.rates.get(&p.pid).copied()).fold(None, |most: Option<f64>, rate| Some(most.map_or(rate, |m| m.max(rate))))
+            })
         });
         let kind = kind_text(entry.kind);
         let values = [
@@ -256,6 +294,7 @@ impl Row {
             per_second,
             removed: entry.kind == Kind::Removed,
             holders,
+            disk: disk.is_some(),
             values,
             path,
         }
@@ -295,14 +334,41 @@ pub struct ChangesTable {
     sort: Option<(Col, bool)>,
     filters: HashMap<Col, HashSet<String>>,
     popup: Option<Popup<Col>>,
-    /// What the column borders were dragged to.
-    widths: Vec<Pixels>,
+    /// The columns in the order shown (moved by dragging their titles).
+    cols: Cols,
+    /// What the column borders were dragged to, per column.
+    widths: HashMap<Col, Pixels>,
     measure: Measure,
     /// The panel, for the rows' menu.
     panel: Option<WeakEntity<ChangesPanel>>,
 }
 
+/// The columns in the order shown.
+struct Cols(Vec<Col>);
+
+impl Default for Cols {
+    fn default() -> Self {
+        Self(COLUMNS.to_vec())
+    }
+}
+
 impl ChangesTable {
+    /// The column shown at `col_ix`.
+    fn col(&self, col_ix: usize) -> Col {
+        self.cols.0.get(col_ix).copied().unwrap_or(Col::Name)
+    }
+
+    /// Where `col` is shown.
+    #[cfg(test)]
+    pub fn col_ix(&self, col: Col) -> usize {
+        self.cols.0.iter().position(|&c| c == col).unwrap_or(0)
+    }
+
+    /// The widths dragged to, in the order shown: each kept with its column.
+    fn set_widths(&mut self, widths: &[Pixels]) {
+        self.widths = self.cols.0.iter().copied().zip(widths.iter().copied()).collect();
+    }
+
     fn set_rows(&mut self, rows: Vec<Row>) {
         self.rows = std::sync::Arc::new(rows);
         self.sort_rows();
@@ -387,6 +453,16 @@ fn open_filter(table: &mut TableState<ChangesTable>, col: Col, at: Point<Pixels>
 }
 
 impl TableDelegate for ChangesTable {
+    /// A column title was dragged from `col_ix` to `to_ix` (its place once
+    /// it is taken out); its width goes with it.
+    fn move_column(&mut self, col_ix: usize, to_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        let cols = &mut self.cols.0;
+        if col_ix < cols.len() && col_ix != to_ix {
+            let col = cols.remove(col_ix);
+            cols.insert(to_ix.min(cols.len()), col);
+        }
+    }
+
     fn columns_count(&self, _: &App) -> usize {
         COLUMNS.len()
     }
@@ -396,7 +472,7 @@ impl TableDelegate for ChangesTable {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         let (key, width) = match col {
             Col::Name => ("name", 200.),
             Col::Folder => ("folder", 260.),
@@ -408,7 +484,7 @@ impl TableDelegate for ChangesTable {
             Col::Process => ("process", 140.),
             Col::Rate => ("rate", 90.),
         };
-        let width = self.widths.get(col_ix).copied().unwrap_or(px(width));
+        let width = self.widths.get(&col).copied().unwrap_or(px(width));
         let mut column = Column::new(key, col.title()).width(width);
         if col.is_number() {
             column = column.text_right();
@@ -421,7 +497,7 @@ impl TableDelegate for ChangesTable {
     }
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         let filtered = self.filters.contains_key(&col);
         let open = self.popup.as_ref().is_some_and(|popup| popup.key == col);
         let primary = cx.theme().primary;
@@ -460,7 +536,7 @@ impl TableDelegate for ChangesTable {
     }
 
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         self.sort = match sort {
             ColumnSort::Default => None,
             ColumnSort::Ascending => Some((col, false)),
@@ -481,7 +557,7 @@ impl TableDelegate for ChangesTable {
         if col_ix == 0 {
             self.measure.remember(window);
         }
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         let Some(row) = self.row(row_ix) else { return div().into_any_element() };
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
@@ -504,11 +580,12 @@ impl TableDelegate for ChangesTable {
                 )
                 .into_any_element(),
             Col::Process | Col::Rate => {
-                let tip = row.holders.clone().map(|holders| match col {
-                    Col::Rate => format!("{holders}\n{}", tr!("What it writes in all – to this file and to others, if any")),
-                    _ => holders,
-                });
-                cell.id(("changes-cell", row_ix * COLUMNS.len() + col_ix))
+                let tip = match col {
+                    Col::Rate if row.disk => Some(tr!("What Hyper-V writes to this virtual disk").to_string()),
+                    Col::Rate => row.holders.clone().map(|holders| format!("{holders}\n{}", tr!("What it writes in all – to this file and to others, if any"))),
+                    _ => row.holders.clone(),
+                };
+                cell.id(("changes-cell", row_ix * COLUMNS.len() + col as usize))
                     .when(col == Col::Rate, |this| this.text_right())
                     .text_color(fg)
                     .child(text)
@@ -521,7 +598,7 @@ impl TableDelegate for ChangesTable {
     }
 
     fn fit_column(&mut self, col_ix: usize, window: &mut Window, _: &mut Context<TableState<Self>>) -> Option<Pixels> {
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         let measure = &self.measure;
         let cells = self.rows.iter().map(|row| {
             let text = measure.text(row.text(col), window);
@@ -535,7 +612,7 @@ impl TableDelegate for ChangesTable {
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
-        let col = COLUMNS[col_ix.min(COLUMNS.len() - 1)];
+        let col = self.col(col_ix);
         self.row(row_ix).map(|row| row.text(col).clone())
     }
 
@@ -593,6 +670,8 @@ pub struct ChangesPanel {
     rates_shown: bool,
     /// A round asking for processes and dates, on a thread.
     looking: Option<Task<()>>,
+    /// The row the selection was just moved to, with its file (not chosen).
+    kept: Option<usize>,
     /// Brings the table up to date every second, while open.
     _ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -603,7 +682,7 @@ impl ChangesPanel {
         let own = crate::changes::options(cx).own;
         let editor = cx.new(|cx| ExclusionEditor::stored_in(OWN_FILE, own, tr!("Custom filter"), window, cx));
         crate::changes::set_own(editor.read(cx).exclusions().clone(), cx);
-        let table = cx.new(|cx| TableState::new(ChangesTable::default(), window, cx).col_selectable(false).col_movable(false));
+        let table = cx.new(|cx| TableState::new(ChangesTable::default(), window, cx).col_selectable(false));
         let panel = cx.entity().downgrade();
         table.update(cx, |t, _| t.delegate_mut().panel = Some(panel));
         let subscriptions = vec![
@@ -620,10 +699,20 @@ impl ChangesPanel {
                 }
             }),
             cx.subscribe(&table, |this, table, event: &TableEvent, cx| match event {
-                TableEvent::ColumnWidthsChanged(widths) => table.update(cx, |t, _| t.delegate_mut().widths = widths.clone()),
+                TableEvent::ColumnWidthsChanged(widths) => table.update(cx, |t, _| t.delegate_mut().set_widths(widths)),
                 TableEvent::DoubleClickedRow(ix) => {
                     if let Some(path) = this.table.read(cx).delegate().row(*ix).map(|row| row.path.clone()) {
                         cx.emit(ChangesEvent::ShowFile(path));
+                    }
+                }
+                // Chosen (clicked, or arrowed to) – not the selection kept on
+                // its file while the rows move (see `show`).
+                TableEvent::SelectRow(ix) => {
+                    if this.kept.take() == Some(*ix) {
+                        return;
+                    }
+                    if let Some(path) = this.table.read(cx).delegate().row(*ix).map(|row| row.path.clone()) {
+                        cx.emit(ChangesEvent::Chosen(path));
                     }
                 }
                 _ => {}
@@ -642,6 +731,7 @@ impl ChangesPanel {
             looked: Looked::default(),
             rates_shown: false,
             looking: None,
+            kept: None,
             _ticker: None,
             _subscriptions: subscriptions,
         }
@@ -772,13 +862,17 @@ impl ChangesPanel {
             .take(MADE_AT_ONCE)
             .map(|(path, _)| path.clone())
             .collect();
-        if fresh.is_empty() && known.is_empty() && unmade.is_empty() {
+        let disks: Vec<PathBuf> =
+            self.log.iter().filter(|(path, e)| e.kind != Kind::Removed && processes::is_virtual_disk(path)).map(|(path, _)| path.clone()).collect();
+        let ask = Ask { fresh, known, unmade, disks };
+        if ask.is_empty() {
             self.looked.rates.clear();
             self.looked.written.clear();
+            self.looked.disks.clear();
             return;
         }
         let written = self.looked.written.clone();
-        let job = cx.background_executor().spawn(async move { look(fresh, known, unmade, written) });
+        let job = cx.background_executor().spawn(async move { look(ask, written) });
         self.looking = Some(cx.spawn(async move |this, cx| {
             let found = job.await;
             this.update(cx, |this, cx| this.found(found, cx)).ok();
@@ -795,8 +889,12 @@ impl ChangesPanel {
             }
         }
         looked.created.extend(found.created);
+        // A process asked again too soon keeps the rate measured before;
+        // one no longer asked has none.
+        looked.rates.retain(|pid, _| found.written.contains_key(pid));
+        looked.rates.extend(found.rates);
         looked.written = found.written;
-        looked.rates = found.rates;
+        looked.disks = found.disks.into_iter().collect();
         // What left the log is forgotten.
         let kept: HashSet<&Path> = self.log.iter().map(|(path, _)| path.as_path()).collect();
         looked.holders.retain(|path, _| kept.contains(path.as_path()));
@@ -809,17 +907,29 @@ impl ChangesPanel {
         let now = Instant::now();
         let rows: Vec<Row> = self.log.iter().map(|(path, entry)| Row::new(path.clone(), entry, &self.looked, now)).collect();
         self.rates_shown = rows.iter().any(|row| row.per_second.is_some());
-        self.table.update(cx, |table, cx| {
+        let kept = self.table.update(cx, |table, cx| {
             let selected = table.selected_row().and_then(|ix| table.delegate().row(ix).map(|row| row.path.clone()));
             table.delegate_mut().set_rows(rows);
-            match selected.and_then(|path| table.delegate().order.iter().position(|&ix| table.delegate().rows[ix].path == path)) {
-                Some(ix) if table.selected_row() != Some(ix) => table.set_selected_row(ix, cx),
-                Some(_) => {}
-                None if table.selected_row().is_some() => table.clear_selection(cx),
-                None => {}
-            }
+            let kept = match selected.and_then(|path| table.delegate().order.iter().position(|&ix| table.delegate().rows[ix].path == path)) {
+                Some(ix) if table.selected_row() != Some(ix) => {
+                    table.set_selected_row(ix, cx);
+                    Some(ix)
+                }
+                Some(_) => None,
+                None => {
+                    if table.selected_row().is_some() {
+                        table.clear_selection(cx);
+                    }
+                    None
+                }
+            };
             table.refresh(cx);
+            kept
         });
+        // Not chosen: the preview keeps what it shows.
+        if kept.is_some() {
+            self.kept = kept;
+        }
         cx.notify();
     }
 
@@ -930,10 +1040,12 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant, SystemTime};
 
-    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::component::table::TableDelegate as _;
+    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px, size};
     use platzwart_core::activity::{Activity, Filter, Heard, Kind, Shared};
+    use platzwart_shell::processes::Process;
 
-    use super::{COLUMNS, ChangesEvent, ChangesPanel, Col, look};
+    use super::{Ask, COLUMNS, ChangesEvent, ChangesPanel, Col, Found, look};
 
     /// A place no system folder is in (the files need not be there).
     fn root() -> PathBuf {
@@ -971,11 +1083,12 @@ mod tests {
     fn counts_from_opening(cx: &mut TestAppContext) {
         let activity = Activity::shared(Filter::default());
         let (panel, cx) = panel_window(cx, &activity);
-        let events: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-        let record = events.clone();
+        let (events, chosen) = (Rc::new(RefCell::new(Vec::<PathBuf>::new())), Rc::new(RefCell::new(Vec::<PathBuf>::new())));
+        let (record, record_chosen) = (events.clone(), chosen.clone());
         cx.update(|_, cx| {
             cx.subscribe(&panel, move |_, event: &ChangesEvent, _| match event {
                 ChangesEvent::ShowFile(path) => record.borrow_mut().push(path.clone()),
+                ChangesEvent::Chosen(path) => record_chosen.borrow_mut().push(path.clone()),
             })
             .detach();
         });
@@ -1016,6 +1129,21 @@ mod tests {
         cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 2 });
         cx.run_until_parked();
         assert_eq!(*events.borrow(), std::slice::from_ref(&b));
+        assert_eq!(*chosen.borrow(), std::slice::from_ref(&b), "chosen with the click: for the preview");
+
+        // Changed more often, b moves up: the selection goes with it, but
+        // that is not choosing it (the preview may show another file by now).
+        take(file(&b, Kind::Modified, 4), 4);
+        take(file(&b, Kind::Modified, 5), 4);
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(paths(&panel, cx), [b.clone(), a.clone()]);
+        assert_eq!(panel.read_with(cx, |p, cx| p.table().read(cx).selected_row()), Some(0), "the selection with its file");
+        assert_eq!(chosen.borrow().len(), 1, "kept, not chosen");
+        let row = cx.debug_bounds("changes-row-1").expect("a's row");
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*chosen.borrow(), [b.clone(), a.clone()], "clicked: chosen");
 
         // A rename takes its count along; a removal stays, as deleted.
         Activity::lock(&activity).take(&[Heard::Removed(b.clone())], Instant::now(), start + Duration::from_secs(4));
@@ -1125,7 +1253,8 @@ mod tests {
         // A busy system (all tests at once) may not tell at the first ask.
         let deadline = Instant::now() + Duration::from_secs(10);
         let (found, holders) = loop {
-            let found = look(vec![held.clone(), closed.clone()], Vec::new(), vec![held.clone()], HashMap::new());
+            let ask = Ask { fresh: vec![held.clone(), closed.clone()], unmade: vec![held.clone()], ..Ask::default() };
+            let found = look(ask, HashMap::new());
             let holders: HashMap<PathBuf, Vec<u32>> = found.holders.iter().map(|(p, h)| (p.clone(), h.iter().map(|p| p.pid).collect())).collect();
             if holders[&held].contains(&me) || Instant::now() > deadline {
                 break (found, holders);
@@ -1142,7 +1271,7 @@ mod tests {
             writing.write_all(&chunk).unwrap();
         }
         writing.sync_all().unwrap();
-        let again = look(vec![held.clone()], vec![me], Vec::new(), found.written);
+        let again = look(Ask { fresh: vec![held.clone()], known: vec![me], ..Ask::default() }, found.written);
         let rate = again.rates.get(&me).copied();
         assert!(rate.is_some(), "measured the second time");
         // macOS counts what reaches the disk, maybe later.
@@ -1151,5 +1280,110 @@ mod tests {
         }
         drop(writing);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process asked again too soon to be measured keeps the rate shown
+    /// before (the column does not flicker); one no longer asked loses it.
+    #[gpui_kit::test]
+    fn the_rate_stays_between_measurements(cx: &mut TestAppContext) {
+        let activity = Activity::shared(Filter::default());
+        let (panel, cx) = panel_window(cx, &activity);
+        panel.update(cx, |p, cx| p.set_open(true, cx));
+        let a = root().join("a.log");
+        Activity::lock(&activity).take(&[file(&a, Kind::Modified, 10)], Instant::now(), SystemTime::now());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        let writer = Process { pid: 4711, name: "schreiber.exe".into() };
+        let measured = |rate: Option<f64>| Found {
+            holders: vec![(a.clone(), vec![writer.clone()])],
+            written: HashMap::from([(4711, (Instant::now(), 1000))]),
+            rates: rate.map(|rate| HashMap::from([(4711, rate)])).unwrap_or_default(),
+            ..Found::default()
+        };
+        panel.update(cx, |p, cx| p.found(measured(Some(2048.0)), cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0));
+        assert_eq!(cell(&panel, cx, 0, Col::Process), "schreiber.exe");
+        panel.update(cx, |p, cx| p.found(measured(None), cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0), "asked too soon: the rate stays");
+        panel.update(cx, |p, cx| p.found(Found::default(), cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "no longer asked: none");
+    }
+
+    /// A virtual disk of Hyper-V shows what is written to it, as its
+    /// counter tells – also when the watcher last heard of it long ago, as
+    /// long as something is written; without a process; with its own
+    /// tooltip. It is asked for while in the log.
+    #[gpui_kit::test]
+    fn a_virtual_disk_shows_what_hyper_v_writes(cx: &mut TestAppContext) {
+        let activity = Activity::shared(Filter::default());
+        let (panel, cx) = panel_window(cx, &activity);
+        panel.update(cx, |p, cx| p.set_open(true, cx));
+        let disk = root().join("VMs").join("Win11.vhdx");
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
+        Activity::lock(&activity).take(&[file(&disk, Kind::Modified, 1 << 30)], long_ago, SystemTime::now());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        panel.update(cx, |p, cx| p.found(Found { disks: vec![(disk.clone(), 3.0 * 1024. * 1024.)], ..Found::default() }, cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(3.0 * 1024. * 1024.));
+        assert_eq!(cell(&panel, cx, 0, Col::Process), "");
+        assert!(panel.read_with(cx, |p, cx| p.table().read(cx).delegate().row(0).unwrap().disk));
+        panel.update(cx, |p, cx| p.found(Found { disks: vec![(disk.clone(), 0.0)], ..Found::default() }, cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "resting, heard of long ago: no rate");
+
+        // Asked for, though heard of long ago (and nothing else to ask).
+        panel.update(cx, |p, cx| {
+            assert!(p.looking.is_none() && p.looked.created.contains_key(&disk));
+            p.ask(cx);
+            assert!(p.looking.is_some(), "a round for the disk");
+        });
+        cx.run_until_parked();
+    }
+
+    /// A column title dragged before another moves its column there: its
+    /// cells and its width go with it.
+    #[gpui_kit::test]
+    fn columns_are_dragged_by_their_titles(cx: &mut TestAppContext) {
+        let activity = Activity::shared(Filter::default());
+        let (panel, cx) = panel_window(cx, &activity);
+        panel.update(cx, |p, cx| p.set_open(true, cx));
+        let a = root().join("a.txt");
+        Activity::lock(&activity).take(&[file(&a, Kind::Modified, 7)], Instant::now(), SystemTime::now());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        let kind_ix = COLUMNS.iter().position(|&c| c == Col::Kind).unwrap();
+        let head = |cx: &mut VisualTestContext, ix: usize| cx.debug_bounds(format!("changes-head-{ix}").leak()).expect("a title");
+        // Made wider first, by its border.
+        let (kind, next) = (head(cx, kind_ix), head(cx, kind_ix + 1));
+        let border = point((kind.right() + next.left()) / 2., kind.center().y);
+        cx.simulate_mouse_down(border, MouseButton::Left, Modifiers::none());
+        for step in 1..=6 {
+            cx.simulate_mouse_move(border + point(px(10. * step as f32), px(0.)), Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.simulate_mouse_up(border + point(px(60.), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let kind_width = head(cx, kind_ix).size.width;
+        assert!((kind_width - kind.size.width - px(60.)).abs() < px(2.), "wider: {:?} → {kind_width:?}", kind.size.width);
+        let from = head(cx, kind_ix).center();
+        let name = cx.debug_bounds("changes-head-0").unwrap();
+        let to = point(name.left() + px(6.), name.center().y);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        for step in 1..=10 {
+            let at = point(from.x + (to.x - from.x) * (step as f32 / 10.), from.y);
+            cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::none());
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let first = panel.read_with(cx, |p, cx| p.table().read(cx).delegate().col(0));
+        assert_eq!(first, Col::Kind, "moved to the front");
+        assert_eq!(panel.read_with(cx, |p, cx| p.table().read(cx).delegate().col_ix(Col::Name)), 1);
+        let label = panel.read_with(cx, |p, cx| p.table().read(cx).delegate().cell_label(0, 0, cx).map(|s| s.to_string()));
+        assert_eq!(label.as_deref(), Some(super::kind_text(Kind::Modified)), "its cells with it");
+        // Also once the table is made anew (each second).
+        panel.update(cx, |p, cx| p.show(cx));
+        cx.run_until_parked();
+        let width = head(cx, 0).size.width;
+        assert!((width - kind_width).abs() < px(2.), "its width with it: {kind_width:?} → {width:?}");
+        let name_width = head(cx, 1).size.width;
+        assert!((name_width - name.size.width).abs() < px(2.), "the name's its own: {:?} → {name_width:?}", name.size.width);
     }
 }
