@@ -228,5 +228,15 @@
   "Remember in the keychain": "Im Schlüsselbund speichern",
   "The user name or password was not taken.": "Benutzername oder Passwort wurden nicht angenommen.",
   "This computer wants a user name and password.": "Dieser Computer verlangt Benutzername und Passwort.",
-  "Logging in to “{place}” …": "Anmeldung bei „{place}“ …"
+  "Logging in to “{place}” …": "Anmeldung bei „{place}“ …",
+
+  "Checking the password …": "Das Passwort wird geprüft …",
+  "Encrypted with {method}, the names of its files too.": "Verschlüsselt mit {method}, auch die Dateinamen.",
+  "Encrypted with {method}.": "Verschlüsselt mit {method}.",
+  "Enter password …": "Passwort eingeben …",
+  "Extracting needs the password.": "Zum Entpacken braucht es das Passwort.",
+  "Password for “{name}”": "Passwort für „{name}“",
+  "The password is not right – try again.": "Das Passwort stimmt nicht – bitte noch einmal.",
+  "{name}: locked with a password": "{name}: mit einem Passwort geschützt",
+  "{name}: the password is not right": "{name}: Das Passwort stimmt nicht"
 }

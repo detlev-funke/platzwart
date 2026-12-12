@@ -43,6 +43,7 @@ mod default_explorer;
 
 mod app;
 mod app_window;
+mod archive_lock;
 mod archive_table;
 mod background;
 mod appearance;

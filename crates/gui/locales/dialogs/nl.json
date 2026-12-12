@@ -228,5 +228,15 @@
   "Remember in the keychain": "Onthouden in de sleutelhanger",
   "The user name or password was not taken.": "De gebruikersnaam of het wachtwoord werd niet geaccepteerd.",
   "This computer wants a user name and password.": "Deze computer vraagt om een gebruikersnaam en wachtwoord.",
-  "Logging in to “{place}” …": "Aanmelden bij “{place}” …"
+  "Logging in to “{place}” …": "Aanmelden bij “{place}” …",
+
+  "Checking the password …": "Wachtwoord wordt gecontroleerd …",
+  "Encrypted with {method}, the names of its files too.": "Versleuteld met {method}, ook de bestandsnamen.",
+  "Encrypted with {method}.": "Versleuteld met {method}.",
+  "Enter password …": "Wachtwoord invoeren …",
+  "Extracting needs the password.": "Voor uitpakken is het wachtwoord nodig.",
+  "Password for “{name}”": "Wachtwoord voor “{name}”",
+  "The password is not right – try again.": "Het wachtwoord klopt niet – probeer het opnieuw.",
+  "{name}: locked with a password": "{name}: beveiligd met een wachtwoord",
+  "{name}: the password is not right": "{name}: het wachtwoord klopt niet"
 }

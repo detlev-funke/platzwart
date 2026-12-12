@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::extract_conflicts::Decisions;
+use platzwart_archive::Password;
 
 impl Platzwart {
     pub(super) fn open_archive_dialog(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
@@ -88,13 +89,53 @@ impl Platzwart {
 
     /// Unpacks `archives` into the folder `dest` – without one, each into
     /// the folder it is in –: right there, or (`into_folder`) each into a
-    /// new folder named after it (a free name). Where each goes is found on
-    /// a thread: it looks at the disk. Right there, files of the archives
-    /// may be in the way of files that are there: then a dialog asks first
-    /// what to do with them (see `extract_conflicts`).
+    /// new folder named after it (a free name). First, on a thread, it is
+    /// found which archives are locked with a password: those the passwords
+    /// of this session do not open are asked for, one after the other (see
+    /// `archive_lock`); one whose dialog is cancelled is left as it is.
+    /// Then, on a thread again, where each goes (it looks at the disk).
+    /// Right there, files of the archives may be in the way of files that
+    /// are there: then a dialog asks first what to do with them (see
+    /// `extract_conflicts`).
     pub(super) fn extract_into(
         &mut self,
         archives: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        into_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if archives.is_empty() {
+            return;
+        }
+        let keys = cx.background_executor().spawn(async move {
+            archives
+                .into_iter()
+                .map(|archive| {
+                    let key = crate::archive_lock::find_key(&archive);
+                    (archive, key)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let keys = keys.await;
+            // Not inside an update of the app: with every password known,
+            // `resolve` answers right away – into the app.
+            cx.update(|window, cx| {
+                crate::archive_lock::resolve(keys, window, cx, move |archives, window, cx| {
+                    this.update(cx, |this, cx| this.extract_unlocked(archives, dest, into_folder, window, cx)).ok();
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// [`Self::extract_into`] once the passwords are known: `archives`
+    /// each with its own (none: it needs none).
+    fn extract_unlocked(
+        &mut self,
+        archives: Vec<(PathBuf, Option<Password>)>,
         dest: Option<PathBuf>,
         into_folder: bool,
         window: &mut Window,
@@ -110,8 +151,8 @@ impl Platzwart {
                 Vec::new()
             } else {
                 plan.iter()
-                    .flat_map(|(archive, dest)| {
-                        let found = platzwart_archive::conflicts(archive, dest, None).unwrap_or_default();
+                    .flat_map(|(archive, dest, password)| {
+                        let found = platzwart_archive::conflicts(archive, dest, password.as_ref()).unwrap_or_default();
                         found.into_iter().map(|conflict| (archive.clone(), conflict))
                     })
                     .collect()
@@ -136,11 +177,11 @@ impl Platzwart {
     }
 
     /// Extracts each archive into its folder, a job each (see
-    /// `extract_plan`); files in the way as `decisions` say – skipped where
-    /// they say nothing.
-    fn start_extracts(&mut self, plan: Vec<(PathBuf, PathBuf)>, into_folder: bool, decisions: Decisions, cx: &mut Context<Self>) {
+    /// `extract_plan`), with its password; files in the way as `decisions`
+    /// say – skipped where they say nothing.
+    fn start_extracts(&mut self, plan: Vec<(PathBuf, PathBuf, Option<Password>)>, into_folder: bool, decisions: Decisions, cx: &mut Context<Self>) {
         let decisions = Arc::new(decisions);
-        for (archive, dest) in plan {
+        for (archive, dest, password) in plan {
             let progress = Arc::new(ArchiveProgress::new());
             let work = cx.background_executor().spawn({
                 let (progress, archive, dest, decisions) = (progress.clone(), archive.clone(), dest.clone(), decisions.clone());
@@ -148,7 +189,7 @@ impl Platzwart {
                     let choose = |target: &std::path::Path| {
                         decisions.get(&(archive.clone(), target.to_path_buf())).copied().unwrap_or(platzwart_archive::OnConflict::Skip)
                     };
-                    platzwart_archive::extract_choosing(&archive, &dest, &progress, None, &choose)
+                    platzwart_archive::extract_choosing(&archive, &dest, &progress, password.as_ref(), &choose)
                 }
             });
             let id = self.new_job_id();
@@ -222,6 +263,8 @@ impl Platzwart {
             Err(stopped) => {
                 let mut text = match stopped.error {
                     platzwart_archive::ArchiveError::Cancelled => tr!("{name}: cancelled", name = name),
+                    platzwart_archive::ArchiveError::PasswordNeeded => tr!("{name}: locked with a password", name = name),
+                    platzwart_archive::ArchiveError::WrongPassword => tr!("{name}: the password is not right", name = name),
                     err => format!("{name}: {err}"),
                 };
                 if stopped.done.files > 0 {
@@ -353,25 +396,29 @@ impl Platzwart {
     }
 }
 
-/// Where each of `archives` is extracted: into `dest` (without one, the
+/// Where each of `archives` (with its password) is extracted: into `dest` (without one, the
 /// folder it is in) – or, `into_folder`, into a new folder there named
 /// after it, a name neither on disk nor chosen for one of the others
 /// ("Fotos", "Fotos (2)" …). Looks at the disk: for a thread.
-pub(super) fn extract_plan(archives: Vec<PathBuf>, dest: Option<&std::path::Path>, into_folder: bool) -> Vec<(PathBuf, PathBuf)> {
+pub(super) fn extract_plan(
+    archives: Vec<(PathBuf, Option<Password>)>,
+    dest: Option<&std::path::Path>,
+    into_folder: bool,
+) -> Vec<(PathBuf, PathBuf, Option<Password>)> {
     let mut chosen: Vec<PathBuf> = Vec::new();
     archives
         .into_iter()
-        .filter_map(|archive| {
+        .filter_map(|(archive, password)| {
             let dir = dest.map(std::path::Path::to_path_buf).or_else(|| archive.parent().map(PathBuf::from))?;
             if !into_folder {
-                return Some((archive, dir));
+                return Some((archive, dir, password));
             }
             let name = platzwart_archive::ExtractKind::stem(&archive);
             let folder = std::iter::once(dir.join(&name))
                 .chain((2..).map(|n| dir.join(format!("{name} ({n})"))))
                 .find(|folder| !chosen.contains(folder) && std::fs::symlink_metadata(folder).is_err())?;
             chosen.push(folder.clone());
-            Some((archive, folder))
+            Some((archive, folder, password))
         })
         .collect()
 }

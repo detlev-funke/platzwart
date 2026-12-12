@@ -295,6 +295,9 @@ enum Content {
     Native(PathBuf),
     /// What an archive holds (shown in `archive_table`).
     Archive(Rc<Contents>),
+    /// An archive whose names are encrypted: a button asks for the
+    /// password, then it is read again.
+    Locked { path: PathBuf, lock: platzwart_archive::Lock },
     /// The bytes, in hex (the view is made when first shown: it needs the window).
     Hex { path: PathBuf, len: u64, view: Option<Entity<HexView>> },
     /// Text too large for the editor, or a binary file's characters: in
@@ -1326,6 +1329,7 @@ impl PreviewPanel {
                         Content::Native(path)
                     }
                     Found::Archive(contents) => Content::Archive(Rc::new(contents)),
+                    Found::Locked(lock) => Content::Locked { path, lock },
                     Found::Picture(picture) => Content::Image(picture),
                     Found::Hex { len } => Content::Hex { path, len, view: None },
                     Found::Lines { start, encoding, binary } => Content::Lines { source: Source { path, start, encoding, binary }, view: None },
@@ -1434,6 +1438,9 @@ enum Found {
     Native,
     /// An archive's entries.
     Archive(Contents),
+    /// An archive whose names are encrypted, none of this session's
+    /// passwords opening it.
+    Locked(platzwart_archive::Lock),
     /// A picture of it, this file (the system's thumbnail of it).
     Picture(PathBuf),
     /// None of these: its bytes, `len` of them.
@@ -1481,10 +1488,24 @@ fn find(path: &Path, native: bool, limit: u64, encoding: Option<Encoding>) -> Fo
             info: None,
         };
     }
-    if platzwart_archive::ExtractKind::of(path).is_some()
-        && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES, None)
-    {
-        return Found::Archive(contents);
+    if platzwart_archive::ExtractKind::of(path).is_some() {
+        match platzwart_archive::list(path, MAX_ENTRIES, None) {
+            Ok(contents) => return Found::Archive(contents),
+            // Its names encrypted: a password of this session may open
+            // them – else it says so (the preview never asks by itself).
+            Err(platzwart_archive::ArchiveError::PasswordNeeded) => {
+                for password in crate::archive_lock::candidates(path) {
+                    if let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES, Some(&password)) {
+                        crate::archive_lock::remember(path, &password);
+                        return Found::Archive(contents);
+                    }
+                }
+                if let Ok(Some(lock)) = platzwart_archive::lock(path) {
+                    return Found::Locked(lock);
+                }
+            }
+            Err(_) => {}
+        }
     }
     // What the desktop's thumbnailers draw of it (Linux: PDFs, videos …;
     // macOS: Quick Look's thumbnail).
@@ -1819,9 +1840,34 @@ impl PreviewPanel {
             }
             None => summary,
         };
+        // Locked: how, beside it.
+        let locked = contents.lock.map(|lock| {
+            let how = if lock.names {
+                tr!("Encrypted with {method}, the names of its files too.", method = lock.method)
+            } else {
+                tr!("Encrypted with {method}.", method = lock.method)
+            };
+            h_flex()
+                .debug_selector(|| "archive-lock".into())
+                .gap_1()
+                .child(Icon::new(IconName::Lock).xsmall())
+                .child(format!("{how} {}", tr!("Extracting needs the password.")))
+        });
         v_flex()
             .size_full()
-            .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .border_b_1()
+                    .border_color(border)
+                    .child(summary)
+                    .children(locked),
+            )
             .child(crate::tables::table(&table, cx).id("archive-table").flex_1().min_h_0())
             .into_any_element()
     }
@@ -1999,6 +2045,46 @@ impl Render for PreviewPanel {
                     .into_any_element()
             }
             Content::Archive(_) => archive.take().unwrap_or_else(|| div().into_any_element()),
+            Content::Locked { path, lock } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let (path, lock) = (path.clone(), *lock);
+                let panel = cx.entity().downgrade();
+                centered(
+                    v_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(IconName::Lock).large())
+                        .child(div().text_color(theme.foreground).child(name))
+                        .child(tr!("Encrypted with {method}, the names of its files too.", method = lock.method))
+                        .child(
+                            div().debug_selector(|| "preview-password".into()).child(
+                                Button::new("preview-password")
+                                    .small()
+                                    .primary()
+                                    .label(tr!("Enter password …"))
+                                    .on_click(move |_, window, cx| {
+                                        let (panel, shown) = (panel.clone(), path.clone());
+                                        // Opened: read again – the password is
+                                        // this session's now.
+                                        let answer: crate::archive_lock::Answer = Box::new(move |password, _, cx| {
+                                            if password.is_some() {
+                                                panel
+                                                    .update(cx, |p, cx| {
+                                                        if p.shown.as_deref() == Some(shown.as_path()) {
+                                                            p.reload(cx);
+                                                        }
+                                                    })
+                                                    .ok();
+                                            }
+                                        });
+                                        crate::archive_lock::ask(path.clone(), lock, window, cx, answer);
+                                    }),
+                            ),
+                        )
+                        .into_any_element(),
+                )
+                .into_any_element()
+            }
             Content::Hex { .. } => hex.take().unwrap_or_else(|| div().into_any_element()),
             Content::Lines { .. } => lines.take().unwrap_or_else(|| div().into_any_element()),
             Content::Other(path) => {
@@ -2479,6 +2565,83 @@ mod tests {
         assert!(!panel.read_with(cx, |p, _| p.fullscreen));
         cx.simulate_keystrokes("f");
         assert!(panel.read_with(cx, |p, _| p.fullscreen), "the preview's key again");
+    }
+
+    /// An archive locked with a password lists what it holds, a line above
+    /// saying how it is locked – one that is not has no such line. With its
+    /// names encrypted, nothing is listed: a button asks for the password
+    /// (the preview itself never does); entered, the archive is listed.
+    /// The password is this session's then (see `archive_lock`): this test
+    /// locks with passwords of its own.
+    #[gpui_kit::test]
+    fn locked_archives_say_so(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::{Modifiers, px, size};
+        use platzwart_archive::testing::{Locked, locked};
+        let dir = std::env::temp_dir().join(format!("platzwart-preview-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: &[(&str, &[u8])] = &[("brief.txt", b"Hallo"), ("daten/zahlen.bin", &[3u8; 2000])];
+        let akten = dir.join("akten.zip");
+        locked(&akten, files, Locked::ZipAes, "Vorschau-geheim-zip");
+        let tresor = dir.join("tresor.7z");
+        locked(&tresor, files, Locked::SevenZ { names: true }, "Vorschau-geheim-7z");
+        let offen = dir.join("offen.zip");
+        std::fs::write(dir.join("offen.txt"), "offen").unwrap();
+        let spec = platzwart_archive::ArchiveSpec {
+            output: offen.clone(),
+            format: platzwart_archive::Format::Zip,
+            level: 6,
+            base: dir.clone(),
+            entries: vec![dir.join("offen.txt")],
+        };
+        platzwart_archive::create(&spec, None, &platzwart_archive::Progress::new()).unwrap();
+        match find(&tresor, false, LIMIT, None) {
+            Found::Locked(lock) => assert!(lock.names, "{lock:?}"),
+            _ => panic!("not locked"),
+        }
+
+        cx.update(gpui_kit::init);
+        // In a window that can show dialogs.
+        let (window, panel) = cx.update(|cx| {
+            let options = gpui_kit::WindowOptions::default();
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(PreviewPanel::new)).expect("test window")
+        });
+        let cx = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        cx.simulate_resize(size(px(900.), px(500.)));
+        let show = |cx: &mut gpui_kit::VisualTestContext, path: &std::path::Path| {
+            panel.update(cx, |p, cx| p.show(Some(path.to_path_buf()), false, cx));
+            cx.executor().advance_clock(SETTLE * 2);
+            cx.run_until_parked();
+        };
+        let listed = |cx: &mut gpui_kit::VisualTestContext| {
+            panel.read_with(cx, |p, _| match &p.content {
+                Content::Archive(contents) => contents.entries.iter().filter(|e| !e.is_dir).count(),
+                _ => 0,
+            })
+        };
+        show(cx, &akten);
+        assert_eq!(listed(cx), 2, "listed without the password");
+        assert!(cx.debug_bounds("archive-lock").is_some(), "the line says how it is locked");
+        show(cx, &offen);
+        assert_eq!(listed(cx), 1);
+        assert!(cx.debug_bounds("archive-lock").is_none(), "not locked: no such line");
+
+        show(cx, &tresor);
+        assert!(panel.read_with(cx, |p, _| matches!(p.content, Content::Locked { .. })), "the names encrypted");
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)), "the preview never asks by itself");
+        let button = cx.debug_bounds("preview-password").expect("the button drawn");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)), "asked");
+        cx.simulate_input("Vorschau-geheim-7z");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SETTLE * 2);
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert_eq!(listed(cx), 2, "listed with the password");
+        assert!(cx.debug_bounds("archive-lock").is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// An archive shows what it holds in a table like the Files panel's:

@@ -34,6 +34,8 @@ mod password;
 mod paths;
 mod progress;
 mod source;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 mod walk;
 
 use std::fmt;

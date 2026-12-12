@@ -49,3 +49,5 @@ regex = "1"
 platzwart-remote = { path = "../remote", features = ["test-server"] }
 # Headless windows for UI tests (no window ever appears on screen).
 gpui-kit = { workspace = true, features = ["test-support"] }
+# Archives locked with a password, written as other programs write them.
+platzwart-archive = { workspace = true, features = ["test-support"] }

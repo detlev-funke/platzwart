@@ -234,5 +234,15 @@
   "Remember in the keychain": "Zapamiętaj w pęku kluczy",
   "The user name or password was not taken.": "Nazwa użytkownika lub hasło nie zostały przyjęte.",
   "This computer wants a user name and password.": "Ten komputer wymaga nazwy użytkownika i hasła.",
-  "Logging in to “{place}” …": "Logowanie do „{place}” …"
+  "Logging in to “{place}” …": "Logowanie do „{place}” …",
+
+  "Checking the password …": "Sprawdzanie hasła …",
+  "Encrypted with {method}, the names of its files too.": "Zaszyfrowano za pomocą {method}, także nazwy plików.",
+  "Encrypted with {method}.": "Zaszyfrowano za pomocą {method}.",
+  "Enter password …": "Wprowadź hasło …",
+  "Extracting needs the password.": "Do wypakowania potrzebne jest hasło.",
+  "Password for “{name}”": "Hasło do „{name}”",
+  "The password is not right – try again.": "Hasło jest nieprawidłowe – spróbuj ponownie.",
+  "{name}: locked with a password": "{name}: chronione hasłem",
+  "{name}: the password is not right": "{name}: hasło jest nieprawidłowe"
 }
