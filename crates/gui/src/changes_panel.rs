@@ -13,7 +13,10 @@
 //! (see `platzwart_shell::processes`), and how much each writes per
 //! second – in all, to this file and any other: exact where a process
 //! writes only the one file. A file written and closed at once is caught
-//! only now and then; the process found last stays.
+//! only now and then; the process found last stays. What the system
+//! writes for a process – through a file mapping, or to a virtual disk of
+//! Hyper-V – counts for no process: telling it per file takes the
+//! kernel's file events (ETW), which need administrator rights.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -141,9 +144,6 @@ struct Looked {
     written: HashMap<u32, (Instant, u64)>,
     /// Per process: the bytes per second it writes, as last measured.
     rates: HashMap<u32, f64>,
-    /// Per virtual disk of Hyper-V: what is written to it per second (see
-    /// `processes::virtual_disk_rates`).
-    disks: HashMap<PathBuf, f64>,
 }
 
 /// What one round on a thread found.
@@ -153,7 +153,6 @@ struct Found {
     created: Vec<(PathBuf, Option<SystemTime>)>,
     written: HashMap<u32, (Instant, u64)>,
     rates: HashMap<u32, f64>,
-    disks: Vec<(PathBuf, f64)>,
 }
 
 /// What a round asks about.
@@ -165,22 +164,20 @@ struct Ask {
     known: Vec<u32>,
     /// Files not yet asked when they were made.
     unmade: Vec<PathBuf>,
-    /// Virtual disks of Hyper-V: what is written to them.
-    disks: Vec<PathBuf>,
 }
 
 impl Ask {
     fn is_empty(&self) -> bool {
-        self.fresh.is_empty() && self.known.is_empty() && self.unmade.is_empty() && self.disks.is_empty()
+        self.fresh.is_empty() && self.known.is_empty() && self.unmade.is_empty()
     }
 }
 
 /// One round (on a thread): the processes that have the files `fresh`
 /// open – and of those already known for them – how much each wrote since
 /// `written` (what each had written before, and when); when the files
-/// `unmade` were made; what Hyper-V writes to the `disks`.
+/// `unmade` were made.
 fn look(ask: Ask, written: HashMap<u32, (Instant, u64)>) -> Found {
-    let Ask { fresh, known, unmade, disks } = ask;
+    let Ask { fresh, known, unmade } = ask;
     let created = unmade
         .into_iter()
         .map(|path| {
@@ -211,10 +208,6 @@ fn look(ask: Ask, written: HashMap<u32, (Instant, u64)>) -> Found {
             }
         }
     }
-    if !disks.is_empty() {
-        let rates = processes::virtual_disk_rates();
-        found.disks = disks.into_iter().filter_map(|disk| processes::virtual_disk_rate(&rates, &disk).map(|rate| (disk, rate))).collect();
-    }
     found
 }
 
@@ -240,8 +233,6 @@ struct Row {
     removed: bool,
     /// The processes holding it, one per line (the tooltip of its cells).
     holders: Option<String>,
-    /// Its rate is what Hyper-V writes to it (a virtual disk).
-    disk: bool,
     /// What each column's value filter compares, in the columns' order.
     values: [String; 9],
 }
@@ -255,15 +246,10 @@ impl Row {
         let process = held.map(|held| held.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         let holders = held.map(|held| held.iter().map(|p| format!("{} ({})", p.name, p.pid)).collect::<Vec<_>>().join("\n"));
         let fresh = now.saturating_duration_since(entry.seen) < FRESH;
-        // A virtual disk: what Hyper-V writes to it, exact – while it
-        // writes, also when the watcher hears little of it.
-        let disk = looked.disks.get(&path).copied().filter(|&rate| rate > 0.0 || fresh);
-        // Else only while the file is being written: the most any of its
+        // Only while the file is being written: the most any of its
         // processes writes.
-        let per_second = disk.or_else(|| {
-            held.filter(|_| fresh).and_then(|held| {
-                held.iter().filter_map(|p| looked.rates.get(&p.pid).copied()).fold(None, |most: Option<f64>, rate| Some(most.map_or(rate, |m| m.max(rate))))
-            })
+        let per_second = held.filter(|_| fresh).and_then(|held| {
+            held.iter().filter_map(|p| looked.rates.get(&p.pid).copied()).fold(None, |most: Option<f64>, rate| Some(most.map_or(rate, |m| m.max(rate))))
         });
         let kind = kind_text(entry.kind);
         let values = [
@@ -294,7 +280,6 @@ impl Row {
             per_second,
             removed: entry.kind == Kind::Removed,
             holders,
-            disk: disk.is_some(),
             values,
             path,
         }
@@ -581,7 +566,6 @@ impl TableDelegate for ChangesTable {
                 .into_any_element(),
             Col::Process | Col::Rate => {
                 let tip = match col {
-                    Col::Rate if row.disk => Some(tr!("What Hyper-V writes to this virtual disk").to_string()),
                     Col::Rate => row.holders.clone().map(|holders| format!("{holders}\n{}", tr!("What it writes in all – to this file and to others, if any"))),
                     _ => row.holders.clone(),
                 };
@@ -862,13 +846,10 @@ impl ChangesPanel {
             .take(MADE_AT_ONCE)
             .map(|(path, _)| path.clone())
             .collect();
-        let disks: Vec<PathBuf> =
-            self.log.iter().filter(|(path, e)| e.kind != Kind::Removed && processes::is_virtual_disk(path)).map(|(path, _)| path.clone()).collect();
-        let ask = Ask { fresh, known, unmade, disks };
+        let ask = Ask { fresh, known, unmade };
         if ask.is_empty() {
             self.looked.rates.clear();
             self.looked.written.clear();
-            self.looked.disks.clear();
             return;
         }
         let written = self.looked.written.clone();
@@ -894,7 +875,6 @@ impl ChangesPanel {
         looked.rates.retain(|pid, _| found.written.contains_key(pid));
         looked.rates.extend(found.rates);
         looked.written = found.written;
-        looked.disks = found.disks.into_iter().collect();
         // What left the log is forgotten.
         let kept: HashSet<&Path> = self.log.iter().map(|(path, _)| path.as_path()).collect();
         looked.holders.retain(|path, _| kept.contains(path.as_path()));
@@ -1307,36 +1287,6 @@ mod tests {
         assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0), "asked too soon: the rate stays");
         panel.update(cx, |p, cx| p.found(Found::default(), cx));
         assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "no longer asked: none");
-    }
-
-    /// A virtual disk of Hyper-V shows what is written to it, as its
-    /// counter tells – also when the watcher last heard of it long ago, as
-    /// long as something is written; without a process; with its own
-    /// tooltip. It is asked for while in the log.
-    #[gpui_kit::test]
-    fn a_virtual_disk_shows_what_hyper_v_writes(cx: &mut TestAppContext) {
-        let activity = Activity::shared(Filter::default());
-        let (panel, cx) = panel_window(cx, &activity);
-        panel.update(cx, |p, cx| p.set_open(true, cx));
-        let disk = root().join("VMs").join("Win11.vhdx");
-        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
-        Activity::lock(&activity).take(&[file(&disk, Kind::Modified, 1 << 30)], long_ago, SystemTime::now());
-        panel.update(cx, |p, cx| p.refresh(cx));
-        cx.run_until_parked();
-        panel.update(cx, |p, cx| p.found(Found { disks: vec![(disk.clone(), 3.0 * 1024. * 1024.)], ..Found::default() }, cx));
-        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(3.0 * 1024. * 1024.));
-        assert_eq!(cell(&panel, cx, 0, Col::Process), "");
-        assert!(panel.read_with(cx, |p, cx| p.table().read(cx).delegate().row(0).unwrap().disk));
-        panel.update(cx, |p, cx| p.found(Found { disks: vec![(disk.clone(), 0.0)], ..Found::default() }, cx));
-        assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "resting, heard of long ago: no rate");
-
-        // Asked for, though heard of long ago (and nothing else to ask).
-        panel.update(cx, |p, cx| {
-            assert!(p.looking.is_none() && p.looked.created.contains_key(&disk));
-            p.ask(cx);
-            assert!(p.looking.is_some(), "a round for the disk");
-        });
-        cx.run_until_parked();
     }
 
     /// A column title dragged before another moves its column there: its

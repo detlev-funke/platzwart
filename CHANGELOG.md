@@ -38,12 +38,13 @@ in the file properties of `platzwart.exe`.
   change, size, created, last change, how often – and which program has
   the file open, with how much that program writes per second (in all:
   exact where it writes only this file; asked while the file changes, no
-  administrator rights needed). For a virtual disk of Hyper-V (`.vhdx`,
-  `.vhd`) it shows what is written to that disk, from Hyper-V's own
-  counters. The same table as elsewhere: sort, filter by value, move a
-  column by dragging its title, double-click to show the file; the file
-  selected shows in the preview and the details until something else is
-  selected in the list. "Reset" counts anew; its own exclusion chips (as in the
+  administrator rights needed; what the system writes for a program –
+  through a file mapping, or a virtual disk of Hyper-V – is not seen,
+  which would need administrator rights). The same table as elsewhere:
+  sort, filter by value, move a column by dragging its title,
+  double-click to show the file; the file selected shows in the preview
+  and the details until something else is selected in the list.
+  "Reset" counts anew; its own exclusion chips (as in the
   search, remembered apart) leave files out. The menu of a file, in the
   column and in the panel, leaves out that file or its folder: a chip
   with the whole path, as `C:\Daten\Cache/` may be typed too. On Linux

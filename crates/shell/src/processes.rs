@@ -9,10 +9,6 @@
 //! - macOS: `libproc` lists a process's open files; `proc_pid_rusage`
 //!   counts what it wrote to disk.
 //!
-//! Hyper-V writes its virtual disks from the system, not from a process of
-//! the user: [`virtual_disk_rates`] reads what each disk writes from its
-//! performance counters (Windows), readable without administrator rights.
-//!
 //! Processes of other users (services) are often hidden from an ordinary
 //! user. Asking takes a while (every process is looked at, or the Restart
 //! Manager asked): for a background thread.
@@ -40,31 +36,6 @@ pub fn bytes_written(pid: u32) -> Option<u64> {
     sys::bytes_written(pid)
 }
 
-/// Whether `path` is a virtual disk of Hyper-V (`.vhdx`, `.vhd` and their
-/// checkpoints `.avhdx`, `.avhd`).
-pub fn is_virtual_disk(path: &std::path::Path) -> bool {
-    let virtual_disk = |ext: &str| ["vhdx", "vhd", "avhdx", "avhd"].iter().any(|e| ext.eq_ignore_ascii_case(e));
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(virtual_disk)
-}
-
-/// Per virtual disk Hyper-V has open, what it writes per second – measured
-/// between this call and the one before (the first one tells nothing yet),
-/// named as the counters name it (`D:-VMs-Win11.vhdx`, see
-/// [`virtual_disk_rate`]). Empty without Hyper-V, or without a disk in use.
-/// Blocks a moment: for a background thread.
-pub fn virtual_disk_rates() -> Vec<(String, f64)> {
-    sys::virtual_disk_rates()
-}
-
-/// The rate of the virtual disk at `path` among `rates` (see
-/// [`virtual_disk_rates`]): the counters name a disk by its path with `-`
-/// for `\` and `/`, compared without case.
-pub fn virtual_disk_rate(rates: &[(String, f64)], path: &std::path::Path) -> Option<f64> {
-    let dashed = |text: &str| text.replace(['\\', '/'], "-").to_lowercase();
-    let wanted = dashed(&path.to_string_lossy());
-    rates.iter().find(|(name, _)| dashed(name) == wanted).map(|&(_, rate)| rate)
-}
-
 /// Each process once, in the order found.
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn push_once(list: &mut Vec<Process>, process: Process) {
@@ -78,13 +49,7 @@ mod sys {
     use std::os::windows::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use std::sync::Mutex;
-
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE};
-    use windows_sys::Win32::System::Performance::{
-        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
-        PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
-    };
     use windows_sys::Win32::System::RestartManager::{
         CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
     };
@@ -192,98 +157,6 @@ mod sys {
         let ok = unsafe { GetProcessIoCounters(process.0, &mut counters) } != 0;
         ok.then_some(counters.WriteTransferCount)
     }
-
-    /// The counter of what Hyper-V's virtual disks write, kept open: a rate
-    /// is told between two collections.
-    struct DiskCounter {
-        query: PDH_HQUERY,
-        counter: PDH_HCOUNTER,
-    }
-
-    // SAFETY: PDH's handles may be used from any thread; the mutex in
-    // `virtual_disk_rates` lets one at a time.
-    unsafe impl Send for DiskCounter {}
-
-    impl DiskCounter {
-        fn open() -> Option<Self> {
-            let mut query: PDH_HQUERY = std::ptr::null_mut();
-            // SAFETY: no data source (live data); `query` is valid for writes.
-            if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != ERROR_SUCCESS {
-                return None;
-            }
-            let path: Vec<u16> = r"\Hyper-V Virtual Storage Device(*)\Write Bytes/sec".encode_utf16().chain(std::iter::once(0)).collect();
-            let mut counter: PDH_HCOUNTER = std::ptr::null_mut();
-            // SAFETY: an open query; the path is NUL-terminated and alive
-            // for the call; `counter` is valid for writes.
-            if unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) } != ERROR_SUCCESS {
-                // SAFETY: opened above, closed once.
-                unsafe { PdhCloseQuery(query) };
-                return None;
-            }
-            Some(Self { query, counter })
-        }
-
-        fn rates(&self) -> Vec<(String, f64)> {
-            // SAFETY: an open query.
-            if unsafe { PdhCollectQueryData(self.query) } != ERROR_SUCCESS {
-                return Vec::new();
-            }
-            let (mut size, mut count) = (0u32, 0u32);
-            // SAFETY: asks for the size only (no buffer).
-            let status = unsafe { PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
-            if status != PDH_MORE_DATA || size == 0 {
-                return Vec::new();
-            }
-            // Aligned for the items (they hold pointers and doubles).
-            let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-            let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-            // SAFETY: `buffer` holds `size` bytes, aligned for the items.
-            if unsafe { PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, items) } != ERROR_SUCCESS {
-                return Vec::new();
-            }
-            // SAFETY: PDH wrote `count` items to the buffer, with their
-            // names (NUL-terminated) behind them in it.
-            let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
-            items
-                .iter()
-                .filter(|item| matches!(item.FmtValue.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) && !item.szName.is_null())
-                .map(|item| {
-                    // SAFETY: a NUL-terminated name in the buffer.
-                    let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(item.szName, wide_len(item.szName)) });
-                    // SAFETY: a double, as asked for.
-                    (name, unsafe { item.FmtValue.Anonymous.doubleValue })
-                })
-                .collect()
-        }
-    }
-
-    /// The length of the NUL-terminated wide string at `text`.
-    ///
-    /// # Safety
-    /// `text` points to a NUL-terminated string.
-    unsafe fn wide_len(text: *const u16) -> usize {
-        let mut len = 0;
-        // SAFETY: up to the NUL, inside the string.
-        while unsafe { *text.add(len) } != 0 {
-            len += 1;
-        }
-        len
-    }
-
-    impl Drop for DiskCounter {
-        fn drop(&mut self) {
-            // SAFETY: opened by `open`, closed once.
-            unsafe { PdhCloseQuery(self.query) };
-        }
-    }
-
-    pub fn virtual_disk_rates() -> Vec<(String, f64)> {
-        // Opened once (`Some(None)`: there is none to read) and kept: the
-        // next call measures from this one.
-        static COUNTER: Mutex<Option<Option<DiskCounter>>> = Mutex::new(None);
-        let mut counter = COUNTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        counter.get_or_insert_with(DiskCounter::open).as_ref().map(DiskCounter::rates).unwrap_or_default()
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -315,10 +188,6 @@ mod sys {
     pub fn bytes_written(pid: u32) -> Option<u64> {
         let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
         io.lines().find_map(|line| line.strip_prefix("wchar:")).and_then(|n| n.trim().parse().ok())
-    }
-
-    pub fn virtual_disk_rates() -> Vec<(String, f64)> {
-        Vec::new()
     }
 }
 
@@ -427,10 +296,6 @@ mod sys {
         let result = unsafe { libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut info).cast::<libc::rusage_info_t>()) };
         (result == 0).then_some(info.ri_diskio_byteswritten)
     }
-
-    pub fn virtual_disk_rates() -> Vec<(String, f64)> {
-        Vec::new()
-    }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -446,33 +311,12 @@ mod sys {
     pub fn bytes_written(_: u32) -> Option<u64> {
         None
     }
-
-    pub fn virtual_disk_rates() -> Vec<(String, f64)> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bytes_written, holders, is_virtual_disk, virtual_disk_rate, virtual_disk_rates};
+    use super::{bytes_written, holders};
     use std::io::Write as _;
-    use std::path::Path;
-
-    /// A virtual disk is found by its path among the counters' names, with
-    /// `-` for `\`, without case; a disk of the same name elsewhere is not
-    /// it. Asked twice on a machine without a virtual machine running: no
-    /// error.
-    #[test]
-    fn virtual_disks_by_their_counters() {
-        let rates = [("C:-VMs-Win11-Virtual Hard Disks-Win11.vhdx".to_string(), 2048.0), ("D:-VMs-Win11.vhdx".to_string(), 7.0)];
-        assert_eq!(virtual_disk_rate(&rates, Path::new(r"c:\vms\win11\Virtual Hard Disks\WIN11.vhdx")), Some(2048.0));
-        assert_eq!(virtual_disk_rate(&rates, Path::new("C:/VMs/Win11/Virtual Hard Disks/Win11.vhdx")), Some(2048.0));
-        assert_eq!(virtual_disk_rate(&rates, Path::new(r"E:\VMs\Win11.vhdx")), None, "the same name elsewhere");
-        assert!(is_virtual_disk(Path::new("a/b.VHDX")) && is_virtual_disk(Path::new("b.avhdx")) && is_virtual_disk(Path::new("c.vhd")));
-        assert!(!is_virtual_disk(Path::new("a/vhdx")) && !is_virtual_disk(Path::new("a.vhdx.txt")));
-        let _ = virtual_disk_rates();
-        let _ = virtual_disk_rates();
-    }
 
     /// A file this process holds open is found held by this process; one
     /// it does not hold, by nobody. What it writes counts in its bytes
