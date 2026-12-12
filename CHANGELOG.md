@@ -16,14 +16,17 @@ in the file properties of `platzwart.exe`.
   with folders shows ▸: a click on it, a double-click or → unfolds the
   folders below the entry, with sizes, sorting, search hits, dragging and
   the context menu as anywhere in the tree; ← folds them and goes back up
-  to the entry. What is opened inside an entry – by a double-click or
-  Enter in the list, the breadcrumbs, Up, the treemap – is shown and
-  selected there, below the entry one went in by, as Explorer does, and
-  no longer unfolds "This PC" down to the folder's own place; a folder
-  outside the entry is shown in its own place as before, and so is a path
-  typed into the address bar or picked below it. Back and Forward and
-  each Files panel remember where their folder was shown. Unpinning an
-  entry selects the folder that was shown below it in its own place.
+  to the entry. The entry itself shows its folder's size beside its name
+  (or what the folders are sorted by), as every folder in the tree does,
+  once that part is scanned. What is opened inside an entry – by a
+  double-click or Enter in the list, the breadcrumbs, Up, the treemap –
+  is shown and selected there, below the entry one went in by, as
+  Explorer does, and no longer unfolds "This PC" down to the folder's own
+  place; a folder outside the entry is shown in its own place as before,
+  and so is a path typed into the address bar or picked below it. Back
+  and Forward and each Files panel remember where their folder was shown.
+  Unpinning an entry selects the folder that was shown below it in its
+  own place.
 - **What changes on disk, file by file.** Beside "Recent folders" in the
   folder tree a second column, "Recently changed", lists the files that
   changed last outside Platzwart (as the watcher sees them); a click shows

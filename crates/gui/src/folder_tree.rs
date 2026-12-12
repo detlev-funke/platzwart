@@ -1915,6 +1915,9 @@ impl FolderTree {
             }
             _ => "",
         };
+        // Beside its name, as beside any folder: its size (or what the
+        // folders are sorted by) – once that part is scanned.
+        let value = resolved.zip(tree).map(|(node, tree)| self.value_column(tree, ix, node, cx));
         let theme = cx.theme();
         let (fg, muted, accent, primary) = (theme.foreground, theme.muted_foreground, theme.list_active, theme.primary);
         self.row_base(ix, selected, cx)
@@ -1949,6 +1952,7 @@ impl FolderTree {
                     .text_color(if resolved.is_some() { fg } else { muted })
                     .child(favorite.label.clone()),
             )
+            .children(value)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1993,12 +1997,6 @@ impl FolderTree {
         };
         let theme = cx.theme();
         let (fg, muted, accent) = (theme.foreground, theme.muted_foreground, theme.list_active);
-        // While searching sizes and file counts are those of the matches: in
-        // the search's color.
-        // In the network only what is opened is read: no sizes there.
-        let value = if tree.network_depth(node_id).is_some() { String::new() } else { self.value_shown(tree, node_id) };
-        let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::OnDisk | SortBy::Files);
-        let value_color = if of_matches { theme.primary } else { muted };
         let is_drive = node_id == tree.root() || node.parent == tree.root() || subst.is_some();
         let icon_color = if is_drive { muted } else { theme.primary };
         let is_folder = node_id != tree.root() && !is_drive;
@@ -2100,16 +2098,26 @@ impl FolderTree {
                     .child(name),
             )
             .when(node.repository, |this| this.child(model::repository_mark(cx)))
-            .child(
-                div()
-                    .debug_selector(move || format!("tree-value-{ix}"))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(value_color)
-                    .when(!node.is_complete(), |this| this.italic())
-                    .child(value),
-            )
+            .child(self.value_column(tree, ix, node_id, cx))
             .into_any_element()
+    }
+
+    /// The column beside the name of folder `node_id` in row `ix`: what the
+    /// folders are sorted by (see [`value_shown`](Self::value_shown)) –
+    /// slanted while the folder is still being read; while searching,
+    /// sizes and file counts are those of the matches, in the search's
+    /// color. In the network only what is opened is read: nothing there.
+    fn value_column(&self, tree: &TreeView, ix: usize, node_id: NodeId, cx: &App) -> Div {
+        let value = if tree.network_depth(node_id).is_some() { String::new() } else { self.value_shown(tree, node_id) };
+        let of_matches = self.matched.is_some() && matches!(self.sections.order.by, SortBy::Name | SortBy::Size | SortBy::OnDisk | SortBy::Files);
+        let color = if of_matches { cx.theme().primary } else { cx.theme().muted_foreground };
+        div()
+            .debug_selector(move || format!("tree-value-{ix}"))
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(color)
+            .when(!tree.node(node_id).is_complete(), |this| this.italic())
+            .child(value)
     }
 
     fn dropped(&mut self, target: NodeId, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2930,7 +2938,8 @@ mod place_tests {
 
     /// Beside each folder: what the folders are sorted by – by name, the
     /// size; by files, how many (while searching: of the matches); by a
-    /// date, the day. Drawn, the value keeps clear of the scrollbar.
+    /// date, the day. Beside a Quick access entry too, once its folder is
+    /// scanned. Drawn, the value keeps clear of the scrollbar.
     #[gpui_kit::test]
     fn the_column_shows_what_is_sorted_by(cx: &mut TestAppContext) {
         use super::{Order, SortBy};
@@ -2959,6 +2968,9 @@ mod place_tests {
         let (tree, cx) = cx.add_window_view(|_, cx| FolderTree::new(cx));
         let by = |by: SortBy| Order { by, descending: by.descending_at_first() };
         let values = tree.update(cx, |t, cx| {
+            // Quick access: "alpha", and a folder not there (nothing is saved).
+            t.favorites.push(crate::favorites::for_path(&root.join("alpha")));
+            t.favorites.push(crate::favorites::for_path(&root.join("nirgends")));
             t.set_tree(shared.clone(), cx);
             let mut values = Vec::new();
             for order in SortBy::ALL {
@@ -2980,6 +2992,9 @@ mod place_tests {
         cx.run_until_parked();
         let width = cx.update(|window, _| window.viewport_size().width);
         let rows = tree.read_with(cx, |t, _| t.rows.len());
+        assert_eq!(tree.read_with(cx, |t, _| t.rows[1..3].to_vec()), [Row::Favorite(0), Row::Favorite(1)]);
+        assert!(cx.debug_bounds("tree-value-1").is_some(), "beside the entry for “alpha”");
+        assert!(cx.debug_bounds("tree-value-2").is_none(), "none beside the one not there");
         let drawn: Vec<_> = (0..rows).filter_map(|ix| cx.debug_bounds(format!("tree-value-{ix}").leak())).collect();
         assert!(!drawn.is_empty(), "values drawn");
         for bounds in drawn {
