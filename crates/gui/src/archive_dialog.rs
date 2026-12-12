@@ -364,7 +364,7 @@ impl ArchiveForm {
             let mut stack = nodes;
             while let Some(id) = stack.pop() {
                 let node = tree.node(id);
-                if node.removed || matcher.excludes(tree.name(id), node.is_dir(), node.size) {
+                if node.removed || matcher.excludes_at(tree.name(id), node.is_dir(), node.size, || tree.path(id)) {
                     continue;
                 }
                 if node.is_dir() {
@@ -600,7 +600,7 @@ pub fn exclusion_filter(exclusions: Exclusions) -> Box<platzwart_archive::Filter
     let matcher = exclusions.matcher();
     Box::new(move |path: &Path, metadata: &std::fs::Metadata| {
         let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-        !matcher.excludes(&name, metadata.is_dir(), metadata.len())
+        !matcher.excludes_at(&name, metadata.is_dir(), metadata.len(), || path.to_path_buf())
     })
 }
 
@@ -634,6 +634,19 @@ mod tests {
         assert_eq!(form.read_with(cx, |f, _| f.totals), None, "not yet");
         cx.run_until_parked();
         assert_eq!(form.read_with(cx, |f, _| f.totals), Some((2, 8)));
+
+        // A file left out by its whole path: counted without it, and not
+        // packed (the archive's filter).
+        let mut exclusions = Exclusions::default();
+        exclusions.files.push(dir.join("ordner").join("b.txt").to_string_lossy().into_owned());
+        let nodes = vec![tree.handle().view().find_path(&dir.join("a.txt")).unwrap(), tree.handle().view().find_path(&dir.join("ordner")).unwrap()];
+        let entries = vec![dir.join("a.txt"), dir.join("ordner")];
+        let without = cx.update(|window, cx| cx.new(|cx| ArchiveForm::new(entries, 8, &exclusions, tree.clone(), nodes, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(without.read_with(cx, |f, _| f.totals), Some((1, 5)));
+        let filter = super::exclusion_filter(exclusions);
+        let packed = |path: std::path::PathBuf| filter(&path, &std::fs::metadata(&path).unwrap());
+        assert!(!packed(dir.join("ordner").join("b.txt")) && packed(dir.join("a.txt")) && packed(dir.join("ordner")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

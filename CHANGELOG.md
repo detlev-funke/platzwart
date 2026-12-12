@@ -52,6 +52,13 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- Exclusion chips with a whole path – `C:\Daten\Cache/` for that folder,
+  `C:\Daten\Notiz.txt` for that file – now work in the folder tree, the
+  search, the lists and when packing an archive too: only that folder
+  (with all it holds) or that file is left out, not others of the same
+  name. A wildcard stands for one part of the path (`C:\Daten\*\Cache/`),
+  and the last part of a path decides whether it is a folder or a file
+  (`C:\Da.ten\Cache` is a folder).
 - Subst drives remember the same way where one went in: Back and Forward
   and switching Files panels show a folder below the subst drive again.
   A path typed into the address bar is now shown in its own place, also

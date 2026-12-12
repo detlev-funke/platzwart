@@ -130,7 +130,8 @@ impl Exclusions {
     /// Guess what typed text means and normalize it:
     /// `name/` is a folder, `*.log` or `.log` an extension, `name.txt` or a
     /// pattern a file, a well-known folder name (`node_modules`, `.git`) a
-    /// folder, any other plain name a folder.
+    /// folder, any other plain name a folder. A whole path (`C:\Daten\Cache`)
+    /// is one folder or file, as its last part says.
     pub fn classify(text: &str) -> Option<(ExclusionKind, String)> {
         let text = text.trim();
         if text.is_empty() {
@@ -140,18 +141,19 @@ impl Exclusions {
             let folder = folder.trim_end_matches(['/', '\\']);
             return (!folder.is_empty()).then(|| (ExclusionKind::Folder, folder.to_string()));
         }
-        let lower = text.to_lowercase();
-        if KNOWN_FOLDERS.contains(&lower.as_str()) {
+        // A whole path: its last part says what it is.
+        let name = if is_path(text) { text.rsplit(['/', '\\']).next().unwrap_or(text) } else { text };
+        if KNOWN_FOLDERS.contains(&name.to_lowercase().as_str()) {
             return Some((ExclusionKind::Folder, text.to_string()));
         }
-        let ext = text.strip_prefix("*.").or_else(|| text.strip_prefix('.'));
+        let ext = text.strip_prefix("*.").or_else(|| text.strip_prefix('.')).filter(|_| !is_path(text));
         if let Some(ext) = ext
             && !ext.is_empty()
             && !ext.contains(['.', '*', '?'])
         {
             return Some((ExclusionKind::Extension, ext.to_lowercase()));
         }
-        if text.contains(['.', '*', '?']) {
+        if name.contains(['.', '*', '?']) {
             return Some((ExclusionKind::File, text.to_string()));
         }
         Some((ExclusionKind::Folder, text.to_string()))
@@ -186,12 +188,15 @@ impl Exclusions {
         // `ExclusionMatcher::excludes_file_path`).
         let (folder_paths, folders): (Vec<String>, Vec<String>) = self.folders.iter().cloned().partition(|f| is_path(f));
         let (file_paths, files): (Vec<String>, Vec<String>) = self.files.iter().cloned().partition(|f| is_path(f));
-        let slashed = |paths: Vec<String>| paths.iter().map(|p| slashed(p)).collect::<Vec<_>>();
+        let slashed = |paths: Vec<String>| paths.iter().map(|p| slashed(p).trim_end_matches('/').to_string()).collect::<Vec<_>>();
+        let (folder_paths, file_paths) = (NamePatterns::new(&slashed(folder_paths)), NamePatterns::new(&slashed(file_paths)));
         ExclusionMatcher {
             folders: NamePatterns::new(&folders),
             files: NamePatterns::new(&files),
-            folder_paths: NamePatterns::new(&slashed(folder_paths)),
-            file_paths: NamePatterns::new(&slashed(file_paths)),
+            folder_tails: folder_paths.tails(),
+            file_tails: file_paths.tails(),
+            folder_paths,
+            file_paths,
             extensions: self.extensions.iter().map(|e| e.to_lowercase()).collect(),
             min_size: self.min_size,
             max_size: self.max_size,
@@ -235,6 +240,37 @@ impl NamePatterns {
         let lower: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
         self.globs.iter().any(|pattern| glob_match(pattern, &lower))
     }
+
+    /// The same for whole paths (`/` between the parts): a wildcard stands
+    /// for a part or some of it, never for several.
+    fn matches_path(&self, path: &str) -> bool {
+        if self.exact.iter().any(|n| eq_ignore_case(n, path)) {
+            return true;
+        }
+        if self.globs.is_empty() {
+            return false;
+        }
+        let lower: Vec<char> = path.chars().flat_map(char::to_lowercase).collect();
+        self.globs.iter().any(|pattern| {
+            let (mut wanted, mut parts) = (pattern.split(|&c| c == '/'), lower.split(|&c| c == '/'));
+            loop {
+                match (wanted.next(), parts.next()) {
+                    (Some(wanted), Some(part)) if glob_match(wanted, part) => {}
+                    (None, None) => return true,
+                    _ => return false,
+                }
+            }
+        })
+    }
+
+    /// The last part of each path: an entry named otherwise is none of them.
+    fn tails(&self) -> Self {
+        let tail = |path: &[char]| path[path.iter().rposition(|&c| c == '/').map_or(0, |i| i + 1)..].to_vec();
+        Self {
+            exact: self.exact.iter().map(|path| path.rsplit('/').next().unwrap_or(path).to_string()).collect(),
+            globs: self.globs.iter().map(|path| tail(path)).collect(),
+        }
+    }
 }
 
 /// [`Exclusions`] prepared for checking millions of entries: no allocation
@@ -246,6 +282,9 @@ pub struct ExclusionMatcher {
     /// Folders and files given by their whole paths (`/` between the parts).
     folder_paths: NamePatterns,
     file_paths: NamePatterns,
+    /// The last parts of those paths: only an entry named so needs its path.
+    folder_tails: NamePatterns,
+    file_tails: NamePatterns,
     extensions: Vec<String>,
     min_size: Option<u64>,
     max_size: Option<u64>,
@@ -279,6 +318,38 @@ impl ExclusionMatcher {
         self.excludes_file_name(name) || self.excludes_size(size)
     }
 
+    /// [`Self::excludes`], and by the whole path where folders or files are
+    /// given so: `path` is asked for only where the entry's name is the
+    /// last part of one of them (rarely, so a tree's many entries need no
+    /// path each).
+    pub fn excludes_at(&self, name: &str, is_dir: bool, size: u64, path: impl FnOnce() -> std::path::PathBuf) -> bool {
+        self.excludes(name, is_dir, size) || (self.wants_path(name, is_dir) && self.excludes_path(&path(), is_dir))
+    }
+
+    /// [`Self::excludes_at`] for an entry of the tree: also those left out
+    /// one by one.
+    pub fn excludes_node_at(&self, id: NodeId, name: &str, is_dir: bool, size: u64, path: impl FnOnce() -> std::path::PathBuf) -> bool {
+        (!self.nodes.is_empty() && self.nodes.contains(&id)) || self.excludes_at(name, is_dir, size, path)
+    }
+
+    /// Folders or files are given by their whole paths.
+    pub fn has_paths(&self) -> bool {
+        !self.folder_paths.is_empty() || !self.file_paths.is_empty()
+    }
+
+    /// Whether an entry named `name` may be one given by its whole path:
+    /// only then does [`Self::excludes_at`] need its path.
+    pub fn wants_path(&self, name: &str, is_dir: bool) -> bool {
+        let tails = if is_dir { &self.folder_tails } else { &self.file_tails };
+        !tails.is_empty() && tails.matches(name)
+    }
+
+    /// The folder or file at `path` is one given by its whole path.
+    fn excludes_path(&self, path: &std::path::Path, is_dir: bool) -> bool {
+        let paths = if is_dir { &self.folder_paths } else { &self.file_paths };
+        paths.matches_path(slashed(&path.to_string_lossy()).trim_end_matches('/'))
+    }
+
     /// Whether to leave out the file at `path`: by the folders on the way
     /// to it (their names, or their paths where given so), by its name
     /// and extension (or its path), and by its size where it is known.
@@ -292,9 +363,8 @@ impl ExclusionMatcher {
         (!self.folders.is_empty() && names.any(|folder| self.folders.matches(&folder)))
             || self.excludes_file_name(&name)
             || size.is_some_and(|size| self.excludes_size(size))
-            || (!self.file_paths.is_empty() && self.file_paths.matches(&slashed(&path.to_string_lossy())))
-            || (!self.folder_paths.is_empty()
-                && path.ancestors().skip(1).any(|folder| self.folder_paths.matches(slashed(&folder.to_string_lossy()).trim_end_matches('/'))))
+            || (!self.file_paths.is_empty() && self.excludes_path(path, false))
+            || (!self.folder_paths.is_empty() && path.ancestors().skip(1).any(|folder| self.excludes_path(folder, true)))
     }
 
     /// A file left out by its name or extension.
@@ -471,6 +541,11 @@ pub fn find_by_name(
     exclusions: &Exclusions,
     limit: usize,
 ) -> Vec<NodeId> {
+    find_with(tree, under, query, &exclusions.matcher(), limit)
+}
+
+/// [`find_by_name`] with the exclusions prepared.
+fn find_with(tree: &TreeView, under: NodeId, query: &Query, exclusions: &ExclusionMatcher, limit: usize) -> Vec<NodeId> {
     let mut hits = Vec::new();
     // Inside a folder the folder filter lets through (or there is none)?
     let inside_at_start =
@@ -480,7 +555,7 @@ pub fn find_by_name(
     while let Some((id, inside)) = stack.pop() {
         let node = tree.node(id);
         let name = tree.name(id);
-        if exclusions.excludes_node(id, name, node.is_dir(), node.size) {
+        if exclusions.excludes_node_at(id, name, node.is_dir(), node.size, || tree.path(id)) {
             continue;
         }
         // Without terms only files are matches (all PDFs, everything in "src").
@@ -514,6 +589,7 @@ pub fn update_by_name(
     changes: &[Change],
 ) -> Vec<NodeId> {
     use std::collections::HashSet;
+    let exclusions = &exclusions.matcher();
     // Moved to a new row with its folder listed again: what lies below it follows.
     let under = tree.moved(under).unwrap_or(under);
     let below_under = |id: NodeId| id != under && tree.ancestors_and_self(id).any(|a| a == under);
@@ -561,7 +637,7 @@ pub fn update_by_name(
     let reachable = |id: NodeId| {
         tree.ancestors_and_self(id).take_while(|&a| a != under).all(|a| {
             let node = tree.node(a);
-            !node.removed && !node.hidden && !exclusions.excludes_node(a, tree.name(a), node.is_dir(), node.size)
+            !node.removed && !node.hidden && !exclusions.excludes_node_at(a, tree.name(a), node.is_dir(), node.size, || tree.path(a))
         })
     };
     let inside = |dir: NodeId| query.folders.is_empty() || tree.ancestors_and_self(dir).any(|a| query.opens(tree.name(a)));
@@ -569,7 +645,10 @@ pub fn update_by_name(
         let node = tree.node(id);
         let name = tree.name(id);
         let wanted = if query.has_terms() { query.matches_name(name) } else { !node.is_dir() };
-        inside && wanted && query.type_ok(name, node.is_dir()) && !exclusions.excludes_node(id, name, node.is_dir(), node.size)
+        inside
+            && wanted
+            && query.type_ok(name, node.is_dir())
+            && !exclusions.excludes_node_at(id, name, node.is_dir(), node.size, || tree.path(id))
     };
     // The entries of each folder that changed, looked at again.
     for &dir in &changed {
@@ -590,7 +669,7 @@ pub fn update_by_name(
             found.push(id);
         }
         if tree.node(id).is_dir() {
-            found.extend(find_by_name(tree, id, query, exclusions, usize::MAX));
+            found.extend(find_with(tree, id, query, exclusions, usize::MAX));
         }
     }
     found.sort_unstable();
@@ -601,16 +680,17 @@ pub fn update_by_name(
 /// Files below `under`, with their paths, minus exclusions. Input for
 /// [`search_contents`] and for archiving.
 pub fn files_below(tree: &TreeView, under: NodeId, exclusions: &Exclusions) -> Vec<(NodeId, PathBuf)> {
+    let exclusions = exclusions.matcher();
     let mut files = Vec::new();
     let mut stack = vec![(under, tree.path(under))];
     while let Some((id, path)) = stack.pop() {
         for child in tree.live_children(id) {
             let node = tree.node(child);
             let name = tree.name(child);
-            if exclusions.excludes_node(child, name, node.is_dir(), node.size) {
+            let child_path = path.join(name);
+            if exclusions.excludes_node_at(child, name, node.is_dir(), node.size, || child_path.clone()) {
                 continue;
             }
-            let child_path = path.join(name);
             match node.kind {
                 NodeKind::Dir => stack.push((child, child_path)),
                 NodeKind::File => files.push((child, child_path)),
@@ -850,6 +930,7 @@ mod tests {
             }
         };
         let no_lib = Exclusions { folders: vec!["lib".into()], ..Default::default() };
+        let no_src_lib = Exclusions { folders: vec![root.join("src").join("lib").to_string_lossy().into_owned()], ..Default::default() };
         // Below the top, and below "docs" – which moves to a new row once
         // the top is listed again with something new.
         let docs = at(&tree, "docs");
@@ -858,6 +939,7 @@ mod tests {
             ("PDFs", top, query(&[], |o| o.extensions = vec!["pdf".into()]), Exclusions::default()),
             ("in src", top, query(&[], |o| o.folders = vec!["src".into()]), Exclusions::default()),
             ("a, no lib", top, query(&["a"], |_| {}), no_lib),
+            ("a, no src/lib by its path", top, query(&["a"], |_| {}), no_src_lib),
             ("a in docs", docs, query(&["a"], |_| {}), Exclusions::default()),
         ];
         let anew = |tree: &FsTree, (_, under, query, exclusions): &(&str, NodeId, Query, Exclusions)| {
@@ -1023,6 +1105,13 @@ mod tests {
         assert_eq!(ex.files, ["Thumbs.db", "~$*"]);
         assert_eq!(Exclusions::classify(".git"), Some((ExclusionKind::Folder, ".git".into())));
         assert_eq!(Exclusions::classify("  "), None);
+        // Whole paths: their last part says what they are.
+        let classify = |typed: &str| Exclusions::classify(typed).unwrap();
+        assert_eq!(classify(r"C:\Daten\Cache/"), (ExclusionKind::Folder, r"C:\Daten\Cache".into()));
+        assert_eq!(classify(r"C:\Da.ten\Cache"), (ExclusionKind::Folder, r"C:\Da.ten\Cache".into()), "a dot further up");
+        assert_eq!(classify(r"C:\Daten\Notiz.txt"), (ExclusionKind::File, r"C:\Daten\Notiz.txt".into()));
+        assert_eq!(classify("/home/jan/.cache"), (ExclusionKind::Folder, "/home/jan/.cache".into()));
+        assert_eq!(classify("./log"), (ExclusionKind::Folder, "./log".into()), "no extension");
 
         assert!(ex.excludes("x.tmp", false, 1));
         assert!(ex.excludes("NODE_MODULES", true, 0));
@@ -1060,6 +1149,14 @@ mod tests {
 
         let files = files_below(&tree.view(crate::tree::ALL), top, &skip);
         assert_eq!(files.len(), 3);
+        // The folder given by its whole path: the same; a path elsewhere
+        // leaves nothing out.
+        let by_path = |path: PathBuf| Exclusions { folders: vec![path.to_string_lossy().into_owned()], ..Default::default() };
+        let (skip_path, elsewhere) = (by_path(root.join("skip")), by_path(root.join("sub").join("skip")));
+        assert_eq!(find_by_name(&tree.view(crate::tree::ALL), top, &query(&["notes"], |_| {}), &skip_path, 10), hits);
+        assert_eq!(files_below(&tree.view(crate::tree::ALL), top, &skip_path), files);
+        assert_eq!(find_by_name(&tree.view(crate::tree::ALL), top, &query(&["notes"], |_| {}), &elsewhere, 10).len(), 3);
+        assert_eq!(files_below(&tree.view(crate::tree::ALL), top, &elsewhere).len(), 4);
         let cache = Arc::new(ContentCache::new(1 << 20));
         let run = |files: Vec<(NodeId, PathBuf)>| {
             let mut search = search_contents(files, &query(&["MONTAG"], |o| o.contents = true), cache.clone());
@@ -1255,6 +1352,40 @@ mod tests {
         assert!(matcher.excludes_file_path(p("/daten/Notiz.txt"), None), "that file");
         assert!(!matcher.excludes_file_path(p("/daten/unter/notiz.txt"), None), "another of that name");
         assert!(!matcher.excludes("Cache", true, 0) && !matcher.excludes("notiz.txt", false, 0), "paths are no names");
+
+        // An entry of a tree: by name and path – the path asked for only
+        // where the name is that of one given.
+        let asked = std::cell::Cell::new(0);
+        let count = &asked;
+        let at = |path: &'static str| {
+            move || {
+                count.set(count.get() + 1);
+                std::path::PathBuf::from(path)
+            }
+        };
+        assert!(matcher.excludes_at("CACHE", true, 0, at("/daten/cache")), "that folder");
+        assert!(!matcher.excludes_at("cache", true, 0, at("/anders/cache")), "another of that name");
+        assert!(matcher.excludes_at("notiz.txt", false, 5, at("/Daten/NOTIZ.TXT")), "that file");
+        assert_eq!(asked.get(), 3);
+        assert!(!matcher.excludes_at("cache", false, 0, at("/daten/cache")), "a file where the folder was");
+        assert!(!matcher.excludes_at("brief.txt", false, 5, at("/daten/brief.txt")));
+        assert!(!matcher.excludes_at("daten", true, 0, at("/daten")), "the folder above");
+        assert_eq!(asked.get(), 3, "no path asked for where the name is another");
+
+        // A wildcard stands for one part, or some of it.
+        let mut globs = Exclusions::default();
+        globs.add(ExclusionKind::Folder, "/daten/*/cache".into());
+        globs.add(ExclusionKind::File, "/daten/*.log".into());
+        globs.add(ExclusionKind::Folder, "/bau*".into());
+        let globs = globs.matcher();
+        assert!(globs.excludes_file_path(p("/daten/a/cache/x.bin"), None), "one part");
+        assert!(!globs.excludes_file_path(p("/daten/a/b/cache/x.bin"), None), "not two");
+        assert!(globs.excludes_file_path(p("/Daten/Server.LOG"), None));
+        assert!(!globs.excludes_file_path(p("/daten/unter/server.log"), None), "only in that folder");
+        assert!(globs.excludes_file_path(p("/baustelle/x"), None) && !globs.excludes_file_path(p("/neu/baustelle/x"), None));
+        assert!(globs.excludes_at("cache", true, 0, || "/daten/a/cache".into()));
+        assert!(!globs.excludes_at("cache", true, 0, || "/daten/cache".into()));
+        assert!(globs.excludes_at("Baustelle", true, 0, || "/Baustelle".into()));
     }
 }
 

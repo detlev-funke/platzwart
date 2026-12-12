@@ -151,16 +151,19 @@ fn name_hits(tree: &TreeView, scope: NodeId, query: Option<&Query>, listed: Opti
             hits
         }
         // Only lists: what they hold, but what is left out.
-        None => listed
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&n| {
-                let node = tree.node(n);
-                !tree.ancestors_and_self(n).any(|a| tree.node(a).hidden || tree.node(a).removed)
-                    && !exclusions.excludes_node(n, tree.name(n), node.is_dir(), node.size)
-            })
-            .collect(),
+        None => {
+            let exclusions = exclusions.matcher();
+            listed
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&n| {
+                    let node = tree.node(n);
+                    !tree.ancestors_and_self(n).any(|a| tree.node(a).hidden || tree.node(a).removed)
+                        && !exclusions.excludes_node_at(n, tree.name(n), node.is_dir(), node.size, || tree.path(n))
+                })
+                .collect()
+        }
     };
     hits.sort_unstable();
     hits
@@ -310,4 +313,38 @@ impl Platzwart {
 
 pub(super) fn matches_in(n: usize, folder: &str) -> String {
     trn!(n, "{n} match in {folder}", "{n} matches in {folder}", folder = folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use platzwart_core::search::Exclusions;
+
+    use super::name_hits;
+
+    /// Only what lists hold, without what the exclusions leave out: a
+    /// folder given by its whole path too – not another of that name.
+    #[test]
+    fn listed_without_a_folder_given_by_its_path() {
+        let root = std::env::temp_dir().join(format!("platzwart-seeking-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["a/cache", "b/cache"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["a/cache/x.bin", "b/cache/y.bin"] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let tree = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let view = tree.view(platzwart_core::ALL);
+        let (top, x, y) = (tree.find_path(&root).unwrap(), tree.find_path(&root.join("a/cache/x.bin")).unwrap(), tree.find_path(&root.join("b/cache/y.bin")).unwrap());
+        let (a_cache, b_cache) = (tree.find_path(&root.join("a/cache")).unwrap(), tree.find_path(&root.join("b/cache")).unwrap());
+        let listed: HashSet<_> = [x, y, a_cache, b_cache].into();
+        let exclusions = Exclusions { folders: vec![root.join("a").join("cache").to_string_lossy().into_owned()], ..Default::default() };
+        // (What lies in it, the window's view hides already.)
+        let mut wanted = vec![x, b_cache, y];
+        wanted.sort_unstable();
+        assert_eq!(name_hits(&view, top, None, Some(&listed), &exclusions), wanted);
+    }
 }

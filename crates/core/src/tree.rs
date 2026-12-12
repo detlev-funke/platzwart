@@ -564,12 +564,14 @@ impl FsTree {
             f.child_count = count;
             f.spare = 0;
             // Each lens: what it leaves out; the rest counts as folders above.
+            let paths = self.paths_wanted(added.iter().copied());
             let Self { rows, names, lenses, .. } = self;
             for lens in kept(lenses) {
                 let parent_hidden = lens.hides(parent);
                 let mut dirs = 0;
                 for &child in &added {
-                    if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, &rows[child as usize]), true, 0)) {
+                    let path = || paths.get(&child).cloned().unwrap_or_default();
+                    if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes_at(name_of(names, &rows[child as usize]), true, 0, path)) {
                         lens.hide(child);
                     } else {
                         dirs += 1;
@@ -908,7 +910,9 @@ impl FsTree {
                 // Drives are never left out.
                 if id != 0
                     && (lens.hides(id)
-                        || filter.as_ref().is_some_and(|f| f.excludes_node(child, name_of(names, row), row.kind == NodeKind::Dir, row.size)))
+                        || filter
+                            .as_ref()
+                            .is_some_and(|f| f.excludes_node_at(child, name_of(names, row), row.kind == NodeKind::Dir, row.size, || self.path(child))))
                 {
                     lens.hide(child);
                 }
@@ -1120,13 +1124,15 @@ impl FsTree {
     /// (all of them where it hides `parent`) are hidden, the rest count up
     /// from `parent` – a hidden folder counts for nothing above it.
     fn count_new(&mut self, parent: NodeId, children: impl Iterator<Item = NodeId> + Clone) {
+        let paths = self.paths_wanted(children.clone());
         let Self { rows, names, lenses, .. } = self;
         for lens in kept(lenses) {
             let parent_hidden = lens.hides(parent);
             let mut sum = Weight::default();
             for child in children.clone() {
                 let row = &rows[child as usize];
-                if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes(name_of(names, row), row.kind == NodeKind::Dir, row.size)) {
+                let path = || paths.get(&child).cloned().unwrap_or_default();
+                if parent_hidden || lens.filter.as_ref().is_some_and(|f| f.excludes_at(name_of(names, row), row.kind == NodeKind::Dir, row.size, path)) {
                     lens.hide(child);
                     continue;
                 }
@@ -1136,6 +1142,22 @@ impl FsTree {
                 lens.change(rows, parent, sum, false);
             }
         }
+    }
+
+    /// The paths of those of `ids` a lens may leave out by their whole
+    /// path (see [`ExclusionMatcher::wants_path`]) – mostly none, as no
+    /// lens has a path given.
+    fn paths_wanted(&self, ids: impl Iterator<Item = NodeId>) -> HashMap<NodeId, PathBuf> {
+        let filters: Vec<&ExclusionMatcher> = self.lenses.iter().filter_map(|lens| lens.filter.as_ref()).filter(|f| f.has_paths()).collect();
+        if filters.is_empty() {
+            return HashMap::new();
+        }
+        ids.filter(|&id| {
+            let is_dir = self.row(id).kind == NodeKind::Dir;
+            filters.iter().any(|f| f.wants_path(self.name(id), is_dir))
+        })
+        .map(|id| (id, self.path(id)))
+        .collect()
     }
 
     /// A token under which the directory `id` may be listed again – its own
@@ -2320,6 +2342,61 @@ mod tests {
         let counted = tree.count_without(None);
         assert!(tree.take_counted(OWN, counted));
         assert_eq!(size(&tree), 162);
+    }
+
+    /// A folder or file given by its whole path: only that one is left
+    /// out, not others of the same name – set before the scan (as the
+    /// entries come), after it (counted afresh) and for folders named on
+    /// demand (shares of the network) alike.
+    #[test]
+    fn exclusions_by_whole_paths() {
+        use crate::search::{ExclusionKind, Exclusions};
+        let root = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
+        let listings = || {
+            vec![
+                Listing { token: 0, entries: vec![dir("daten", 1), dir("anders", 2)], errors: 0, relist: false },
+                Listing { token: 1, entries: vec![dir("cache", 3), file("notiz.txt", 10)], errors: 0, relist: false },
+                Listing { token: 2, entries: vec![dir("cache", 4), file("notiz.txt", 20)], errors: 0, relist: false },
+                Listing { token: 3, entries: vec![file("x.bin", 100)], errors: 0, relist: false },
+                Listing { token: 4, entries: vec![file("y.bin", 200)], errors: 0, relist: false },
+            ]
+        };
+        let mut exclusions = Exclusions::default();
+        // As typed: the case and the separators the user's.
+        exclusions.add(ExclusionKind::Folder, root.join("Daten").join("CACHE").to_string_lossy().replace('\\', "/"));
+        exclusions.add(ExclusionKind::File, root.join("daten").join("Notiz.txt").to_string_lossy().into_owned());
+        const OWN: LensId = 1;
+        let totals = |t: &FsTree, lens: LensId| {
+            let root = t.view(lens).node(0);
+            (root.size, root.files, root.dirs)
+        };
+        let seen = |t: &FsTree, path: &[&str]| t.view(OWN).find_path(&path.iter().fold(root.to_path_buf(), |p, part| p.join(part))).is_some();
+
+        let mut early = FsTree::new([(root, "System")]);
+        early.set_exclusions(OWN, Some(&exclusions));
+        listings().into_iter().for_each(|l| early.apply(l));
+        let mut late = FsTree::new([(root, "System")]);
+        listings().into_iter().for_each(|l| late.apply(l));
+        late.set_exclusions(OWN, Some(&exclusions));
+        for tree in [&early, &late] {
+            assert_eq!(totals(tree, ALL), (330, 4, 4));
+            assert_eq!(totals(tree, OWN), (220, 2, 3), "without daten/cache and daten/notiz.txt");
+            assert!(!seen(tree, &["daten", "cache"]) && !seen(tree, &["daten", "cache", "x.bin"]) && !seen(tree, &["daten", "notiz.txt"]));
+            assert!(seen(tree, &["anders", "cache", "y.bin"]) && seen(tree, &["anders", "notiz.txt"]), "others of the same names");
+        }
+
+        // A share given by its path.
+        let mut tree = FsTree::with_on_demand([(root, "System")], [(Path::new(NETWORK), "Network", true)]);
+        tree.set_exclusions(OWN, Some(&Exclusions { folders: vec![r"\\nas\Fotos".into()], ..Default::default() }));
+        tree.apply(Listing { token: 0, entries: vec![file("f", 1)], errors: 0, relist: false });
+        let network = tree.network().unwrap();
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let computers = tree.add_on_demand(network, &names(&["NAS", "PC"]));
+        let nas = tree.add_on_demand(computers[0], &names(&["Daten", "Fotos"]));
+        let pc = tree.add_on_demand(computers[1], &names(&["Fotos"]));
+        let view = tree.view(OWN);
+        let shown: Vec<_> = [nas[0], nas[1], pc[0]].iter().map(|&s| view.live_children(view.node(s).parent).any(|c| c == s)).collect();
+        assert_eq!(shown, [true, false, true], "only that share");
     }
 
     /// Two windows, each with exclusions of its own, and one without: each
