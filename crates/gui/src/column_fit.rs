@@ -21,6 +21,12 @@ impl Measure {
         self.style = Some(window.text_style());
     }
 
+    /// The text size the cells were last drawn in (tests).
+    #[cfg(test)]
+    pub fn text_size(&self, window: &Window) -> Pixels {
+        self.style.as_ref().expect("a cell drawn").font_size.to_pixels(window.rem_size())
+    }
+
     fn style(&self, window: &Window) -> TextStyle {
         self.style.clone().unwrap_or_else(|| window.text_style())
     }

@@ -98,6 +98,7 @@ mod search_chips;
 mod search_terms;
 mod shell;
 mod single_instance;
+mod tables;
 mod tiles;
 mod type_ahead;
 mod trash_dialog;

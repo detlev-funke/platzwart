@@ -25,8 +25,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::rename::{self, Applied, Options, Planned, Rule, RuleError, Status};
@@ -817,10 +817,7 @@ impl Render for RenamePanel {
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
             .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(DataTable::new(&self.table).with_size(Size::Size(crate::zoom::scaled(26., cx)))),
+                crate::tables::table(&self.table, cx).flex_1().min_h(px(0.)),
             )
             .child(
                 h_flex()
@@ -865,6 +862,13 @@ mod tests {
                 assert_eq!((cell.origin.x, cell.size.width), (head.origin.x, head.size.width), "row {row}, column {column}");
             }
         }
+        // Drawn as every table is (see `crate::tables`).
+        let top = |cx: &mut gpui_kit::VisualTestContext, row: usize| cx.debug_bounds(["rename-cell-0-0", "rename-cell-1-0"][row]).expect("cell drawn").top();
+        let pitch = top(cx, 1) - top(cx, 0);
+        cx.update(|window, cx| {
+            let text = panel.read(cx).table.read(cx).delegate().measure.text_size(window);
+            crate::tables::assert_drawn_alike("the rename list", text, pitch, window, cx);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

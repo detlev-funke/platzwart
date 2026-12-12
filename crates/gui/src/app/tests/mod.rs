@@ -21,6 +21,7 @@ mod own_console;
 mod paste;
 mod previews;
 mod quick_access;
+mod tables;
 mod remote_clip;
 mod remote_drag;
 mod remote_keys;

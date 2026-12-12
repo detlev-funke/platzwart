@@ -28,9 +28,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use platzwart_core::activity::{self, Activity, Entry, Kind, LOG_KEPT};
@@ -358,6 +358,12 @@ impl ChangesTable {
     fn set_rows(&mut self, rows: Vec<Row>) {
         self.rows = std::sync::Arc::new(rows);
         self.sort_rows();
+    }
+
+    /// The text size its cells were last drawn in (tests).
+    #[cfg(test)]
+    pub fn text_size(&self, window: &Window) -> Pixels {
+        self.measure.text_size(window)
     }
 
     /// The paths in the order shown (tests).
@@ -1019,14 +1025,10 @@ impl ChangesPanel {
     }
 }
 
-/// Height of a row at 100 % zoom (as the archive table's).
-const ROW: f32 = 22.0;
-
 impl Render for ChangesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let empty = self.log.is_empty();
-        let row = crate::zoom::scaled(ROW, cx);
         v_flex()
             .id("changes-panel")
             .track_focus(&self.focus)
@@ -1042,7 +1044,7 @@ impl Render for ChangesPanel {
                     .child(tr!("No file changed since. On Linux and on USB drives, only changes in folders shown are seen."))
                     .into_any_element()
             } else {
-                div().id("changes-table").flex_1().min_h_0().text_xs().child(DataTable::new(&self.table).with_size(Size::Size(row))).into_any_element()
+                crate::tables::table(&self.table, cx).id("changes-table").flex_1().min_h_0().into_any_element()
             })
     }
 }

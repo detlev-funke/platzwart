@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, SelectUp};
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::TableState;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,7 +32,7 @@ use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget
 use crate::remote_panel::DragRemote;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Size, Sizable as _};
+use gpui_kit::component::{Selectable as _, Sizable as _};
 
 pub enum FilesEvent {
     /// The user clicked into this panel or toggled its pin.
@@ -648,16 +648,15 @@ impl Render for FilesPanel {
                 } else if tiled {
                     this.child(self.render_tiles(window, cx))
                 } else {
-                    let row = crate::zoom::scaled(ROW_HEIGHT, cx);
+                    let row = crate::tables::row_height(cx);
                     let table = self.table.clone();
                     // Titles have menus of their own; for rows and below
                     // them the table has none and leaves it to this one
                     // (a row's noted by the table, see `FileList::context_menu`).
                     this.child(
-                        div()
+                        crate::tables::table(&self.table, cx)
                             .id("table-area")
                             .size_full()
-                            .child(DataTable::new(&self.table).with_size(Size::Size(row)))
                             .context_menu(move |menu, window, cx| match table.update(cx, |t, _| t.delegate_mut().take_menu_row()) {
                                 Some(node) => crate::file_list::row_menu(table.clone(), node, menu, window, cx),
                                 None => table.update(cx, |t, cx| t.delegate_mut().background_menu(menu, window, cx)),
@@ -690,9 +689,6 @@ fn snapped_row(scrolled: f32, row: f32, lines: f32) -> Option<usize> {
 
 /// Rows Page Up and Page Down move in the table.
 const PAGE_ROWS: isize = 20;
-
-/// Height of a table row (and of the header) at 100 % zoom.
-const ROW_HEIGHT: f32 = 32.0;
 
 impl FilesPanel {
     /// At the right end of the column titles: show and hide columns.

@@ -57,6 +57,12 @@ in the file properties of `platzwart.exe`.
 
 ### Changed
 
+- All tables now look like the Files panel: the Changes panel, what an
+  archive holds in the preview, the rename list and the files in the way
+  of an extraction use its text size and row height (the Changes panel
+  and the archive had smaller text, the rename list larger text, and all
+  three lower rows). Zooming with Ctrl + mouse wheel makes all of them
+  larger or smaller alike.
 - Exclusion chips with a whole path – `C:\Daten\Cache/` for that folder,
   `C:\Daten\Notiz.txt` for that file – now work in the folder tree, the
   search, the lists and when packing an archive too: only that folder

@@ -367,6 +367,12 @@ impl FileList {
         }
     }
 
+    /// The text size its cells were last drawn in (tests).
+    #[cfg(test)]
+    pub fn text_size(&self, window: &Window) -> Pixels {
+        self.measure.text_size(window)
+    }
+
     pub fn set_icons(&mut self, icons: SharedIcons) {
         self.icons = Some(icons);
     }

@@ -20,7 +20,7 @@ use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -232,6 +232,12 @@ impl ConflictTable {
         for ix in self.order.clone() {
             self.set_checked(ix, on);
         }
+    }
+
+    /// The text size its cells were last drawn in (tests).
+    #[cfg(test)]
+    pub fn text_size(&self, window: &Window) -> Pixels {
+        self.measure.text_size(window)
     }
 
     /// The names in the order shown (tests).
@@ -575,7 +581,7 @@ pub fn ask(conflicts: &[(PathBuf, Conflict)], window: &mut Window, cx: &mut App,
                     .child(tr!(
                         "Extracting puts these files where files of the same name are. What is replaced is gone for good – undo takes back only what is new."
                     ))
-                    .child(div().h(px(320.)).w_full().border_1().border_color(border).rounded_md().overflow_hidden().text_xs().child(DataTable::new(&table)))
+                    .child(crate::tables::table(&table, cx).h(px(320.)).w_full().border_1().border_color(border).rounded_md().overflow_hidden())
                     .child(
                         div()
                             .debug_selector(|| "conflicts-checked".into())

@@ -39,8 +39,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::table::{TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -440,6 +440,12 @@ impl PreviewPanel {
     /// The file shown (or being loaded).
     pub fn shown(&self) -> Option<&Path> {
         self.shown.as_deref()
+    }
+
+    /// The table of an archive shown (tests).
+    #[cfg(test)]
+    pub fn archive_table(&self) -> Option<&Entity<TableState<ArchiveTable>>> {
+        self.archive_table.as_ref()
     }
 
     /// Over the whole window (and the window in full screen), or back.
@@ -1769,9 +1775,6 @@ fn read_start(path: &Path, limit: u64) -> Option<(Vec<u8>, std::fs::Metadata)> {
     Some((bytes, meta))
 }
 
-/// Height of a row of the archive table at 100 % zoom.
-const ARCHIVE_ROW: f32 = 22.0;
-
 impl PreviewPanel {
     /// An archive's entries as a table like the Files panel's; above it a
     /// line with what it holds.
@@ -1816,11 +1819,10 @@ impl PreviewPanel {
             }
             None => summary,
         };
-        let row = crate::zoom::scaled(ARCHIVE_ROW, cx);
         v_flex()
             .size_full()
             .child(div().px_2().py_1().text_xs().text_color(muted).border_b_1().border_color(border).child(summary))
-            .child(div().id("archive-table").flex_1().min_h_0().text_xs().child(DataTable::new(&table).with_size(Size::Size(row))))
+            .child(crate::tables::table(&table, cx).id("archive-table").flex_1().min_h_0())
             .into_any_element()
     }
 }

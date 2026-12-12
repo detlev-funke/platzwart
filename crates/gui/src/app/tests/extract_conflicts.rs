@@ -103,6 +103,13 @@ fn the_dialog_lists_the_files_in_the_way(cx: &mut TestAppContext) {
     let dest = root.join("Hier");
     let table = extract_here(&app, cx, vec![root.join("p.zip"), root.join("q.zip")], &dest);
     assert_eq!(names(&table, cx), ["a.txt", "a.txt", "b.txt", "c.txt"]);
+    // Drawn as every table is (see `crate::tables`).
+    let top = |cx: &mut VisualTestContext, row: usize| cx.debug_bounds(["conflict-row-0", "conflict-row-1"][row]).expect("row drawn").top();
+    let pitch = top(cx, 1) - top(cx, 0);
+    cx.update(|window, cx| {
+        let text = table.read(cx).delegate().text_size(window);
+        crate::tables::assert_drawn_alike("the files in the way", text, pitch, window, cx);
+    });
     assert_eq!((cell(&table, cx, 0, 6), cell(&table, cx, 1, 6), cell(&table, cx, 2, 6)), ("p.zip".into(), "q.zip".into(), "p.zip".into()));
     assert_eq!(cell(&table, cx, 0, 5), dest.display().to_string());
     assert_eq!(cell(&table, cx, 2, 2), platzwart_core::format::bytes(5));

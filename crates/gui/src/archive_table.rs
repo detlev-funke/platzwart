@@ -156,6 +156,12 @@ impl ArchiveTable {
         self.sort_rows();
     }
 
+    /// The text size its cells were last drawn in (tests).
+    #[cfg(test)]
+    pub fn text_size(&self, window: &Window) -> Pixels {
+        self.measure.text_size(window)
+    }
+
     /// The entries' paths in the order shown.
     #[cfg(test)]
     pub fn paths(&self) -> Vec<String> {
