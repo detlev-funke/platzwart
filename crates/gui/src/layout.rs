@@ -29,6 +29,8 @@ pub struct Layout {
     pub details: bool,
     pub preview: bool,
     pub console: bool,
+    /// The Changes panel (see `changes_panel`).
+    pub changes: bool,
     /// Sizes of the parts of the right dock, top to bottom (if split).
     pub right_split: Vec<f32>,
     /// The first preview's pin (the Preview panel's).
@@ -65,7 +67,7 @@ impl PreviewPin {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, preview: false, console: false, right_split: Vec::new(), first_preview: PreviewPin::default(), more_previews: Vec::new() }
+        Self { left: None, right: None, bottom: None, folders: true, treemap: true, details: true, preview: false, console: false, changes: false, right_split: Vec::new(), first_preview: PreviewPin::default(), more_previews: Vec::new() }
     }
 }
 
@@ -103,7 +105,7 @@ impl Layout {
         let split: Vec<String> = self.right_split.iter().map(|v| format!("{v:.0}")).collect();
         let more: String = self.more_previews.iter().map(|pin| format!("more_preview={}\n", pin.to_text())).collect();
         format!(
-            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\npreview={}\nconsole={}\nright_split={}\nfirst_preview={}\n{more}",
+            "version={VERSION}\nleft={}\nright={}\nbottom={}\nfolders={}\ntreemap={}\ndetails={}\npreview={}\nconsole={}\nchanges={}\nright_split={}\nfirst_preview={}\n{more}",
             size(self.left),
             size(self.right),
             size(self.bottom),
@@ -112,6 +114,7 @@ impl Layout {
             flag(self.details),
             flag(self.preview),
             flag(self.console),
+            flag(self.changes),
             split.join(","),
             self.first_preview.to_text(),
         )
@@ -134,6 +137,7 @@ impl Layout {
                 "details" => layout.details = flag,
                 "preview" => layout.preview = flag,
                 "console" => layout.console = flag,
+                "changes" => layout.changes = flag,
                 "first_preview" => layout.first_preview = PreviewPin::parse(value),
                 "more_preview" => layout.more_previews.push(PreviewPin::parse(value)),
                 "right_split" => {
@@ -181,6 +185,7 @@ mod tests {
             details: true,
             preview: true,
             console: true,
+            changes: true,
             right_split: vec![400.0, 260.0],
             first_preview: PreviewPin { pinned: true, file: Some(PathBuf::from(if cfg!(windows) { r"C:\Bilder\a=b.jpg" } else { "/Bilder/a=b.jpg" })) },
             more_previews: vec![PreviewPin::default(), PreviewPin { pinned: true, file: None }],

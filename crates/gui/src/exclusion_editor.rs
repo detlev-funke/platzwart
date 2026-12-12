@@ -128,12 +128,12 @@ struct Saved {
 impl Saved {
     const FILE: &str = "ausschluesse.txt";
 
-    fn load() -> Self {
-        settings::read(Self::FILE).map(|text| Self::parse(&text)).unwrap_or_default()
+    fn load(file: &str) -> Self {
+        settings::read(file).map(|text| Self::parse(&text)).unwrap_or_default()
     }
 
-    fn save(&self) {
-        let _ = settings::write(Self::FILE, &self.text());
+    fn save(&self, file: &str) {
+        let _ = settings::write(file, &self.text());
     }
 
     /// `kind<TAB>an|aus<TAB>value` lines (kind `ordner`, `datei`,
@@ -184,6 +184,10 @@ pub struct ExclusionEditor {
     last_live: Option<Instant>,
     /// Shows a "Reset" button in the head row (the search card does).
     offers_reset: bool,
+    /// The settings file the chips are remembered in.
+    file: &'static str,
+    /// What the main switch says.
+    label: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,8 +195,18 @@ impl ExclusionEditor {
     /// The app's editor: the remembered chips with their own on/off state,
     /// behind a main switch that starts off, so nothing is hidden by surprise.
     pub fn remembered(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::with(Saved::load(), window, cx);
+        let mut this = Self::with(Saved::load(Saved::FILE), window, cx);
         this.active = false;
+        this.update_exclusions();
+        this
+    }
+
+    /// An editor of its own (the Changes panel's filter): its chips
+    /// remembered in `file`, the main switch `active` as handed over and
+    /// saying `label`.
+    pub fn stored_in(file: &'static str, active: bool, label: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::with(Saved::load(file), window, cx);
+        (this.file, this.active, this.label) = (file, active, label);
         this.update_exclusions();
         this
     }
@@ -261,8 +275,19 @@ impl ExclusionEditor {
                 }
             }),
         ];
-        let mut this =
-            Self { saved, exclusions: Exclusions::default(), input, help, slider, active: true, last_live: None, offers_reset: false, _subscriptions: subscriptions };
+        let mut this = Self {
+            saved,
+            exclusions: Exclusions::default(),
+            input,
+            help,
+            slider,
+            active: true,
+            last_live: None,
+            offers_reset: false,
+            file: Saved::FILE,
+            label: tr!("Exclusions"),
+            _subscriptions: subscriptions,
+        };
         this.update_exclusions();
         this
     }
@@ -333,7 +358,7 @@ impl ExclusionEditor {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.update_exclusions();
-        self.saved.save();
+        self.saved.save(self.file);
         cx.emit(ExclusionEditorEvent::Changed);
         cx.notify();
     }
@@ -393,7 +418,13 @@ impl ExclusionEditor {
                 None => return false,
             },
         };
-        // The same, any case: a group by key or name.
+        self.add_chip(kind);
+        true
+    }
+
+    /// Adds a chip (switched on); the same again, any case – a group by
+    /// key or name – is switched on instead.
+    fn add_chip(&mut self, kind: Kind) {
         let (word, value) = kind.stored();
         let same = |c: &&mut Chip| {
             let (w, v) = c.kind.stored();
@@ -403,7 +434,15 @@ impl ExclusionEditor {
             Some(existing) => existing.enabled = true,
             None => self.saved.chips.push(Chip { kind, enabled: true }),
         }
-        true
+    }
+
+    /// Leaves out `value` (a folder, a file, an extension – also by its
+    /// whole path, as `C:\Daten\Cache/` would be typed): a chip of its own,
+    /// the exclusions switched on.
+    pub fn exclude(&mut self, kind: ExclusionKind, value: String, cx: &mut Context<Self>) {
+        self.add_chip(Kind::Plain(kind, value));
+        self.active = true;
+        self.changed(cx);
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -547,7 +586,7 @@ impl Render for ExclusionEditor {
                                 Switch::new("exclusions-active")
                                     .small()
                                     .checked(self.active)
-                                    .label(tr!("Exclusions"))
+                                    .label(self.label)
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_active(*checked, cx))),
                             )
                             // How to type them, short, in the same line.

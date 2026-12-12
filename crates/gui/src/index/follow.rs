@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use platzwart_core::watch::{Change, Watcher};
+use platzwart_core::watch::{Change, Tap, Watcher};
 use platzwart_core::{DirState, FsTree, LensId, NodeId, SharedFsTree};
 
 /// Changes taken per tick; more wait for the next one.
@@ -89,10 +89,11 @@ struct Due {
 }
 
 impl Follow {
-    /// `None` if the system offers no watching.
-    pub fn new() -> Option<Self> {
+    /// `None` if the system offers no watching; `tap` hears each change as it
+    /// is reported (see `Watcher::with_tap`).
+    pub fn new(tap: Option<Tap>) -> Option<Self> {
         Some(Self {
-            watcher: Watcher::new()?,
+            watcher: Watcher::with_tap(tap)?,
             whole: Vec::new(),
             checked: Vec::new(),
             excluded: Vec::new(),
@@ -516,7 +517,7 @@ mod tests {
     fn after_changes_were_lost_the_folders_are_compared() {
         let (root, tree, [a, b, c]) = changed_meanwhile("lost");
         let tree = SharedFsTree::new(tree);
-        let mut follow = Follow::new().expect("a watcher");
+        let mut follow = Follow::new(None).expect("a watcher");
         follow.follow_whole(vec![root.clone()], Vec::new(), Vec::new());
         follow.show(1, vec![root.join("a")], &tree);
         assert!(follow.opened.is_none(), "watched whole: nothing to compare");
@@ -549,7 +550,7 @@ mod tests {
     fn a_folder_opened_is_compared_with_what_is_below_it() {
         let (root, tree, [_, b, c]) = changed_meanwhile("opened");
         let tree = SharedFsTree::new(tree);
-        let mut follow = Follow::new().expect("a watcher");
+        let mut follow = Follow::new(None).expect("a watcher");
         follow.follow_whole(Vec::new(), vec![root.clone()], Vec::new());
         follow.last_flush = Instant::now() - Duration::from_secs(60);
         assert!(follow.take(&mut tree.write(), &tree).is_empty());
@@ -585,7 +586,7 @@ mod tests {
         std::fs::write(root.join("a/y.txt"), "12").unwrap();
         let shared = SharedFsTree::new(platzwart_core::scan(&root).unwrap());
         let _ = std::fs::remove_dir_all(&root);
-        let mut follow = Follow::new().expect("a watcher");
+        let mut follow = Follow::new(None).expect("a watcher");
         follow.removed = vec![root.join("a/b"), root.join("a/b/x.txt")];
         follow.urgent = true;
         follow.take(&mut shared.write(), &shared);
@@ -599,7 +600,7 @@ mod tests {
     /// is (macOS: /Volumes/…).
     #[test]
     fn what_the_scan_leaves_out() {
-        let mut follow = Follow::new().expect("a watcher");
+        let mut follow = Follow::new(None).expect("a watcher");
         let p = |s: &str| Path::new(s).to_path_buf();
         // Only told, not watched: "/" whole would be a watch on every
         // folder of the system on Linux (inotify).

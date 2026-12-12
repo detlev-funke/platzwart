@@ -4,16 +4,18 @@
 //!
 //! Network drives and the network are read only when opened (see
 //! [`Index::open`] and [`network`]). What other programs change on disk is
-//! followed (see [`follow`]).
+//! followed (see [`follow`]); what of it concerns files is counted, as
+//! it is reported, in the [`Activity`] (see `changes`).
 
 mod follow;
 pub mod network;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use platzwart_core::activity::{self, Activity, Filter};
 use platzwart_core::browse::{self, DriveInfo};
 use platzwart_core::network::UncPath;
 use platzwart_core::{ALL, FsTree, LensId, NodeId, Scanner, SharedFsTree, scan};
@@ -27,6 +29,9 @@ const TICK: Duration = Duration::from_millis(150);
 /// How long one tick may spend on that (the scanners run ahead in the
 /// background; the rest comes next tick).
 const APPLY_BUDGET: Duration = Duration::from_millis(30);
+/// The windows hear of what changed on disk at most this often (see
+/// [`ActivityChanged`]).
+const ACTIVITY_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Index {
     tree: SharedFsTree,
@@ -46,6 +51,12 @@ pub struct Index {
     /// Following what other programs change on disk; `None` where the
     /// system offers no watching.
     follow: Option<Follow>,
+    /// What changed on disk lately, file by file: fed by the watcher's
+    /// thread (see `Activity::tap`).
+    activity: activity::Shared,
+    /// What the windows were told last: the activity's generation, whether
+    /// changes came per second then, and when.
+    activity_told: (u64, bool, Instant),
     /// Shared with each [`Paused`] there is.
     paused: Arc<()>,
     /// A thread taking note of the file lists in the tree read.
@@ -63,6 +74,13 @@ pub struct Paused {
 
 /// A new tree (all drives read anew): the windows start over on it.
 pub struct NewTree;
+
+/// The [`Activity`] changed – told at most every [`ACTIVITY_EVERY`], and
+/// once more when changes stop coming (the changes per second fall to
+/// none).
+pub struct ActivityChanged;
+
+impl EventEmitter<ActivityChanged> for Index {}
 
 impl EventEmitter<NewTree> for Index {}
 
@@ -101,6 +119,8 @@ impl Index {
                 }
             }
         });
+        // Filtered as the options say once a window is there (see `changes`).
+        let activity = Activity::shared(Filter::default());
         let mut index = Self {
             tree: SharedFsTree::new(FsTree::new([])),
             main_scan: None,
@@ -113,7 +133,9 @@ impl Index {
             scan_cancelled: false,
             last_lens: ALL,
             network: Network::new(),
-            follow: Follow::new(),
+            follow: Follow::new(Some(Activity::tap(&activity))),
+            activity,
+            activity_told: (0, false, Instant::now()),
             _ticker: ticker,
             asking: None,
         };
@@ -145,6 +167,29 @@ impl Index {
     pub fn show(&mut self, lens: LensId, dirs: Vec<PathBuf>) {
         if let Some(follow) = &mut self.follow {
             follow.show(lens, dirs, &self.tree);
+        }
+    }
+
+    /// What changed on disk lately, file by file.
+    pub fn activity(&self) -> &activity::Shared {
+        &self.activity
+    }
+
+    /// Tells the windows the activity changed: at most every
+    /// [`ACTIVITY_EVERY`], and once more when changes stop coming.
+    fn tell_activity(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let (told, coming, at) = self.activity_told;
+        if now.duration_since(at) < ACTIVITY_EVERY {
+            return;
+        }
+        let (generation, rate) = {
+            let activity = Activity::lock(&self.activity);
+            (activity.generation(), activity.rate(now))
+        };
+        if generation != told || coming {
+            self.activity_told = (generation, rate > 0.0, now);
+            cx.emit(ActivityChanged);
         }
     }
 
@@ -334,6 +379,8 @@ impl Index {
     /// Puts what the scans and the network found meanwhile into the tree,
     /// and what other programs changed.
     fn drain(&mut self, cx: &mut Context<Self>) {
+        // Heard on the watcher's thread: told also while the tree waits.
+        self.tell_activity(cx);
         let shared = self.tree.clone();
         // While a thread reads the tree – or works out something for it –,
         // nothing is waited for: what came stays with the scanners and the

@@ -112,6 +112,12 @@ impl Platzwart {
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
         self.save_layout(cx);
         self.sync_rename_panel(cx);
+        // The Changes panel counts while it is in the dock – also when the dock
+        // itself took it away.
+        let changes_open = self.panel_open(PanelKind::Changes, cx);
+        if changes_open != self.changes.read(cx).is_open() {
+            self.changes_counting(changes_open, cx);
+        }
         self.prepare_explorer_menu(cx);
         let Some(tree) = self.tree.clone() else { return };
         self.show_folders(&tree, cx);

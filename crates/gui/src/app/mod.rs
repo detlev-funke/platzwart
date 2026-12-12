@@ -41,6 +41,7 @@ use platzwart_shell::{FileOp, OpUi};
 
 use crate::archive_dialog::{self, ArchiveForm};
 use crate::jobs::{Job, Steer, Work};
+use crate::changes_panel::{ChangesEvent, ChangesPanel};
 use crate::details_panel::{DetailsEvent, DetailsPanel};
 use crate::dialog_choices::{Choice, Choices, Kind, TextAsk, WithChoices as _, ask_text, valid_name};
 use crate::search_bar::{SearchBar, SearchBarEvent, SearchFlags, SearchSnapshot};
@@ -56,7 +57,7 @@ use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::folder_tree::{FolderEvent, FolderTree, Place, Section};
 use crate::icons::{IconCache, SharedIcons};
 use crate::index::network::{Login, Trouble, Wants};
-use crate::index::{Index, NewTree};
+use crate::index::{ActivityChanged, Index, NewTree};
 use crate::model::{Command, CommandHandler, DragEntries, DropHandler, DropTarget, NewKind, SharedTree};
 use crate::dock_skin::Skin;
 use crate::panels::{self, PanelFrame};
@@ -143,11 +144,12 @@ enum PanelKind {
     Details,
     Preview,
     Console,
+    Changes,
 }
 
 impl PanelKind {
-    const ALL: [PanelKind; 5] =
-        [PanelKind::Folders, PanelKind::Treemap, PanelKind::Details, PanelKind::Preview, PanelKind::Console];
+    const ALL: [PanelKind; 6] =
+        [PanelKind::Folders, PanelKind::Treemap, PanelKind::Details, PanelKind::Preview, PanelKind::Console, PanelKind::Changes];
 
     /// The name shown on its tab and in the menus.
     fn label(self) -> &'static str {
@@ -157,6 +159,7 @@ impl PanelKind {
             PanelKind::Details => tr!("Details"),
             PanelKind::Preview => tr!("Preview"),
             PanelKind::Console => tr!("Console"),
+            PanelKind::Changes => tr!("Changes"),
         }
     }
 }
@@ -345,6 +348,8 @@ pub struct Platzwart {
     /// Counts the clicks into previews (their `focused_at`).
     preview_clock: u64,
     console: Entity<ConsolePanel>,
+    /// The files changed since it opened (see `changes_panel`).
+    changes: Entity<ChangesPanel>,
     views: Vec<FileView>,
     /// The file view navigation, status bar, treemap and details follow.
     active: usize,
@@ -444,6 +449,11 @@ impl Platzwart {
         let details = cx.new(DetailsPanel::new);
         let preview = cx.new(PreviewPanel::new);
         let console = cx.new(ConsolePanel::new);
+        // What changes on disk, counted by the index: filtered as the
+        // options say; the panel counts file by file while open.
+        let activity = Index::shared(cx).read(cx).activity().clone();
+        crate::changes::init(activity.clone(), cx);
+        let changes = cx.new(|cx| ChangesPanel::new(activity, window, cx));
         let app = cx.entity().downgrade();
         console.update(cx, |console, _| {
             console.set_folder_source(Rc::new(move |cx| app.upgrade().and_then(|app| app.read(cx).current_folder_path())));
@@ -488,6 +498,7 @@ impl Platzwart {
         panels::register(details.entity_id(), frame(PanelKind::Details));
         panels::register(preview.entity_id(), frame(PanelKind::Preview));
         panels::register(console.entity_id(), frame(PanelKind::Console));
+        panels::register(changes.entity_id(), frame(PanelKind::Changes));
         let rename = cx.new(|cx| RenamePanel::new(window, cx));
         // Tests never read the real clipboard.
         let clipboard = cx.new(|cx| crate::clipboard_view::ClipboardView::new(platzwart_shell::clipboard_data, !cfg!(test), cx));
@@ -537,6 +548,9 @@ impl Platzwart {
                 DetailsEvent::ShowFiles { title, nodes } => this.show_files(title, nodes.clone(), window, cx),
                 DetailsEvent::Fullscreen => this.preview_fullscreen(window, cx),
             }),
+            cx.subscribe_in(&changes, window, |this, _, event: &ChangesEvent, window, cx| match event {
+                ChangesEvent::ShowFile(path) => this.show_file(path, window, cx),
+            }),
             cx.subscribe_in(&folders, window, |this, _, event: &FolderEvent, window, cx| {
                 match event {
                     FolderEvent::Selected(node) => this.open_folder(*node, Origin::FolderTree, window, cx),
@@ -551,6 +565,10 @@ impl Platzwart {
                             this.index.update(cx, |index, _| index.open(&tree, *node));
                         }
                     }
+                    FolderEvent::ShowFile(path) => this.show_file(path, window, cx),
+                    FolderEvent::ChangesPanel(open) => this.set_panel_open(PanelKind::Changes, *open, window, cx),
+                    FolderEvent::OwnFilter(on) => this.own_change_filter(*on, window, cx),
+                    FolderEvent::Exclude { path, folder } => this.changes.update(cx, |panel, cx| panel.exclude(path, *folder, cx)),
                 }
             }),
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -653,6 +671,7 @@ impl Platzwart {
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, _: &NewTree, window, cx| this.adopt_tree(window, cx)));
         subscriptions.push(cx.subscribe_in(&index, window, |this, _, trouble: &Trouble, window, cx| this.network_trouble(trouble, window, cx)));
         subscriptions.push(cx.subscribe(&index, |this, _, logged_in: &crate::index::LoggedIn, cx| this.logged_in(&logged_in.0, cx)));
+        subscriptions.push(cx.subscribe(&index, |this, _, _: &ActivityChanged, cx| this.activity_changed(cx)));
         // Closing the window: text edited in a preview saved or given up first.
         window.on_window_should_close(cx, {
             let weak = weak.clone();
@@ -698,6 +717,7 @@ impl Platzwart {
             more_previews: Vec::new(),
             preview_clock: 0,
             console,
+            changes,
             views: Vec::new(),
             active: 0,
             current: 0,

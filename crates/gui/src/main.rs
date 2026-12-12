@@ -46,6 +46,8 @@ mod app_window;
 mod archive_table;
 mod background;
 mod appearance;
+mod changes;
+mod changes_panel;
 mod details_panel;
 mod dock_skin;
 mod exclusion_editor;

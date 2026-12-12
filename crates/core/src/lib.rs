@@ -16,12 +16,14 @@
 //!   camera, how exposed.
 //! - [`format`](mod@format) turns sizes and counts into display strings.
 //! - [`rename`] renames many entries at once by a rule, and undoes it.
-//! - [`watch`] notices changes made outside the app.
+//! - [`watch`] notices changes made outside the app; [`activity`] keeps
+//!   count of them, file by file, for the user to see.
 
 #![warn(missing_docs)]
 
 pub mod browse;
 pub mod byte_map;
+pub mod activity;
 pub mod content_cache;
 pub mod format;
 pub mod network;

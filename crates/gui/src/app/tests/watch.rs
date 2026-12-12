@@ -183,3 +183,79 @@ fn opened_it_is_compared_with_the_disk(cx: &mut TestAppContext) {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A file another program writes shows beside the recent folders ("Recently
+/// changed", system files let in: the test's folder is a temporary one)
+/// and, once the Changes panel is open, in it – counted from the opening
+/// on. Shown from there, its folder opens with it selected. The panel
+/// closed, nothing is counted any more (the whole app, the real watcher).
+#[gpui_kit::test]
+fn a_changed_file_is_shown_and_counted(cx: &mut TestAppContext) {
+    use crate::app::PanelKind;
+    use crate::folder_tree::FolderEvent;
+    use platzwart_core::activity::Activity;
+    use std::path::{Path, PathBuf};
+    cx.update(gpui_kit::init);
+    // The watcher and the scan run on threads of their own.
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("platzwart-changed-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("unter")).unwrap();
+    std::fs::write(root.join("unter/a.txt"), "alt").unwrap();
+    let tree = platzwart_core::scan(&root).unwrap();
+    let (top, unter) = (tree.find_path(&root).unwrap(), tree.find_path(&root.join("unter")).unwrap());
+    let a = tree.find_path(&root.join("unter/a.txt")).unwrap();
+    let (app, mut cx) = app_in_window(cx, tree);
+    let cx = &mut cx;
+    cx.update(|_, cx| crate::changes::set_options(crate::changes::Options { system: false, ..crate::changes::options(cx) }, cx));
+    // Watched whole, as a drive is.
+    app.update(cx, |app, cx| app.index.update(cx, |index, _| index.follow_whole(vec![root.clone()], Vec::new(), Vec::new())));
+    app.update_in(cx, |app, window, cx| {
+        app.open_folder(top, Origin::Other, window, cx);
+        app.set_panel_open(PanelKind::Changes, true, window, cx);
+    });
+    tick(cx);
+    let is_a = |path: &Path| path.ends_with(Path::new("unter").join("a.txt")) && path.starts_with(&root);
+    let counted = |cx: &mut VisualTestContext| -> Vec<PathBuf> {
+        app.read_with(cx, |app, cx| app.changes.read(cx).table().read(cx).delegate().paths())
+    };
+    let shown_beside = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.folders.read(cx).changed().iter().any(|r| is_a(&r.path)));
+    let until = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn(&mut VisualTestContext) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done(cx) {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+            // The index's tick, and the panel's second.
+            tick(cx);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    };
+    assert!(!counted(cx).iter().any(|p| is_a(p)));
+
+    std::fs::write(root.join("unter/a.txt"), "neu und länger").unwrap();
+    until(cx, "beside the recent folders", &|cx| shown_beside(cx));
+    until(cx, "counted in the panel", &|cx| counted(cx).iter().any(|p| is_a(p)));
+
+    // Shown from there: its folder, the file selected.
+    let path = app.read_with(cx, |app, cx| app.folders.read(cx).changed().iter().find(|r| is_a(&r.path)).unwrap().path.clone());
+    app.update(cx, |app, cx| app.folders.update(cx, |_, cx| cx.emit(FolderEvent::ShowFile(path))));
+    until(cx, "selected in its folder", &|cx| {
+        app.read_with(cx, |app, cx| app.current == unter && app.views[app.active].table.read(cx).delegate().selection() == [a])
+    });
+
+    // Left out from the menu beside the recent folders: gone from the panel.
+    let path = app.read_with(cx, |app, cx| app.folders.read(cx).changed().iter().find(|r| is_a(&r.path)).map(|r| r.path.clone()));
+    let path = path.unwrap_or_else(|| root.join("unter").join("a.txt"));
+    app.update(cx, |app, cx| app.folders.update(cx, |_, cx| cx.emit(FolderEvent::Exclude { path, folder: false })));
+    cx.run_until_parked();
+    assert!(!counted(cx).iter().any(|p| is_a(p)), "left out");
+    assert!(cx.update(|_, cx| crate::changes::options(cx).own), "the own filter on");
+
+    // Closed: no more counting.
+    app.update_in(cx, |app, window, cx| app.set_panel_open(PanelKind::Changes, false, window, cx));
+    let activity = app.read_with(cx, |app, cx| app.index.read(cx).activity().clone());
+    assert!(Activity::lock(&activity).log_since().is_none(), "the log is dropped");
+    assert!(counted(cx).is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

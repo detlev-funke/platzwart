@@ -27,6 +27,8 @@
 //!   [`enable_backup_reading`] for a process with administrator rights.
 //! * **Registry** – [`registry`]: the current user's string values, for
 //!   putting an app into Explorer's verbs.
+//! * **Processes** – [`processes`]: which processes have a file open, and
+//!   how much a process writes (Windows, Linux, macOS).
 //!
 //! # Threads and COM
 //!
@@ -122,6 +124,7 @@ use unsupported as sys;
 
 mod control;
 mod copy;
+pub mod processes;
 #[cfg(any(test, target_os = "macos"))]
 mod finder;
 #[cfg(any(test, target_os = "macos"))]

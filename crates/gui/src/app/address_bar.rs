@@ -131,6 +131,14 @@ impl Platzwart {
             .into_any_element()
     }
 
+    /// The file at `path` shown in its folder: the folder opened, the
+    /// file selected once it is listed (see `pending_select`).
+    pub(super) fn show_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = path.parent() else { return };
+        self.go_to_path(folder, window, cx);
+        self.pending_select = Some((vec![path.to_path_buf()], std::time::Instant::now()));
+    }
+
     /// A place picked below the address: shown in the tree in its own place,
     /// as a path typed is.
     pub(super) fn go_to_path(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {

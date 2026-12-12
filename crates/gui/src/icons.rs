@@ -96,6 +96,18 @@ impl IconCache {
         Self::icon(this, Key::Path(path.to_path_buf()), cx)
     }
 
+    /// The system icon for the file at `path` (not looked up in the tree):
+    /// by its extension, or its own where it has one (`.exe`, `.lnk` …).
+    pub fn for_file<T: 'static>(this: &SharedIcons, path: &Path, cx: &mut Context<T>) -> Option<Arc<RenderImage>> {
+        let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        let by_extension = |cx: &mut Context<T>| Self::icon(this, Key::Extension(model::extension(&name).unwrap_or_default()), cx);
+        if platzwart_shell::needs_own_icon(path) {
+            Self::path_icon(this, path, cx).or_else(|| by_extension(cx))
+        } else {
+            by_extension(cx)
+        }
+    }
+
     /// The system icon for a tree entry, if there is one (yet).
     pub fn for_node<T: 'static>(
         this: &SharedIcons,

@@ -38,6 +38,7 @@ use crate::remote_panel::DragRemote;
 use crate::type_ahead::{self, TypeAhead};
 use crate::value_filter::{self, Chosen, Popup};
 use crate::visits::{self, Visits};
+use platzwart_core::activity::Recent;
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 14.0;
@@ -61,19 +62,32 @@ pub enum FolderEvent {
     /// A folder was unfolded: in the network it is read now, if it waits
     /// for that (see `Index::open`).
     Unfolded(NodeId),
+    /// A file changed lately was clicked: show it in its folder.
+    ShowFile(std::path::PathBuf),
+    /// Open (`true`) or close the Changes panel.
+    ChangesPanel(bool),
+    /// Switch the own filter of the changes on (`true`: with the Changes
+    /// panel open at it) or off.
+    OwnFilter(bool),
+    /// Leave out of the changes the file (`folder: false`) or the folder
+    /// at `path`, from now on.
+    Exclude { path: std::path::PathBuf, folder: bool },
 }
 
 impl EventEmitter<FolderEvent> for FolderTree {}
 dock_panel!(FolderTree, "folders", tr!("Folders"));
 
 /// Visited folders shown per section.
-const VISITS_SHOWN: usize = 4;
+pub const VISITS_SHOWN: usize = 4;
 
 /// The parts above "This PC".
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Section {
     Favorites,
     Recent,
+    /// The files changed last: a column beside the recent folders (see
+    /// `changes`).
+    Changed,
     /// The remote hosts (SSH profiles).
     Remote,
     /// The computers in the local network and their shares, read only
@@ -85,12 +99,13 @@ pub enum Section {
 
 impl Section {
     /// The sections that can be folded and hidden.
-    pub const VISITS: [Section; 4] = [Section::Recent, Section::Network, Section::Remote, Section::Nearby];
+    pub const VISITS: [Section; 5] = [Section::Recent, Section::Changed, Section::Network, Section::Remote, Section::Nearby];
 
     pub fn label(self) -> &'static str {
         match self {
             Section::Favorites => tr!("Quick access"),
             Section::Recent => tr!("Recent folders"),
+            Section::Changed => tr!("Recently changed"),
             Section::Remote => tr!("Remote hosts"),
             Section::Network => tr!("Network"),
             Section::Nearby => "LocalSend",
@@ -101,6 +116,7 @@ impl Section {
         match self {
             Section::Favorites => "schnellzugriff",
             Section::Recent => "zuletzt",
+            Section::Changed => "geaendert",
             Section::Remote => "fern",
             Section::Network => "netzwerk",
             Section::Nearby => "localsend",
@@ -214,8 +230,13 @@ enum Row {
     Heading(Section),
     /// A Quick access entry; unfolded, its folders follow (`via` it).
     Favorite(usize),
-    /// A recently visited folder.
+    /// A recently visited folder – beside it the file changed last of the
+    /// same place in its list (see [`Row::Changed`]).
     Visit(NodeId),
+    /// Below the visited folders, a file changed lately (its place in the
+    /// list of those): only in the column "Recently changed". As a menu
+    /// target, the file of any row in that column.
+    Changed(u8),
     /// A folder (or drive, or "This PC"); `via`: below a subst drive or a
     /// Quick access entry, which show the folders of the folder they stand
     /// for, apart from its own place.
@@ -242,7 +263,7 @@ impl Row {
     /// Whether it can be selected: the arrow keys pass over the others –
     /// separators and headings.
     fn takes_selection(self) -> bool {
-        !matches!(self, Row::Separator | Row::Heading(_))
+        !matches!(self, Row::Separator | Row::Heading(_) | Row::Changed(_))
     }
 }
 
@@ -321,6 +342,8 @@ struct Recipe {
     favorites: Vec<Option<NodeId>>,
     /// The folders visited last, newest first (found already).
     visits: Vec<NodeId>,
+    /// How many files changed lately are listed beside them.
+    changed: usize,
     /// Each subst drive's root and the node of the folder it stands for.
     substs: Vec<(std::path::PathBuf, Option<NodeId>)>,
     expanded: HashSet<NodeId>,
@@ -384,19 +407,24 @@ impl Recipe {
         }
         // The folders visited last that are scanned (and still there),
         // but no drives (visited before they were left out); a group of
-        // their own.
+        // their own – beside them, the files changed last (see
+        // `changes`), where they show; below them, those changed beyond.
         let recent: Vec<NodeId> = self
             .visits
             .iter()
             .copied()
             .filter(|&n| tree.node(n).is_dir() && !tree.node(n).removed && !is_drive_or_root(tree, n))
             .take(VISITS_SHOWN)
+            .filter(|_| !self.sections.hidden.contains(&Section::Recent))
             .collect();
-        if !recent.is_empty() && !self.sections.hidden.contains(&Section::Recent) {
+        let changes = !self.sections.hidden.contains(&Section::Changed);
+        if !recent.is_empty() || changes {
             rows.push(Row::Separator);
             rows.push(Row::Heading(Section::Recent));
             if !self.sections.folded.contains(&Section::Recent) {
-                rows.extend(recent.into_iter().map(Row::Visit));
+                let changed = if changes { self.changed.min(VISITS_SHOWN) } else { 0 };
+                let more = (recent.len()..changed).map(|i| Row::Changed(i as u8));
+                rows.extend(recent.into_iter().map(Row::Visit).chain(more));
             }
         }
 
@@ -481,6 +509,13 @@ pub struct FolderTree {
     /// Node of each favorite, once that part of the drive is scanned.
     resolved: Vec<Option<NodeId>>,
     visits: Visits,
+    /// The files changed last, newest first (at most [`VISITS_SHOWN`]),
+    /// and the changes per second (see `changes`).
+    changed: Vec<Recent>,
+    rate: f64,
+    /// Whether the window's Changes panel is open (its item in the menu
+    /// of "Recently changed" is checked then).
+    changes_panel: bool,
     sections: Sections,
     /// The remote hosts as listed.
     hosts: Vec<platzwart_remote::Profile>,
@@ -558,6 +593,9 @@ impl FolderTree {
             resolved: vec![None; favorites.len()],
             favorites,
             visits: Visits::load(),
+            changed: Vec::new(),
+            rate: 0.0,
+            changes_panel: false,
             sections: Sections::load(),
             hosts: Vec::new(),
             nearby: None,
@@ -590,6 +628,36 @@ impl FolderTree {
             scroll: UniformListScrollHandle::new(),
             typing: TypeAhead::default(),
         }
+    }
+
+    /// The files changed last (newest first) and the changes per second,
+    /// as the activity has them now (see `changes`).
+    pub fn set_activity(&mut self, mut changed: Vec<Recent>, rate: f64, cx: &mut Context<Self>) {
+        changed.truncate(VISITS_SHOWN);
+        if changed == self.changed && rate == self.rate {
+            return;
+        }
+        let rows = changed.len() != self.changed.len();
+        self.changed = changed;
+        self.rate = rate;
+        // As many rows as before: only drawn again.
+        if rows {
+            self.refresh(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// The files changed last, as shown (tests).
+    #[cfg(test)]
+    pub fn changed(&self) -> &[Recent] {
+        &self.changed
+    }
+
+    /// Whether the window's Changes panel is open.
+    pub fn set_changes_panel(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.changes_panel = open;
+        cx.notify();
     }
 
     /// LocalSend's devices are listed (and follow it).
@@ -876,6 +944,7 @@ impl FolderTree {
         Recipe {
             favorites: self.resolved.clone(),
             visits: visits.iter().filter_map(|path| locate(tree, &mut self.found, &mut self.lookups, path)).collect(),
+            changed: self.changed.len(),
             substs: self.substs.iter().map(|s| (s.root.clone(), s.node)).collect(),
             expanded: self.expanded.clone(),
             below_expanded: self.below_expanded.clone(),
@@ -1121,7 +1190,7 @@ impl FolderTree {
                 Row::Visit(node) => (2, tree.display_name(node)),
                 Row::Node { node, via, .. } => (3, self.subst_drive(node, via).map_or_else(|| tree.display_name(node), |s| s.label.as_str())),
                 Row::Host(ix) => (4, self.hosts.get(ix).map_or("", |h| h.name.as_str())),
-                Row::Heading(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers | Row::Separator => (0, ""),
+                Row::Heading(_) | Row::Changed(_) | Row::AddHost | Row::StartNearby | Row::Device(_) | Row::FindComputers | Row::Separator => (0, ""),
             })
             .collect();
         let current = self.selected_row();
@@ -1179,6 +1248,7 @@ impl FolderTree {
                 cx.emit(FolderEvent::Shortcut(node));
                 cx.notify();
             }
+            Row::Changed(ix) => self.show_changed(usize::from(ix), cx),
             Row::Favorite(ix) => {
                 self.selected = Some(Selection::Favorite(ix));
                 if let Some(Some(node)) = self.resolved.get(ix) {
@@ -1391,12 +1461,21 @@ impl FolderTree {
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tree = self.tree.clone();
         let tree = tree.as_ref().map(|t| t.borrow());
+        // Beside the visited folders, the files changed last: the first row
+        // below the heading the newest.
+        let recent_at = self.row_index(Row::Heading(Section::Recent));
+        let changed_at = |ix: usize| ix.checked_sub(recent_at? + 1);
         range
             .filter_map(|ix| self.rows.get(ix).copied().map(|row| (ix, row)))
             .map(|(ix, row)| match (row, &tree) {
                 (Row::Heading(Section::Favorites), _) => self.render_header(cx),
+                (Row::Heading(Section::Recent), _) => self.render_recent_heading(ix, cx),
                 (Row::Heading(section), _) => self.render_heading(ix, section, cx),
-                (Row::Visit(node), Some(tree)) => self.render_visit(tree, ix, node, cx),
+                (Row::Visit(node), Some(tree)) => {
+                    let visit = self.render_visit(tree, ix, node, cx);
+                    self.beside_changed(ix, Some(visit), changed_at(ix), cx)
+                }
+                (Row::Changed(changed), _) => self.beside_changed(ix, None, Some(usize::from(changed)), cx),
                 (Row::Favorite(fav), tree) => self.render_favorite(tree.as_ref(), ix, fav, cx),
                 (Row::Node { node, depth, via }, Some(tree)) => self.render_node(tree, ix, node, depth, via, cx),
                 (Row::Visit(_) | Row::Node { .. }, None) => div().into_any_element(),
@@ -1629,7 +1708,7 @@ impl FolderTree {
         self.refresh(cx);
     }
 
-    fn render_visit(&self, tree: &TreeView, ix: usize, node: NodeId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_visit(&self, tree: &TreeView, ix: usize, node: NodeId, cx: &mut Context<Self>) -> Stateful<Div> {
         let image = self.icons.as_ref().and_then(|i| IconCache::for_node(i, tree, node, false, cx));
         let selected = self.selected == Some(Selection::Visit(node));
         let path = tree.path(node).display().to_string();
@@ -1670,7 +1749,151 @@ impl FolderTree {
             .external_drag_payload(|entries: &DragEntries, _, _| entries.payload())
             // Dragged with the right button: a menu asks at the drop.
             .capture_any_mouse_down(crate::right_drag::press)
+    }
+
+    /// A row of the recent folders' section where the column "Recently
+    /// changed" shows: the visited folder (if any) on the left, on the
+    /// right the file changed last at place `changed` (if any).
+    fn beside_changed(&self, ix: usize, visit: Option<Stateful<Div>>, changed: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let visits = self.shows(Section::Recent);
+        if !self.shows(Section::Changed) {
+            return visit.map_or_else(|| div().into_any_element(), IntoElement::into_any_element);
+        }
+        let file = changed.and_then(|place| self.changed.get(place).cloned().map(|recent| (place, recent)));
+        let changed = match file {
+            Some((place, recent)) => self.render_changed(place, recent, !visits, cx),
+            None => div().flex_1().min_w(px(0.)).into_any_element(),
+        };
+        h_flex()
+            .id(("recent-row", ix))
+            .h(crate::zoom::scaled(ROW_HEIGHT, cx))
+            .w_full()
+            // Room for the scrollbar, which lies over the rows' right end.
+            .pr(Scrollbar::width() + px(4.))
+            .when(visits, |this| {
+                // Each half draws its own line and hover; the folder's
+                // keeps its row's name, so tests and drags find it.
+                let half = visit.map_or_else(|| div().into_any_element(), |visit| visit.pr(px(4.)).into_any_element());
+                this.child(div().flex_1().min_w(px(0.)).h_full().child(half))
+            })
+            .child(changed)
             .into_any_element()
+    }
+
+    /// The file changed last at `place` in the column "Recently changed": a
+    /// click shows it in its folder. `whole`: the column has the row to
+    /// itself (the recent folders are hidden).
+    fn render_changed(&self, place: usize, recent: Recent, whole: bool, cx: &mut Context<Self>) -> AnyElement {
+        let lines = crate::lines::enabled(cx);
+        let theme = cx.theme();
+        let (fg, primary, hover, line) = (theme.foreground, theme.primary, theme.list_hover, theme.table_row_border);
+        let image = self.icons.as_ref().and_then(|icons| IconCache::for_file(icons, &recent.path, cx));
+        let name = recent.path.file_name().map_or_else(|| recent.path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let at = recent.at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let tip = format!("{}\n{}", recent.path.display(), tr!("Changed {time}", time = model::format_date(at)));
+        h_flex()
+            .id(("changed-file", place))
+            .debug_selector(move || format!("changed-file-{place}"))
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .gap_1p5()
+            .when(whole, |this| this.pl(crate::zoom::scaled(6. + INDENT, cx)))
+            .when(!whole, |this| this.pl_1())
+            .when(lines, |this| this.border_b_1().border_color(line))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .child(icons::icon_element(image, IconName::File, primary))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(fg).child(name))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.show_changed(place, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Changed(place as u8))),
+            )
+            .into_any_element()
+    }
+
+    /// The file changed last at `place`: shown in its folder.
+    fn show_changed(&mut self, place: usize, cx: &mut Context<Self>) {
+        if let Some(recent) = self.changed.get(place) {
+            cx.emit(FolderEvent::ShowFile(recent.path.clone()));
+        }
+    }
+
+    /// The heading of the recent folders where the column "Recently
+    /// changed" shows: on the left (the arrow, and the title where the
+    /// recent folders show) a click folds both; on the right "Recently
+    /// changed" – with the changes per second, where asked for – opens or
+    /// closes the Changes panel, and its options.
+    fn render_recent_heading(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        if !self.shows(Section::Changed) {
+            return self.render_heading(ix, Section::Recent, cx);
+        }
+        let visits = self.shows(Section::Recent);
+        let folded = self.sections.folded.contains(&Section::Recent);
+        let hover = cx.theme().list_hover;
+        let rate = crate::changes::options(cx).rate.then(|| crate::changes::rate_text(self.rate));
+        let tip = if self.changes_panel { tr!("Close the Changes panel") } else { tr!("Open the Changes panel: every file changed since, how often, by which process") };
+        let fold = h_flex()
+            .id("recent-fold")
+            .debug_selector(|| "recent-fold".into())
+            .h_full()
+            .gap_1p5()
+            .pl_2()
+            .when(visits, |this| this.flex_1().min_w(px(0.)))
+            .cursor_pointer()
+            .child(div().w(px(10.)).flex_shrink_0().child(if folded { "▸" } else { "▾" }))
+            .when(visits, |this| {
+                this.child(Icon::new(IconName::Clock).xsmall())
+                    .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(Section::Recent.label()))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.toggle_section(Section::Recent, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Heading(Section::Recent))),
+            );
+        let title = h_flex()
+            .id("changed-title")
+            .debug_selector(|| "changed-title".into())
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .gap_1p5()
+            .pl_1()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .child(Icon::new(IconName::FilePen).xsmall())
+            .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(Section::Changed.label()))
+            .children(rate.map(|rate| div().debug_selector(|| "changed-rate".into()).flex_shrink_0().whitespace_nowrap().child(rate)))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| cx.emit(FolderEvent::ChangesPanel(!this.changes_panel))),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.menu_target = Some(Row::Heading(Section::Changed))),
+            );
+        let weak = cx.entity().downgrade();
+        let panel = self.changes_panel;
+        let options = Button::new("changes-options")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Settings))
+            .tooltip(tr!("Options of “Recently changed”"))
+            .dropdown_menu(move |menu, _, cx| changes_menu(menu, weak.clone(), panel, crate::changes::options(cx)));
+        let muted = cx.theme().muted_foreground;
+        self.row_base(ix, false, cx).gap_1().text_xs().text_color(muted).child(fold).child(title).child(options).into_any_element()
     }
 
     /// A Quick access entry: ▸ (or a double-click, →) unfolds its folders
@@ -1914,6 +2137,7 @@ impl FolderTree {
         new_item: Option<PopupMenuItem>,
         explorer: Vec<PopupMenuItem>,
         this: WeakEntity<Self>,
+        options: crate::changes::Options,
     ) -> PopupMenu {
         let Some(handler) = self.on_command.clone() else { return menu };
         match self.menu_target {
@@ -1953,6 +2177,26 @@ impl FolderTree {
                     this.update(cx, |_, cx| cx.emit(FolderEvent::ManageHosts(None))).ok();
                 }),
             ),
+            // "Recently changed": its options.
+            Some(Row::Heading(Section::Changed)) => {
+                let hide = this.clone();
+                changes_menu(menu, this, self.changes_panel, options).separator().item(
+                    PopupMenuItem::new(tr!("Hide – show again under View")).on_click(move |_, _, cx| {
+                        hide.update(cx, |tree, cx| tree.set_shown(Section::Changed, false, cx)).ok();
+                    }),
+                )
+            }
+            Some(Row::Changed(place)) => {
+                let Some(path) = self.changed.get(usize::from(place)).map(|recent| recent.path.clone()) else { return menu };
+                let (show, exclude) = (this.clone(), this.clone());
+                let menu = menu.item(PopupMenuItem::new(tr!("Show in its folder")).icon(Icon::new(IconName::FolderOpen)).on_click(move |_, _, cx| {
+                    show.update(cx, |tree, cx| tree.show_changed(usize::from(place), cx)).ok();
+                }));
+                let exclude: crate::changes_panel::Excluder = Rc::new(move |path, folder, cx| {
+                    exclude.update(cx, |_, cx| cx.emit(FolderEvent::Exclude { path, folder })).ok();
+                });
+                crate::changes_panel::exclude_items(menu.separator(), &path, exclude).separator().item(changes_panel_item(this, self.changes_panel))
+            }
             Some(Row::Heading(section)) if section != Section::Favorites => {
                 let folded = self.sections.folded.contains(&section);
                 let (fold, hide, manage) = (this.clone(), this.clone(), this.clone());
@@ -2196,7 +2440,31 @@ fn tree_menu(view: Entity<FolderTree>, menu: PopupMenu, window: &mut Window, cx:
     let explorer = path
         .map(|path| explorer_menu::items(vec![path], window, cx, move |menu, window, cx| tree_menu(again, menu, window, cx)))
         .unwrap_or_default();
-    view.read(cx).context_menu(menu, new_item, explorer, view.downgrade())
+    let options = crate::changes::options(cx);
+    view.read(cx).context_menu(menu, new_item, explorer, view.downgrade(), options)
+}
+
+/// The options of "Recently changed": in its menu (the gear) and when it
+/// is right-clicked. `panel`: whether the Changes panel is open.
+fn changes_menu(menu: PopupMenu, tree: WeakEntity<FolderTree>, panel: bool, options: crate::changes::Options) -> PopupMenu {
+    let own = tree.clone();
+    menu.item(PopupMenuItem::new(tr!("Exclude system files")).checked(options.system).on_click(move |_, _, cx| {
+        crate::changes::set_options(crate::changes::Options { system: !options.system, ..options }, cx);
+    }))
+    .item(PopupMenuItem::new(tr!("Custom filter …")).checked(options.own).on_click(move |_, _, cx| {
+        own.update(cx, |_, cx| cx.emit(FolderEvent::OwnFilter(!options.own))).ok();
+    }))
+    .item(PopupMenuItem::new(tr!("Show rate")).checked(options.rate).on_click(move |_, _, cx| {
+        crate::changes::set_options(crate::changes::Options { rate: !options.rate, ..options }, cx);
+    }))
+    .item(changes_panel_item(tree, panel))
+}
+
+/// "Show panel": opens or closes the Changes panel.
+fn changes_panel_item(tree: WeakEntity<FolderTree>, panel: bool) -> PopupMenuItem {
+    PopupMenuItem::new(tr!("Show panel")).checked(panel).on_click(move |_, _, cx| {
+        tree.update(cx, |_, cx| cx.emit(FolderEvent::ChangesPanel(!panel))).ok();
+    })
 }
 
 /// The context menu for a folder (also used by the Files panel).
@@ -2336,7 +2604,10 @@ mod place_tests {
             let separators: Vec<usize> = (0..rows.len()).filter(|&ix| rows[ix] == Row::Separator).collect();
             let this_pc = rows.iter().position(|r| matches!(r, Row::Node { depth: 0, .. })).unwrap();
             assert_eq!(rows[1], Row::Favorite(0), "{rows:?}");
-            assert_eq!(separators, [this_pc - 1, position(Row::Heading(Section::Remote)) - 1], "{rows:?}");
+            // Nothing visited, nothing changed: the heading of the recent
+            // folders stands anyway, for "Recently changed" beside it.
+            let recent = position(Row::Heading(Section::Recent));
+            assert_eq!(separators, [recent - 1, this_pc - 1, position(Row::Heading(Section::Remote)) - 1], "{rows:?}");
             assert_ne!(rows[position(Row::Heading(Section::Network)) - 1], Row::Separator, "the network belongs to “This PC”");
             (separators, this_pc)
         });
@@ -3327,5 +3598,136 @@ mod thread_tests {
         let filter = open(cx);
         assert!(!filter.read_with(cx, |f, cx| f.is_counting(cx)), "few: counted right away");
         assert_eq!(tree.read_with(cx, |t, _| t.thread_counts), 1);
+    }
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::{FolderEvent, FolderTree, Row, Section};
+    use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+    use platzwart_core::activity::Recent;
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+    use std::time::SystemTime;
+
+    fn drawn(cx: &mut VisualTestContext, selector: &str) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        cx.debug_bounds(selector.to_string().leak())
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &str) {
+        let bounds = drawn(cx, selector).unwrap_or_else(|| panic!("{selector} drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn recent(root: &Path, names: &[&str]) -> Vec<Recent> {
+        names.iter().map(|name| Recent { path: root.join(name), at: SystemTime::now() }).collect()
+    }
+
+    /// The rows below the heading of the recent folders.
+    fn below_heading(tree: &Entity<FolderTree>, cx: &mut VisualTestContext) -> Vec<Row> {
+        tree.read_with(cx, |t, _| {
+            let Some(at) = t.rows.iter().position(|r| *r == Row::Heading(Section::Recent)) else { return Vec::new() };
+            t.rows[at + 1..].iter().take_while(|r| matches!(r, Row::Visit(_) | Row::Changed(_))).copied().collect()
+        })
+    }
+
+    /// Beside the recent folders, the files changed last ("Recently
+    /// changed"), the newest at the top – below the folders those beyond
+    /// them. A click on a file shows it in its folder, one on the title
+    /// opens or closes the Changes panel; the rate shows only when asked
+    /// for. The arrow folds both columns. Hidden under View, the folders
+    /// are as before; the folders hidden, the files take the whole width.
+    #[gpui_kit::test]
+    fn the_files_changed_beside_the_recent_folders(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-changed-column-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("projekte")).unwrap();
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = scanned.find_path(&root.join("projekte")).unwrap();
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            tree.set_tree(shared.clone(), cx);
+            tree
+        });
+        cx.simulate_resize(size(px(500.), px(900.)));
+        let events: Rc<RefCell<Vec<String>>> = Rc::default();
+        let record = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| match event {
+                FolderEvent::ShowFile(path) => record.borrow_mut().push(format!("show {}", path.display())),
+                FolderEvent::ChangesPanel(open) => record.borrow_mut().push(format!("panel {open}")),
+                _ => {}
+            })
+            .detach();
+        });
+        let last = |events: &Rc<RefCell<Vec<String>>>| events.borrow().last().cloned().unwrap_or_default();
+
+        // Nothing visited, nothing changed yet: the heading shows anyway,
+        // so the panel can be opened.
+        cx.run_until_parked();
+        assert!(drawn(cx, "changed-title").is_some(), "the column's title");
+        assert_eq!(below_heading(&tree, cx), []);
+
+        tree.update(cx, |t, cx| {
+            t.record_visit(folder, cx);
+            t.set_activity(recent(&root, &["a.txt", "b.log", "c.dat"]), 2.5, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(below_heading(&tree, cx), [Row::Visit(folder), Row::Changed(1), Row::Changed(2)]);
+        let visit_row = tree.read_with(cx, |t, _| t.rows.iter().position(|r| *r == Row::Visit(folder)).unwrap());
+        let folder_cell = drawn(cx, &format!("folder-row-{visit_row}")).expect("the folder keeps its row's name");
+        let file_cell = drawn(cx, "changed-file-0").expect("the newest file beside it");
+        assert!(file_cell.left() >= folder_cell.right() - px(1.) && file_cell.top() == folder_cell.top(), "{folder_cell:?} {file_cell:?}");
+        assert!(drawn(cx, "changed-file-2").is_some(), "below the folder");
+
+        click(cx, "changed-file-1");
+        assert_eq!(last(&events), format!("show {}", root.join("b.log").display()));
+        click(cx, "changed-title");
+        assert_eq!(last(&events), "panel true");
+        tree.update(cx, |t, cx| t.set_changes_panel(true, cx));
+        click(cx, "changed-title");
+        assert_eq!(last(&events), "panel false", "open, it closes");
+
+        // The rate only when asked for.
+        assert!(drawn(cx, "changed-rate").is_none());
+        cx.update(|_, cx| crate::changes::set_options(crate::changes::Options { rate: true, ..crate::changes::options(cx) }, cx));
+        cx.run_until_parked();
+        assert!(drawn(cx, "changed-rate").is_some(), "asked for");
+
+        // Fewer files: fewer rows.
+        tree.update(cx, |t, cx| t.set_activity(recent(&root, &["a.txt"]), 0.0, cx));
+        cx.run_until_parked();
+        assert_eq!(below_heading(&tree, cx), [Row::Visit(folder)]);
+        assert!(drawn(cx, "changed-file-1").is_none());
+
+        // The arrow folds both.
+        click(cx, "recent-fold");
+        assert_eq!(below_heading(&tree, cx), []);
+        assert!(drawn(cx, "changed-file-0").is_none());
+        click(cx, "recent-fold");
+        assert_eq!(below_heading(&tree, cx), [Row::Visit(folder)]);
+
+        // Hidden: the recent folders as before.
+        tree.update(cx, |t, cx| t.set_shown(Section::Changed, false, cx));
+        cx.run_until_parked();
+        assert!(drawn(cx, "changed-title").is_none() && drawn(cx, "changed-file-0").is_none());
+        assert_eq!(below_heading(&tree, cx), [Row::Visit(folder)]);
+        assert!(drawn(cx, &format!("folder-row-{visit_row}")).is_some());
+
+        // The recent folders hidden: the files alone.
+        tree.update(cx, |t, cx| {
+            t.set_shown(Section::Changed, true, cx);
+            t.set_shown(Section::Recent, false, cx);
+            t.set_activity(recent(&root, &["a.txt", "b.log"]), 0.0, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(below_heading(&tree, cx), [Row::Changed(0), Row::Changed(1)]);
+        click(cx, "changed-file-0");
+        assert_eq!(last(&events), format!("show {}", root.join("a.txt").display()));
     }
 }

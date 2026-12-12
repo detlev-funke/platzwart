@@ -182,9 +182,16 @@ impl Exclusions {
 
     /// The exclusions prepared for checking many entries quickly.
     pub fn matcher(&self) -> ExclusionMatcher {
+        // A folder or file given by its whole path: only that one (see
+        // `ExclusionMatcher::excludes_file_path`).
+        let (folder_paths, folders): (Vec<String>, Vec<String>) = self.folders.iter().cloned().partition(|f| is_path(f));
+        let (file_paths, files): (Vec<String>, Vec<String>) = self.files.iter().cloned().partition(|f| is_path(f));
+        let slashed = |paths: Vec<String>| paths.iter().map(|p| slashed(p)).collect::<Vec<_>>();
         ExclusionMatcher {
-            folders: NamePatterns::new(&self.folders),
-            files: NamePatterns::new(&self.files),
+            folders: NamePatterns::new(&folders),
+            files: NamePatterns::new(&files),
+            folder_paths: NamePatterns::new(&slashed(folder_paths)),
+            file_paths: NamePatterns::new(&slashed(file_paths)),
             extensions: self.extensions.iter().map(|e| e.to_lowercase()).collect(),
             min_size: self.min_size,
             max_size: self.max_size,
@@ -236,6 +243,9 @@ impl NamePatterns {
 pub struct ExclusionMatcher {
     folders: NamePatterns,
     files: NamePatterns,
+    /// Folders and files given by their whole paths (`/` between the parts).
+    folder_paths: NamePatterns,
+    file_paths: NamePatterns,
     extensions: Vec<String>,
     min_size: Option<u64>,
     max_size: Option<u64>,
@@ -247,6 +257,8 @@ impl ExclusionMatcher {
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.files.is_empty()
+            && self.folder_paths.is_empty()
+            && self.file_paths.is_empty()
             && self.extensions.is_empty()
             && self.min_size.is_none()
             && self.max_size.is_none()
@@ -264,18 +276,50 @@ impl ExclusionMatcher {
         if is_dir {
             return self.folders.matches(name);
         }
+        self.excludes_file_name(name) || self.excludes_size(size)
+    }
+
+    /// Whether to leave out the file at `path`: by the folders on the way
+    /// to it (their names, or their paths where given so), by its name
+    /// and extension (or its path), and by its size where it is known.
+    /// Paths compare without case, `\` and `/` alike.
+    pub fn excludes_file_path(&self, path: &std::path::Path, size: Option<u64>) -> bool {
+        let mut names = path.components().filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        });
+        let Some(name) = names.next_back() else { return false };
+        (!self.folders.is_empty() && names.any(|folder| self.folders.matches(&folder)))
+            || self.excludes_file_name(&name)
+            || size.is_some_and(|size| self.excludes_size(size))
+            || (!self.file_paths.is_empty() && self.file_paths.matches(&slashed(&path.to_string_lossy())))
+            || (!self.folder_paths.is_empty()
+                && path.ancestors().skip(1).any(|folder| self.folder_paths.matches(slashed(&folder.to_string_lossy()).trim_end_matches('/'))))
+    }
+
+    /// A file left out by its name or extension.
+    fn excludes_file_name(&self, name: &str) -> bool {
         if self.files.matches(name) {
             return true;
         }
-        if !self.extensions.is_empty()
-            && let Some((stem, ext)) = name.rsplit_once('.')
-            && !stem.is_empty()
-            && self.extensions.iter().any(|e| eq_ignore_case(e, ext))
-        {
-            return true;
-        }
+        !self.extensions.is_empty()
+            && name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && self.extensions.iter().any(|e| eq_ignore_case(e, ext)))
+    }
+
+    /// A file left out by its size.
+    fn excludes_size(&self, size: u64) -> bool {
         self.min_size.is_some_and(|min| size < min) || self.max_size.is_some_and(|max| size > max)
     }
+}
+
+/// Whether an exclusion is a whole path rather than a name.
+fn is_path(text: &str) -> bool {
+    text.contains(['/', '\\'])
+}
+
+/// A path with `/` between its parts.
+fn slashed(path: &str) -> String {
+    path.replace('\\', "/")
 }
 
 /// `lower` (already lower case) equals `text` ignoring case.
@@ -1174,6 +1218,43 @@ mod tests {
         assert_eq!(fb(&matched[&at("Privat")]), m(2, 55));
         assert_eq!(fb(&matched[&top]), m(5, 1165));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file by its path: left out by any folder on the way (by name), by
+    /// its name or extension, and by its size only where that is known.
+    #[test]
+    fn a_file_by_its_path() {
+        let mut exclusions = Exclusions { min_size: Some(10), ..Default::default() };
+        exclusions.add(ExclusionKind::Folder, "node_modules".into());
+        exclusions.add(ExclusionKind::Extension, "log".into());
+        exclusions.add(ExclusionKind::File, "~$*".into());
+        let matcher = exclusions.matcher();
+        let p = std::path::Path::new;
+        assert!(matcher.excludes_file_path(p("/a/node_modules/x/y.js"), Some(100)), "a folder on the way");
+        assert!(matcher.excludes_file_path(p("/a/Node_Modules/y.js"), None), "without case");
+        assert!(matcher.excludes_file_path(p("/a/b/server.LOG"), Some(100)));
+        assert!(matcher.excludes_file_path(p("/a/b/~$Brief.docx"), Some(100)));
+        assert!(matcher.excludes_file_path(p("/a/b/klein.txt"), Some(3)), "too small");
+        assert!(!matcher.excludes_file_path(p("/a/b/klein.txt"), None), "size not known");
+        assert!(!matcher.excludes_file_path(p("/a/b/brief.txt"), Some(100)));
+        assert!(!matcher.excludes_file_path(p("/a/node_modules"), Some(100)), "a file of that name is no folder");
+        assert!(!Exclusions::default().matcher().excludes_file_path(p("/a/b.log"), Some(1)), "nothing left out");
+
+        // By their whole paths: that folder (all below it) and that file,
+        // no others of the same names; `\\` and `/` alike, any case.
+        let mut exclusions = Exclusions::default();
+        exclusions.add(ExclusionKind::Folder, "/daten/Cache".into());
+        exclusions.add(ExclusionKind::File, "\\daten\\notiz.txt".into());
+        let matcher = exclusions.matcher();
+        assert!(!matcher.is_empty());
+        assert!(matcher.excludes_file_path(p("/daten/cache/x.bin"), None), "in that folder");
+        assert!(matcher.excludes_file_path(p("/daten/cache/tief/x.bin"), None), "below it");
+        assert!(!matcher.excludes_file_path(p("/anders/cache/x.bin"), None), "another folder of that name");
+        assert!(!matcher.excludes_file_path(p("/daten/cachefremd/x.bin"), None), "a folder whose name begins so");
+        assert!(!matcher.excludes_file_path(p("/daten/cache"), None), "a file where the folder was");
+        assert!(matcher.excludes_file_path(p("/daten/Notiz.txt"), None), "that file");
+        assert!(!matcher.excludes_file_path(p("/daten/unter/notiz.txt"), None), "another of that name");
+        assert!(!matcher.excludes("Cache", true, 0) && !matcher.excludes("notiz.txt", false, 0), "paths are no names");
     }
 }
 

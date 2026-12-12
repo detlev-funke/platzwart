@@ -27,6 +27,7 @@ impl Platzwart {
             details: self.panel_open(PanelKind::Details, cx),
             preview: self.panel_open(PanelKind::Preview, cx),
             console: self.panel_open(PanelKind::Console, cx),
+            changes: self.panel_open(PanelKind::Changes, cx),
             right_split,
             first_preview,
             more_previews,
@@ -90,6 +91,7 @@ impl Platzwart {
             (PanelKind::Details, layout.details),
             (PanelKind::Preview, layout.preview),
             (PanelKind::Console, layout.console),
+            (PanelKind::Changes, layout.changes),
         ] {
             if open != self.panel_open(kind, cx) {
                 self.set_panel_open(kind, open, window, cx);

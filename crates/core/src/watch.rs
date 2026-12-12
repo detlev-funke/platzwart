@@ -54,6 +54,7 @@ pub enum Change {
 
 /// As reported: a rename comes in two, the old name and right after it
 /// the new one (see [`Watcher::changes`]).
+#[derive(Clone)]
 enum Raw {
     Change(Change),
     /// The old name, and whether nothing is there now (a case-only rename
@@ -61,6 +62,9 @@ enum Raw {
     From(PathBuf, bool),
     To(PathBuf),
 }
+
+/// Hears each change as it is reported (see [`Watcher::with_tap`]).
+pub type Tap = Box<dyn FnMut(&[Change]) + Send>;
 
 /// Watches the folders the app names and collects what changes there.
 pub struct Watcher {
@@ -75,7 +79,16 @@ pub struct Watcher {
 impl Watcher {
     /// `None` if the system offers no watching.
     pub fn new() -> Option<Self> {
+        Self::with_tap(None)
+    }
+
+    /// Like [`Self::new`]; `tap` hears each change as it is reported, on
+    /// the watcher's own thread – when it happens, not when
+    /// [`Self::changes`] is called (a rename's two names as one, as there).
+    pub fn with_tap(mut tap: Option<Tap>) -> Option<Self> {
         let (tx, rx) = channel();
+        // The tap's old name whose new one is still to come.
+        let mut held = None;
         let inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let Ok(mut event) = event else { return };
             event.paths = event.paths.into_iter().map(as_seen).collect();
@@ -86,6 +99,14 @@ impl Watcher {
                 EventKind::Modify(ModifyKind::Name(RenameMode::To)) if !event.need_rescan() => event.paths.iter().cloned().map(Raw::To).collect(),
                 _ => changes_of(&event).into_iter().map(Raw::Change).collect(),
             };
+            if let Some(tap) = &mut tap
+                && !raw.is_empty()
+            {
+                let heard = paired(raw.clone(), &mut held);
+                if !heard.is_empty() {
+                    tap(&heard);
+                }
+            }
             for raw in raw {
                 let _ = tx.send(raw);
             }
