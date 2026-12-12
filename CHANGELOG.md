@@ -34,6 +34,16 @@ in the file properties of `platzwart.exe`.
   asks for its password the same way. The status line tells whether the
   archive is intact (its files and size) or which file is damaged and
   how; of several archives, whether all are intact, else which are not.
+- **Compressing with a password of the archive's own.** In "Compress to
+  archive…", "Password" now locks a ZIP or 7z itself instead of sealing it
+  with GnuPG: no `.gpg`, and GnuPG need not be installed. ZIP offers
+  AES-256 (recommended; opens with 7-Zip, WinRAR and here) or ZipCrypto
+  (weak, but every unzip opens it, Windows Explorer too); 7z uses AES-256
+  with the key derived as strongly as 7-Zip does, and encrypts the file
+  names too unless that box is unticked. tar.gz and tar.zst have no
+  encryption of their own: there "Password" still seals with GnuPG. The
+  password still needs 8 characters, typed twice, and is remembered for
+  this session only, so the new archive opens here without asking.
 - **Quick access unfolds like the rest of the folder tree.** An entry
   with folders shows ▸: a click on it, a double-click or → unfolds the
   folders below the entry, with sizes, sorting, search hits, dragging and

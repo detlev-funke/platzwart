@@ -238,5 +238,14 @@
   "Password for “{name}”": "Mot de passe de « {name} »",
   "The password is not right – try again.": "Le mot de passe n’est pas correct – réessayez.",
   "{name}: locked with a password": "{name} : protégé par un mot de passe",
-  "{name}: the password is not right": "{name} : le mot de passe n’est pas correct"
+  "{name}: the password is not right": "{name} : le mot de passe n’est pas correct",
+
+  "AES-256 (recommended)": "AES-256 (recommandé)",
+  "Encrypt the file names too": "Chiffrer aussi les noms de fichiers",
+  "Opens with 7-Zip, WinRAR and here – not with the unzip built into Windows or macOS.": "S’ouvre avec 7-Zip, WinRAR et ici – pas avec la décompression intégrée à Windows ou macOS.",
+  "The names of its files can be seen without the password.": "Les noms de ses fichiers sont visibles sans le mot de passe.",
+  "Without the password not even the names of its files can be seen.": "Sans le mot de passe, même les noms de ses fichiers restent invisibles.",
+  "ZipCrypto (weak)": "ZipCrypto (faible)",
+  "ZipCrypto keeps out the curious, not someone determined – but every program opens it, Windows Explorer too.": "ZipCrypto arrête les curieux, pas quelqu’un de déterminé – mais tout programme l’ouvre, l’Explorateur Windows aussi.",
+  "tar archives are locked with GnuPG, and it is not installed – ZIP and 7z lock with a password themselves.": "Les archives tar sont chiffrées avec GnuPG, qui n’est pas installé – ZIP et 7z se chiffrent eux-mêmes avec un mot de passe."
 }

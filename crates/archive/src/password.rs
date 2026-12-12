@@ -553,5 +553,70 @@ pub(crate) mod tests {
         progress.cancel();
         assert!(matches!(test(&dir.path().join("offen.zip"), &progress, None), Err(ArchiveError::Cancelled)));
     }
-}
 
+    /// Archives made here locked with a password – ZIP with AES-256 or
+    /// ZipCrypto, 7z with AES-256, its names too or not – say how they are
+    /// locked, open with their password only and hold what was packed; 7z
+    /// derives its key in 2^19 rounds, as 7-Zip does. tar cannot be locked,
+    /// nor ZIP's names, nor with an empty password: nothing is written then.
+    #[test]
+    fn archives_made_here_open_with_their_password_only() {
+        use crate::{ArchiveSpec, Format, Locking, create_locked};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("quelle");
+        for (file, content) in FILES {
+            let path = source.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+        }
+        let spec = |name: &str, format: Format| ArchiveSpec {
+            output: dir.path().join(name),
+            format,
+            level: 6,
+            base: dir.path().to_path_buf(),
+            entries: vec![source.clone()],
+        };
+        let locking = |password: &str, method: Method, names: bool| Locking { password: Password::new(password), method, names };
+        let ways = [
+            (Format::Zip, Method::Aes(256), false, "aes.zip"),
+            (Format::Zip, Method::ZipCrypto, false, "zipcrypto.zip"),
+            (Format::SevenZ, Method::Aes(256), false, "inhalt.7z"),
+            (Format::SevenZ, Method::Aes(256), true, "namen.7z"),
+        ];
+        for (format, method, names, name) in ways {
+            let output = dir.path().join(name);
+            create_locked(&spec(name, format), None, &Progress::new(), Some(&locking("Richtig-7", method, names))).unwrap();
+            assert_eq!(lock(&output).unwrap(), Some(Lock { method, names }), "{name}");
+            assert!(check_password(&output, &Password::new("Richtig-7")).unwrap(), "{name}");
+            assert!(!check_password(&output, &Password::new("Falsch-7")).unwrap(), "{name}");
+            let dest = dir.path().join(format!("aus-{name}"));
+            extract_choosing(&output, &dest, &Progress::new(), Some(&Password::new("Richtig-7")), &|_| OnConflict::Skip).unwrap();
+            for (file, content) in FILES {
+                assert_eq!(fs::read(dest.join("quelle").join(file)).unwrap(), content, "{name}: {file}");
+            }
+            let without = extract(&output, &dir.path().join(format!("ohne-{name}")), &Progress::new()).unwrap_err();
+            assert!(matches!(without.error, ArchiveError::PasswordNeeded), "{name}: {:?}", without.error);
+        }
+
+        let mut file = fs::File::open(dir.path().join("inhalt.7z")).unwrap();
+        let read = sevenz_rust2::Archive::read(&mut file, &sevenz_rust2::Password::empty()).unwrap();
+        let aes: Vec<u8> = read
+            .blocks
+            .iter()
+            .flat_map(|block| block.coders.iter())
+            .filter(|coder| coder.encoder_method_id() == super::SEVENZ_AES)
+            .map(|coder| coder.properties()[0] & 0x3F)
+            .collect();
+        assert!(!aes.is_empty() && aes.iter().all(|&rounds| rounds == 19), "{aes:?}");
+
+        for (name, format, locking) in [
+            ("x.tar.gz", Format::TarGz, locking("Richtig-7", Method::Aes(256), false)),
+            ("namen.zip", Format::Zip, locking("Richtig-7", Method::Aes(256), true)),
+            ("leer.7z", Format::SevenZ, locking("", Method::Aes(256), false)),
+            ("leer.zip", Format::Zip, locking("", Method::Aes(256), false)),
+        ] {
+            assert!(create_locked(&spec(name, format), None, &Progress::new(), Some(&locking)).is_err(), "{name}");
+            assert!(!dir.path().join(name).exists(), "{name}: nothing written");
+        }
+    }
+}

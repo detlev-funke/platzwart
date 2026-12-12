@@ -25,8 +25,8 @@ impl Platzwart {
         let compress = {
             let form = form.clone();
             move |window: &mut Window, cx: &mut App| match form.read(cx).spec(cx) {
-                Ok((spec, exclusions, encryption)) => {
-                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, encryption, cx)).ok();
+                Ok((spec, exclusions, sealing)) => {
+                    weak.update(cx, |this, cx| this.start_archive(spec, exclusions, sealing, cx)).ok();
                     window.close_dialog(cx);
                 }
                 Err(err) => form.update(cx, |f, cx| f.set_error(err, cx)),
@@ -42,7 +42,7 @@ impl Platzwart {
         &mut self,
         spec: ArchiveSpec,
         exclusions: Exclusions,
-        encryption: Option<platzwart_archive::gpg::Encryption>,
+        sealing: Option<archive_dialog::Sealing>,
         cx: &mut Context<Self>,
     ) {
         let progress = Arc::new(ArchiveProgress::new());
@@ -50,8 +50,13 @@ impl Platzwart {
         let work = cx.background_executor().spawn({
             let (progress, output) = (progress.clone(), output.clone());
             async move {
+                let (locking, encryption) = match sealing {
+                    Some(archive_dialog::Sealing::Own(locking)) => (Some(locking), None),
+                    Some(archive_dialog::Sealing::Gpg(encryption)) => (None, Some(encryption)),
+                    None => (None, None),
+                };
                 let encryption = encryption.zip(crate::crypto::gpg());
-                let (result, sealed) = archive_dialog::pack(&spec, exclusions, encryption, &progress);
+                let (result, sealed) = archive_dialog::pack(&spec, exclusions, locking.as_ref(), encryption, &progress);
                 // Whether the archive is there to be selected: looked at here.
                 let made = match &sealed {
                     Some(Ok(sealed)) => sealed.clone(),

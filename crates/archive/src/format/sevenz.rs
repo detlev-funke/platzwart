@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::thread;
 
-use sevenz_rust2::encoder_options::Lzma2Options;
+use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, NtTime, SourceReader,
 };
@@ -21,7 +21,7 @@ use sevenz_rust2::{
 use super::Ctx;
 use crate::source::{OUT_BUF, ReadFailure, Tracked};
 use crate::walk::{Item, Kind};
-use crate::{ArchiveError, Progress};
+use crate::{ArchiveError, Locking, Progress};
 
 /// Files up to this size are read into memory and compressed in solid blocks.
 const SMALL_FILE: u64 = 1024 * 1024;
@@ -79,11 +79,14 @@ struct Batch<'a> {
     bytes: u64,
 }
 
+/// Writes `items` as 7z; `locking`: each block encrypted with AES-256 (the
+/// names too, if it says so).
 pub(crate) fn write(
     file: File,
     items: &[Item],
     level: u32,
     ctx: &mut Ctx<'_>,
+    locking: Option<&Locking>,
 ) -> Result<File, ArchiveError> {
     let failure = ReadFailure::default();
     let output = Output {
@@ -91,6 +94,13 @@ pub(crate) fn write(
         progress: ctx.progress,
     };
     let mut writer = Writer::new(output).map_err(|e| error(ctx, &failure, e))?;
+    let methods = Methods::new(level, locking);
+    if let Some(locking) = locking {
+        // Set before any block: an archive of empty files only has its
+        // names locked too.
+        writer.set_content_methods(methods.for_size(0));
+        writer.set_encrypt_header(locking.names);
+    }
     let mut batch = Batch::default();
     for item in items {
         ctx.progress.check_cancel()?;
@@ -118,25 +128,30 @@ pub(crate) fn write(
                             batch.bytes += data.len() as u64;
                             batch.files.push((item, data));
                             if batch.bytes >= SOLID_BLOCK {
-                                flush(&mut writer, &mut batch, level, ctx, &failure)?;
+                                flush(&mut writer, &mut batch, &methods, ctx, &failure)?;
                             }
                         }
                         // It grew beyond the small-file limit: stream it after all.
                         Ok(_) => {
                             let reader = Cursor::new(data).chain(src.reader);
-                            push_large(&mut writer, item, reader, src.len, level, ctx, &failure)?;
+                            push_large(&mut writer, item, reader, src.len, &methods, ctx, &failure)?;
                         }
                         Err(err) => ctx.skip_file(item, 0, format!("Read error: {err}")),
                     }
                 } else {
                     let len = src.len;
-                    push_large(&mut writer, item, src, len, level, ctx, &failure)?;
+                    push_large(&mut writer, item, src, len, &methods, ctx, &failure)?;
                 }
             }
         }
     }
-    flush(&mut writer, &mut batch, level, ctx, &failure)?;
+    flush(&mut writer, &mut batch, &methods, ctx, &failure)?;
     ctx.progress.check_cancel()?;
+    if locking.is_some() {
+        // The header is encrypted with the methods set last: an IV of its
+        // own, not the last block's.
+        writer.set_content_methods(methods.for_size(0));
+    }
     let output = writer.finish().map_err(|e| ctx.output_error(e))?;
     output
         .inner
@@ -150,11 +165,11 @@ fn push_large<R: Read>(
     item: &Item,
     reader: R,
     len: u64,
-    level: u32,
+    methods: &Methods,
     ctx: &mut Ctx<'_>,
     failure: &ReadFailure,
 ) -> Result<(), ArchiveError> {
-    writer.set_content_methods(vec![method(level, len)]);
+    writer.set_content_methods(methods.for_size(len));
     let reader = Tracked::new(reader, item, ctx.progress, failure);
     let stored = writer
         .push_archive_entry(entry(item, false), Some(reader))
@@ -168,7 +183,7 @@ fn push_large<R: Read>(
 fn flush(
     writer: &mut Writer<'_>,
     batch: &mut Batch<'_>,
-    level: u32,
+    methods: &Methods,
     ctx: &mut Ctx<'_>,
     failure: &ReadFailure,
 ) -> Result<(), ArchiveError> {
@@ -177,7 +192,7 @@ fn flush(
     }
     let files = std::mem::take(&mut batch.files);
     let bytes = std::mem::take(&mut batch.bytes);
-    writer.set_content_methods(vec![method(level, bytes)]);
+    writer.set_content_methods(methods.for_size(bytes));
     let count = files.len() as u64;
     let mut entries = Vec::with_capacity(files.len());
     let mut readers = Vec::with_capacity(files.len());
@@ -228,6 +243,43 @@ fn attributes(item: &Item, is_dir: bool) -> u32 {
         attributes |= 0x8000 | ((file_type | mode) << 16);
     }
     attributes
+}
+
+/// The key derivation's rounds, 2 to the power of this: as strong as
+/// 7-Zip's.
+const KEY_ROUNDS: u8 = 19;
+
+/// The coders of each block: the compression – where the archive is
+/// locked, AES-256 over it.
+struct Methods {
+    level: u32,
+    aes: Option<AesEncoderOptions>,
+}
+
+impl Methods {
+    fn new(level: u32, locking: Option<&Locking>) -> Self {
+        let aes = locking.map(|locking| {
+            let mut aes = AesEncoderOptions::new(locking.password.sevenz());
+            aes.num_cycles_power = KEY_ROUNDS;
+            aes
+        });
+        Methods { level, aes }
+    }
+
+    /// For a block of `size` bytes.
+    fn for_size(&self, size: u64) -> Vec<EncoderConfiguration> {
+        let compress = method(self.level, size);
+        match &self.aes {
+            None => vec![compress],
+            // One salt for all, so the key is derived once; a fresh IV for
+            // each block.
+            Some(aes) => {
+                let mut block = aes.clone();
+                block.iv = AesEncoderOptions::new(aes.password.clone()).iv;
+                vec![block.into(), compress]
+            }
+        }
+    }
 }
 
 /// The coder for a block of `size` bytes: Copy for level 0, otherwise LZMA2 with the dictionary

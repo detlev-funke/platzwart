@@ -2,9 +2,12 @@
 //! What goes in is filtered before, in the main window: the exclusions
 //! active there (with the file size range) apply to the archive too.
 //!
-//! The archive can be encrypted with GnuPG: with a password, or for keys
-//! (whoever holds one of their secret keys opens it). It is then saved as
-//! `….gpg`; the unencrypted archive is removed once that worked.
+//! ZIP and 7z lock with a password themselves: AES-256 (ZIP also the weak
+//! ZipCrypto, which Windows Explorer opens), 7z the file names too. tar has
+//! no encryption of its own: there, a password – and for any format, keys
+//! (whoever holds one of their secret keys opens it) – encrypt with GnuPG.
+//! That archive is saved as `….gpg`; the unencrypted one is removed once
+//! that worked.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -20,7 +23,7 @@ use platzwart_archive::gpg::{Encryption, Key};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use platzwart_archive::{ArchiveSpec, Format, Progress};
+use platzwart_archive::{ArchiveSpec, Format, Locking, Method, Password, Progress};
 use platzwart_core::format;
 use platzwart_core::search::Exclusions;
 
@@ -166,11 +169,24 @@ enum Lock {
     Keys,
 }
 
+/// How the archive is locked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sealing {
+    /// With a password, by the format's own encryption (ZIP, 7z).
+    Own(Locking),
+    /// Encrypted with GnuPG into `….gpg` (a password or keys).
+    Gpg(Encryption),
+}
+
 /// The form's state; rendered inside the dialog.
 pub struct ArchiveForm {
     lock: Lock,
     password: Entity<InputState>,
     repeat: Entity<InputState>,
+    /// ZIP's encryption: AES-256, or ZipCrypto.
+    zip_method: Method,
+    /// 7z: the names encrypted too.
+    names: bool,
     /// The keys of the key ring that can encrypt.
     keys: Vec<Key>,
     /// Fingerprints of the keys chosen.
@@ -224,6 +240,8 @@ impl ArchiveForm {
             lock: Lock::None,
             password: masked(tr!("Password"), window, cx),
             repeat: masked(tr!("Repeat the password"), window, cx),
+            zip_method: Method::Aes(256),
+            names: true,
             keys: Vec::new(),
             chosen: HashSet::new(),
             _keys: None,
@@ -273,8 +291,13 @@ impl ArchiveForm {
         );
     }
 
-    /// How the archive is to be encrypted, or why that cannot be.
-    fn encryption(&self, cx: &App) -> Result<Option<Encryption>, String> {
+    /// Whether the format locks with a password itself (ZIP, 7z; not tar).
+    fn locks_itself(&self) -> bool {
+        matches!(self.format, Format::Zip | Format::SevenZ)
+    }
+
+    /// How the archive is to be locked, or why that cannot be.
+    fn sealing(&self, cx: &App) -> Result<Option<Sealing>, String> {
         match self.lock {
             Lock::None => Ok(None),
             Lock::Password => {
@@ -283,13 +306,27 @@ impl ArchiveForm {
                     Err(tr!("The password needs at least 8 characters.").into())
                 } else if password != repeat {
                     Err(tr!("The passwords differ.").into())
+                } else if self.locks_itself() {
+                    let zip = self.format == Format::Zip;
+                    Ok(Some(Sealing::Own(Locking {
+                        password: Password::new(password),
+                        method: if zip { self.zip_method } else { Method::Aes(256) },
+                        names: !zip && self.names,
+                    })))
+                } else if crate::crypto::gpg().is_none() {
+                    Err(tr!("tar archives are locked with GnuPG, and it is not installed – ZIP and 7z lock with a password themselves.").into())
                 } else {
-                    Ok(Some(Encryption::Password(password)))
+                    Ok(Some(Sealing::Gpg(Encryption::Password(password))))
                 }
             }
             Lock::Keys if self.chosen.is_empty() => Err(tr!("Choose at least one key.").into()),
-            Lock::Keys => Ok(Some(Encryption::Keys(self.chosen.iter().cloned().collect()))),
+            Lock::Keys => Ok(Some(Sealing::Gpg(Encryption::Keys(self.chosen.iter().cloned().collect())))),
         }
+    }
+
+    /// Whether the archive is encrypted with GnuPG into `….gpg`.
+    fn sealed_with_gpg(&self) -> bool {
+        self.lock == Lock::Keys || self.lock == Lock::Password && !self.locks_itself()
     }
 
     fn set_format(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,8 +362,9 @@ impl ArchiveForm {
         window.focus(&self.output.focus_handle(cx), cx);
     }
 
-    /// The archive spec, exclusions and encryption, or why they are not valid.
-    pub fn spec(&self, cx: &App) -> Result<(ArchiveSpec, Exclusions, Option<Encryption>), String> {
+    /// The archive spec, exclusions and how it is locked, or why they are
+    /// not valid.
+    pub fn spec(&self, cx: &App) -> Result<(ArchiveSpec, Exclusions, Option<Sealing>), String> {
         let output = PathBuf::from(self.output.read(cx).value().trim());
         let base = PathBuf::from(self.base.read(cx).value().trim());
         if output.as_os_str().is_empty() || output.parent().is_none_or(|p| !p.is_dir()) {
@@ -335,8 +373,8 @@ impl ArchiveForm {
         if output.exists() {
             return Err(tr!("The destination file already exists.").into());
         }
-        let encryption = self.encryption(cx)?;
-        if encryption.is_some() && sealed_path(&output).exists() {
+        let sealing = self.sealing(cx)?;
+        if matches!(sealing, Some(Sealing::Gpg(_))) && sealed_path(&output).exists() {
             return Err(tr!("The destination file already exists.").into());
         }
         if !base.is_dir() || !self.entries.iter().all(|e| e.starts_with(&base)) {
@@ -350,7 +388,7 @@ impl ArchiveForm {
             base,
             entries: self.entries.clone(),
         };
-        Ok((spec, exclusions, encryption))
+        Ok((spec, exclusions, sealing))
     }
 
     /// Counts what the archive will hold: the selection without what the
@@ -469,12 +507,14 @@ impl ArchiveForm {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let available = crate::crypto::gpg().is_some();
+        let own = self.locks_itself();
         let choice = |id: &'static str, label: &'static str, lock: Lock, cx: &mut Context<Self>| {
+            let needs_gpg = lock == Lock::Keys || lock == Lock::Password && !own;
             Button::new(id)
                 .small()
                 .label(label)
                 .selected(self.lock == lock)
-                .disabled(lock != Lock::None && !available)
+                .disabled(needs_gpg && !available)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.lock = lock;
                     if lock == Lock::Password {
@@ -530,6 +570,7 @@ impl ArchiveForm {
                         .child(div().flex_1().child(Input::new(&self.repeat).small())),
                 )
             })
+            .when(self.lock == Lock::Password && own, |this| this.child(self.render_own_lock(cx)))
             .when(self.lock == Lock::Keys, |this| {
                 this.child(
                     v_flex()
@@ -552,26 +593,77 @@ impl ArchiveForm {
                         ),
                 )
             })
-            .when(self.lock != Lock::None, |this| {
+            .when(self.sealed_with_gpg(), |this| {
                 this.child(div().text_xs().text_color(muted).child(tr!(
                     "Saved as {name}: opens with GnuPG (Gpg4win, Kleopatra) – or here with “Decrypt” in the context menu.",
                     name = sealed
                 )))
             })
     }
+
+    /// ZIP's and 7z's own encryption: ZIP AES-256 or ZipCrypto, 7z with
+    /// the names or without; below, who opens it.
+    fn render_own_lock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        if self.format == Format::Zip {
+            let method = |id: &'static str, label: &'static str, method: Method, cx: &mut Context<Self>| {
+                div().debug_selector(move || id.into()).child(
+                    Button::new(id).small().label(label).selected(self.zip_method == method).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.zip_method = method;
+                            cx.notify();
+                        },
+                    )),
+                )
+            };
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(method("zip-aes", tr!("AES-256 (recommended)"), Method::Aes(256), cx))
+                        .child(method("zip-crypto", tr!("ZipCrypto (weak)"), Method::ZipCrypto, cx)),
+                )
+                .child(note(if self.zip_method == Method::ZipCrypto {
+                    tr!("ZipCrypto keeps out the curious, not someone determined – but every program opens it, Windows Explorer too.")
+                } else {
+                    tr!("Opens with 7-Zip, WinRAR and here – not with the unzip built into Windows or macOS.")
+                }))
+        } else {
+            v_flex().gap_1().child(div().debug_selector(|| "sevenz-names".into()).child(
+                Checkbox::new("sevenz-names").label(tr!("Encrypt the file names too")).checked(self.names).on_click(cx.listener(
+                    |this, checked: &bool, _, cx| {
+                        this.names = *checked;
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(note(if self.names {
+                tr!("Without the password not even the names of its files can be seen.")
+            } else {
+                tr!("The names of its files can be seen without the password.")
+            }))
+        }
+    }
 }
 
-/// Packs the archive (blocking); with `encryption`, seals it into `….gpg`
-/// and removes the plain archive once that worked. The second part tells
-/// how sealing went (`None`: not asked for).
+/// Packs the archive (blocking): with `locking`, locked with its password –
+/// remembered for this session, so it opens here without asking –; with
+/// `encryption`, sealed into `….gpg`, the plain archive removed once that
+/// worked. The second part tells how sealing went (`None`: not asked for).
 pub fn pack(
     spec: &ArchiveSpec,
     exclusions: Exclusions,
+    locking: Option<&Locking>,
     encryption: Option<(Encryption, &platzwart_archive::gpg::Gpg)>,
     progress: &Progress,
 ) -> (Result<platzwart_archive::Summary, platzwart_archive::ArchiveError>, Option<Result<PathBuf, String>>) {
     let filter = exclusion_filter(exclusions);
-    let created = platzwart_archive::create(spec, Some(&*filter), progress);
+    let created = platzwart_archive::create_locked(spec, Some(&*filter), progress, locking);
+    if let (Ok(_), Some(locking)) = (&created, locking) {
+        crate::archive_lock::remember(&spec.output, &locking.password);
+    }
     let sealed = match (&created, encryption) {
         (Ok(_), Some((encryption, gpg))) => {
             let sealed = sealed_path(&spec.output);
@@ -606,10 +698,10 @@ pub fn exclusion_filter(exclusions: Exclusions) -> Box<platzwart_archive::Filter
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveForm, Lock, pack, sealed_path};
+    use super::{ArchiveForm, Lock, Sealing, pack, sealed_path};
     use gpui_kit::TestAppContext;
     use platzwart_archive::gpg::{Encryption, Gpg};
-    use platzwart_archive::{ArchiveSpec, Format, Progress};
+    use platzwart_archive::{ArchiveSpec, Format, Locking, Method, Password, Progress};
     use platzwart_core::FsTree;
     use platzwart_core::search::Exclusions;
 
@@ -650,9 +742,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Passwords must match and be long enough; keys must be chosen.
+    /// Passwords must match and be long enough; keys must be chosen. ZIP and
+    /// 7z lock with the password themselves – ZIP with AES-256 unless
+    /// ZipCrypto is clicked, 7z the names too unless unticked –, tar seals
+    /// it with GnuPG (if installed).
     #[gpui_kit::test]
     fn encryption_is_checked(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, VisualTestContext};
         cx.update(gpui_kit::init);
         let dir = std::env::temp_dir().join(format!("platzwart-archive-form-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -661,7 +757,16 @@ mod tests {
         let (form, cx) = cx.add_window_view(|window, cx| {
             ArchiveForm::new(vec![dir.join("a.txt")], 5, &Exclusions::default(), tree.clone(), Vec::new(), window, cx)
         });
-        let check = |cx: &mut gpui_kit::VisualTestContext| form.read_with(cx, |f, cx| f.spec(cx).map(|(_, _, e)| e));
+        let check = |cx: &mut VisualTestContext| form.read_with(cx, |f, cx| f.spec(cx).map(|(_, _, e)| e));
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+        };
+        let own = |method: Method, names: bool| Ok(Some(Sealing::Own(Locking { password: Password::new("geheim123"), method, names })));
         assert_eq!(check(cx), Ok(None));
         form.update_in(cx, |f, window, cx| {
             f.lock = Lock::Password;
@@ -669,10 +774,66 @@ mod tests {
             f.repeat.update(cx, |i, cx| i.set_value("geheim124", window, cx));
         });
         assert!(check(cx).is_err());
-        form.update_in(cx, |f, window, cx| f.repeat.update(cx, |i, cx| i.set_value("geheim123", window, cx)));
-        assert_eq!(check(cx), Ok(Some(Encryption::Password("geheim123".into()))));
+        form.update_in(cx, |f, window, cx| f.repeat.update(cx, |i, cx| i.set_value("geheim1", window, cx)));
+        form.update_in(cx, |f, window, cx| f.password.update(cx, |i, cx| i.set_value("geheim1", window, cx)));
+        assert!(check(cx).is_err(), "too short");
+        form.update_in(cx, |f, window, cx| {
+            f.password.update(cx, |i, cx| i.set_value("geheim123", window, cx));
+            f.repeat.update(cx, |i, cx| i.set_value("geheim123", window, cx));
+        });
+        assert_eq!(check(cx), own(Method::Aes(256), false), "ZIP: AES-256 first");
+        click("zip-crypto", cx);
+        assert_eq!(check(cx), own(Method::ZipCrypto, false));
+        click("zip-aes", cx);
+        assert_eq!(check(cx), own(Method::Aes(256), false));
+
+        form.update_in(cx, |f, window, cx| f.set_format(Format::SevenZ, window, cx));
+        assert_eq!(check(cx), own(Method::Aes(256), true), "7z: the names too");
+        click("sevenz-names", cx);
+        assert_eq!(check(cx), own(Method::Aes(256), false));
+
+        form.update_in(cx, |f, window, cx| f.set_format(Format::TarGz, window, cx));
+        if crate::crypto::gpg().is_some() {
+            assert_eq!(check(cx), Ok(Some(Sealing::Gpg(Encryption::Password("geheim123".into())))));
+        } else {
+            assert!(check(cx).is_err(), "tar needs GnuPG");
+        }
         form.update(cx, |f, _| f.lock = Lock::Keys);
         assert!(check(cx).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Packed with a password of its own: locked as asked – no `.gpg` –, it
+    /// opens with that password only, which this session remembers for it.
+    #[test]
+    fn packs_locked_with_its_own_password() {
+        let dir = tempfile_dir().join("eigenes");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Projekt")).unwrap();
+        std::fs::write(dir.join("Projekt").join("notiz.txt"), "streng geheim").unwrap();
+        for (name, format, method, names) in [
+            ("p.7z", Format::SevenZ, Method::Aes(256), true),
+            ("p.zip", Format::Zip, Method::ZipCrypto, false),
+        ] {
+            let spec = ArchiveSpec {
+                output: dir.join(name),
+                format,
+                level: format.default_level(),
+                base: dir.clone(),
+                entries: vec![dir.join("Projekt")],
+            };
+            let locking = Locking { password: Password::new("Eigenes-geheim-5"), method, names };
+            let (created, sealed) = pack(&spec, Exclusions::default(), Some(&locking), None, &Progress::new());
+            assert!(created.is_ok(), "{name}: {created:?}");
+            assert_eq!(sealed, None, "{name}: no GnuPG");
+            assert!(!sealed_path(&spec.output).exists(), "{name}");
+            assert_eq!(platzwart_archive::lock(&spec.output).unwrap(), Some(platzwart_archive::Lock { method, names }), "{name}");
+            assert!(!platzwart_archive::check_password(&spec.output, &Password::new("Eigenes-geheim-6")).unwrap(), "{name}");
+            assert_eq!(crate::archive_lock::candidates(&spec.output).first(), Some(&locking.password), "{name}: remembered");
+            let extracted = dir.join(format!("aus-{name}"));
+            platzwart_archive::extract_choosing(&spec.output, &extracted, &Progress::new(), Some(&locking.password), &|_| platzwart_archive::OnConflict::Skip).unwrap();
+            assert_eq!(std::fs::read_to_string(extracted.join("Projekt/notiz.txt")).unwrap(), "streng geheim", "{name}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -699,7 +860,7 @@ mod tests {
             entries: vec![source.clone()],
         };
         let (created, sealed) =
-            pack(&spec, Exclusions::default(), Some((Encryption::Password("Kennwort!".into()), &gpg)), &Progress::new());
+            pack(&spec, Exclusions::default(), None, Some((Encryption::Password("Kennwort!".into()), &gpg)), &Progress::new());
         assert!(created.is_ok());
         assert_eq!(sealed, Some(Ok(sealed_path(&spec.output))));
         assert!(!spec.output.exists(), "the plain archive is gone");

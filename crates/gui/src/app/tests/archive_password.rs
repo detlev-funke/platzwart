@@ -117,3 +117,32 @@ fn one_password_opens_the_others(cx: &mut TestAppContext) {
     until(&app, cx, &[], "again", |_| root.join("drei (2)/brief.txt").is_file());
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Compressed with a password of the archive's own: the job locks it with
+/// that password (7z, the names too), and this session remembers it.
+#[gpui_kit::test]
+fn packing_locks_with_the_password_given(cx: &mut TestAppContext) {
+    use crate::archive_dialog::Sealing;
+    use platzwart_archive::{ArchiveSpec, Format, Lock, Locking, Method, Password};
+    let (app, mut cx, root) = app_on_made(cx, "password-pack", |root| {
+        fs::create_dir_all(root.join("akte")).unwrap();
+        fs::write(root.join("akte").join("brief.txt"), "Lieber Hans").unwrap();
+    });
+    let cx = &mut cx;
+    let output = root.join("akte.7z");
+    let spec = ArchiveSpec {
+        output: output.clone(),
+        format: Format::SevenZ,
+        level: Format::SevenZ.default_level(),
+        base: root.clone(),
+        entries: vec![root.join("akte")],
+    };
+    let password = Password::new("Packen-geheim-7");
+    let locking = Locking { password: password.clone(), method: Method::Aes(256), names: true };
+    app.update(cx, |app, cx| app.start_archive(spec, Default::default(), Some(Sealing::Own(locking)), cx));
+    until(&app, cx, &[], "packed", |cx| app.read_with(cx, |app, _| app.jobs.is_empty()));
+    assert_eq!(platzwart_archive::lock(&output).unwrap(), Some(Lock { method: Method::Aes(256), names: true }), "locked, the names too");
+    assert!(platzwart_archive::check_password(&output, &password).unwrap());
+    assert!(!platzwart_archive::check_password(&output, &Password::new("Packen-geheim-8")).unwrap());
+    assert_eq!(crate::archive_lock::candidates(&output).first(), Some(&password), "remembered");
+}

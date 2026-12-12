@@ -209,6 +209,18 @@ impl std::error::Error for ArchiveError {
     }
 }
 
+/// A password to lock a new archive with, and how (see [`create_locked`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locking {
+    /// What opens it.
+    pub password: Password,
+    /// ZIP: [`Method::Aes`]`(256)`, or [`Method::ZipCrypto`] – weak, but
+    /// every unzip opens it (Windows Explorer too). 7z: `Aes(256)`.
+    pub method: Method,
+    /// 7z: the names encrypted too (ZIP cannot).
+    pub names: bool,
+}
+
 /// Creates the archive described by `spec`.
 ///
 /// Blocking; run it on a background thread and watch `progress`. Use a fresh [`Progress`] for
@@ -218,6 +230,32 @@ pub fn create(
     filter: Option<&Filter>,
     progress: &Progress,
 ) -> Result<Summary, ArchiveError> {
+    create_locked(spec, filter, progress, None)
+}
+
+/// [`create`], the archive locked with a password where `locking` says:
+/// ZIP with AES-256 or ZipCrypto, 7z with AES-256 – the key derived as
+/// strongly as 7-Zip does (2^19 rounds of SHA-256), the names encrypted too
+/// if asked. tar has no encryption of its own (GnuPG seals it instead):
+/// locking it is an error, as is an empty password.
+pub fn create_locked(
+    spec: &ArchiveSpec,
+    filter: Option<&Filter>,
+    progress: &Progress,
+    locking: Option<&Locking>,
+) -> Result<Summary, ArchiveError> {
+    if let Some(locking) = locking {
+        let fits = matches!(
+            (spec.format, locking.method, locking.names),
+            (Format::Zip, Method::Aes(256) | Method::ZipCrypto, false) | (Format::SevenZ, Method::Aes(256), _)
+        );
+        if !fits {
+            return Err(ArchiveError::Archive(format!("{} cannot be locked as asked", spec.format.extension())));
+        }
+        if locking.password.as_str().is_empty() {
+            return Err(ArchiveError::Archive("The password is empty".into()));
+        }
+    }
     if !spec.format.level_range().contains(&spec.level) {
         return Err(ArchiveError::InvalidLevel {
             format: spec.format,
@@ -235,8 +273,8 @@ pub fn create(
     let mut ctx = format::Ctx::new(progress, &spec.output, scan.skipped);
     let (part, file) = source::PartFile::create(&spec.output)?;
     let file = match spec.format {
-        Format::Zip => format::zip::write(file, &scan.items, spec.level, &mut ctx)?,
-        Format::SevenZ => format::sevenz::write(file, &scan.items, spec.level, &mut ctx)?,
+        Format::Zip => format::zip::write(file, &scan.items, spec.level, &mut ctx, locking)?,
+        Format::SevenZ => format::sevenz::write(file, &scan.items, spec.level, &mut ctx, locking)?,
         Format::TarGz => format::tar::write_gz(file, &scan.items, spec.level, &mut ctx)?,
         Format::TarZst => format::tar::write_zst(file, &scan.items, spec.level, &mut ctx)?,
     };

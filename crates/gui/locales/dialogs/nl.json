@@ -238,5 +238,14 @@
   "Password for “{name}”": "Wachtwoord voor “{name}”",
   "The password is not right – try again.": "Het wachtwoord klopt niet – probeer het opnieuw.",
   "{name}: locked with a password": "{name}: beveiligd met een wachtwoord",
-  "{name}: the password is not right": "{name}: het wachtwoord klopt niet"
+  "{name}: the password is not right": "{name}: het wachtwoord klopt niet",
+
+  "AES-256 (recommended)": "AES-256 (aanbevolen)",
+  "Encrypt the file names too": "Ook de bestandsnamen versleutelen",
+  "Opens with 7-Zip, WinRAR and here – not with the unzip built into Windows or macOS.": "Opent met 7-Zip, WinRAR en hier – niet met de ingebouwde uitpakker van Windows of macOS.",
+  "The names of its files can be seen without the password.": "De namen van de bestanden erin zijn zonder wachtwoord te zien.",
+  "Without the password not even the names of its files can be seen.": "Zonder wachtwoord zijn zelfs de namen van de bestanden erin niet te zien.",
+  "ZipCrypto (weak)": "ZipCrypto (zwak)",
+  "ZipCrypto keeps out the curious, not someone determined – but every program opens it, Windows Explorer too.": "ZipCrypto houdt nieuwsgierigen buiten, maar niet wie echt wil – daarentegen opent elk programma het, ook Windows Verkenner.",
+  "tar archives are locked with GnuPG, and it is not installed – ZIP and 7z lock with a password themselves.": "tar-archieven worden met GnuPG versleuteld, en dat is niet geïnstalleerd – ZIP en 7z versleutelen zelf met een wachtwoord."
 }

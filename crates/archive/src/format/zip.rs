@@ -9,7 +9,7 @@ use zip::write::{FullFileOptions, SimpleFileOptions};
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use super::{Ctx, unix_secs};
-use crate::ArchiveError;
+use crate::{ArchiveError, Locking, Method};
 use crate::source::{CopyError, OUT_BUF, copy};
 use crate::walk::{Item, Kind};
 
@@ -17,11 +17,13 @@ use crate::walk::{Item, Kind};
 /// file that grows a bit while it is read still fits.
 const LARGE_FILE: u64 = u32::MAX as u64 - 64 * 1024 * 1024;
 
+/// Writes `items` as ZIP; `locking`: each file encrypted with its password.
 pub(crate) fn write(
     file: File,
     items: &[Item],
     level: u32,
     ctx: &mut Ctx<'_>,
+    locking: Option<&Locking>,
 ) -> Result<File, ArchiveError> {
     let mut zip = ZipWriter::new(BufWriter::with_capacity(OUT_BUF, file));
     for item in items {
@@ -36,7 +38,8 @@ pub(crate) fn write(
                     continue;
                 };
                 let large = src.len.max(item.size) >= LARGE_FILE;
-                zip.start_file(item.name.as_str(), options(item, level, large))
+                let options = locked(options(item, level, large), locking).map_err(|e| zip_error(ctx, e))?;
+                zip.start_file(item.name.as_str(), options)
                     .map_err(|e| zip_error(ctx, e))?;
                 let mut read = 0;
                 match copy(&mut src.reader, &mut zip, u64::MAX, &mut read, ctx.progress) {
@@ -84,6 +87,20 @@ fn options(item: &Item, level: u32, large: bool) -> FullFileOptions<'static, 'st
             .with_extended_timestamp(Some(secs), None, None)
             .unwrap_or(options),
         _ => options,
+    }
+}
+
+/// `options` with the encryption `locking` asks for (none: as they are).
+fn locked<'k>(
+    options: FullFileOptions<'static, 'static>,
+    locking: Option<&'k Locking>,
+) -> Result<FullFileOptions<'k, 'static>, ZipError> {
+    use zip::unstable::write::FileOptionsExt as _;
+    let Some(locking) = locking else { return Ok(options) };
+    let password = locking.password.as_str();
+    match locking.method {
+        Method::ZipCrypto => options.with_deprecated_encryption(password.as_bytes()),
+        Method::Aes(_) => Ok(options.with_aes_encryption(zip::AesMode::Aes256, password)),
     }
 }
 
