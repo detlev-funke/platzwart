@@ -164,5 +164,16 @@
   "Nothing is running.": "No hay nada en curso.",
   "Running operations": "Operaciones en curso",
   "cancelled": "cancelado",
-  "what arrived stays – Ctrl+Z takes it back": "lo que llegó se queda – Ctrl+Z lo deshace"
+  "what arrived stays – Ctrl+Z takes it back": "lo que llegó se queda – Ctrl+Z lo deshace",
+
+  "Test archive": "Probar archivo",
+  "Testing {name}: {percent}%": "Probando {name}: {percent} %",
+  "{name} is intact: {n} files, {size}": "{name} está intacto: {n} archivos, {size}",
+  "{name} is intact: {n} files, {size}|one": "{name} está intacto: {n} archivo, {size}",
+  "{name} is damaged ({n} faults), the first: {first}": "{name} está dañado ({n} errores), el primero: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|one": "{name} está dañado: {first}",
+  "{n} archives tested: all intact": "{n} archivos probados: todos intactos",
+  "{n} archives tested: all intact|one": "{n} archivo probado: intacto",
+  "{n} of {total} archives not intact – {faults}": "{n} de {total} archivos no están intactos – {faults}",
+  "{n} of {total} archives not intact – {faults}|one": "{n} de {total} archivos no está intacto – {faults}"
 }

@@ -44,6 +44,7 @@ pub enum Own {
     Archive,
     ExtractHere,
     ExtractTo,
+    Test,
     Decrypt,
     Rescan,
     New,
@@ -51,7 +52,7 @@ pub enum Own {
 }
 
 impl Own {
-    pub const ALL: [Own; 19] = [
+    pub const ALL: [Own; 20] = [
         Own::Cut,
         Own::Copy,
         Own::Paste,
@@ -67,6 +68,7 @@ impl Own {
         Own::Archive,
         Own::ExtractHere,
         Own::ExtractTo,
+        Own::Test,
         Own::Decrypt,
         Own::Rescan,
         Own::New,
@@ -91,6 +93,7 @@ impl Own {
             Own::Archive => "archive",
             Own::ExtractHere => "extract-here",
             Own::ExtractTo => "extract-to",
+            Own::Test => "test-archive",
             Own::Decrypt => "decrypt",
             Own::Rescan => "rescan",
             Own::New => "new",
@@ -120,6 +123,7 @@ impl Own {
             Own::Archive => tr!("Compress to archive…").into(),
             Own::ExtractHere => tr!("Extract here").into(),
             Own::ExtractTo => tr!("Extract to “{name}”", name = "…"),
+            Own::Test => tr!("Test archive").into(),
             Own::Decrypt => tr!("Decrypt …").into(),
             Own::Rescan => tr!("Rescan").into(),
             Own::New => tr!("New").into(),

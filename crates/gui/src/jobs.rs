@@ -82,6 +82,8 @@ pub enum Work {
     Pack(PathBuf),
     /// Extracting this archive.
     Extract(PathBuf),
+    /// Testing this archive (reading it through, writing nothing).
+    Test(PathBuf),
     /// Deleting so many entries – for good, or to the Recycle Bin.
     Delete { count: usize, erase: bool },
     /// Copying or moving so many entries there.
@@ -120,6 +122,10 @@ impl Job {
                 done = format::count(p.files_done()),
             ),
             (Work::Extract(archive), None) => tr!("Extracting {name}: {percent}%", name = name(archive), percent = 0),
+            (Work::Test(archive), Some(p)) => {
+                tr!("Testing {name}: {percent}%", name = name(archive), percent = (p.bytes_done() * 100 / p.total_bytes().max(1)).min(99))
+            }
+            (Work::Test(archive), None) => tr!("Testing {name}: {percent}%", name = name(archive), percent = 0),
             (Work::Pack(output), None) => trn!(0, "Compressing {name}: {percent}% ({done} / {n} file)", "Compressing {name}: {percent}% ({done} / {n} files)", name = name(output), percent = 0, done = 0),
             (Work::Delete { count, erase: true }, _) => trn!(*count, "Deleting {n} item for good", "Deleting {n} items for good"),
             (Work::Delete { count, .. }, _) if cfg!(windows) => trn!(*count, "Moving {n} item to the Recycle Bin", "Moving {n} items to the Recycle Bin"),

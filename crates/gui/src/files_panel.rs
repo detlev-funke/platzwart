@@ -1501,8 +1501,8 @@ mod tests {
 
     /// The menu on an archive offers extracting all the archives among the
     /// selection: one into its folder ("fotos\"), several each into its
-    /// own ("*\", as 7-Zip says it) – also on another entry of it; without
-    /// an archive about, neither entry.
+    /// own ("*\", as 7-Zip says it) – also on another entry of it – and
+    /// testing them; without an archive about, none of these entries.
     #[gpui_kit::test]
     fn the_menu_extracts_every_archive_selected(cx: &mut TestAppContext) {
         use crate::menu_custom::Own;
@@ -1553,6 +1553,8 @@ mod tests {
                 cx.debug_bounds(format!("menu-entry-{label}").leak()).is_some()
             });
             assert_eq!(here, to.is_some(), "“Extract here” beside “Extract to”");
+            let test = cx.debug_bounds(format!("menu-entry-{}", Own::Test.label()).leak()).is_some();
+            assert_eq!(test, to.is_some(), "“Test archive” with them");
             (to, cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some())
         };
         let close = |cx: &mut gpui_kit::VisualTestContext| {
@@ -1577,6 +1579,11 @@ mod tests {
         cx.simulate_click(entry.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*ran.borrow(), [(Command::Extract { into_folder: true }, musik)]);
+        menu(cx, &[fotos, musik], "fotos.zip");
+        let entry = cx.debug_bounds(format!("menu-entry-{}", Own::Test.label()).leak()).unwrap();
+        cx.simulate_click(entry.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(ran.borrow().last(), Some(&(Command::TestArchives, fotos)));
     }
 
     /// In the panel too (with its frame selection and dragging around the

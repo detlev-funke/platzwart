@@ -164,5 +164,16 @@
   "Nothing is running.": "Es läuft nichts.",
   "Running operations": "Laufende Vorgänge",
   "cancelled": "abgebrochen",
-  "what arrived stays – Ctrl+Z takes it back": "Angekommenes bleibt – Strg+Z nimmt es zurück"
+  "what arrived stays – Ctrl+Z takes it back": "Angekommenes bleibt – Strg+Z nimmt es zurück",
+
+  "Test archive": "Archiv testen",
+  "Testing {name}: {percent}%": "Teste {name}: {percent} %",
+  "{name} is intact: {n} files, {size}": "{name} ist intakt: {n} Dateien, {size}",
+  "{name} is intact: {n} files, {size}|one": "{name} ist intakt: {n} Datei, {size}",
+  "{name} is damaged ({n} faults), the first: {first}": "{name} ist beschädigt ({n} Fehler), der erste: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|one": "{name} ist beschädigt: {first}",
+  "{n} archives tested: all intact": "{n} Archive getestet: alle intakt",
+  "{n} archives tested: all intact|one": "{n} Archiv getestet: intakt",
+  "{n} of {total} archives not intact – {faults}": "{n} von {total} Archiven nicht intakt – {faults}",
+  "{n} of {total} archives not intact – {faults}|one": "{n} von {total} Archiven nicht intakt – {faults}"
 }

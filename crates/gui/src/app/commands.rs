@@ -85,6 +85,7 @@ impl Platzwart {
             }
             Command::Archive => self.open_archive_dialog(&targets, window, cx),
             Command::Extract { into_folder } => self.extract_archives(&targets, into_folder, window, cx),
+            Command::TestArchives => self.test_archives(&targets, window, cx),
             Command::New(kind) => {
                 let folder = if tree.borrow().node(node).is_dir() { node } else { tree.borrow().node(node).parent };
                 self.new_entry_in(kind, folder, window, cx);

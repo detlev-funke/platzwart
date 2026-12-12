@@ -27,6 +27,13 @@ in the file properties of `platzwart.exe`.
   lists a locked archive as before, a line above the table saying how it
   is locked; one whose names are encrypted shows "Enter password …" (the
   preview never asks by itself), and once it is entered, what it holds.
+- **Test archive.** A new entry in the context menu of archives (one or
+  several selected) reads each archive through and checks every file's
+  checksum, writing nothing, as 7-Zip's "Test" does. It runs as an
+  operation that pauses and cancels like extracting, and a locked archive
+  asks for its password the same way. The status line tells whether the
+  archive is intact (its files and size) or which file is damaged and
+  how; of several archives, whether all are intact, else which are not.
 - **Quick access unfolds like the rest of the folder tree.** An entry
   with folders shows ▸: a click on it, a double-click or → unfolds the
   folders below the entry, with sizes, sorting, search hits, dragging and

@@ -202,5 +202,24 @@
   "Nothing is running.": "Żadna operacja nie trwa.",
   "Running operations": "Trwające operacje",
   "cancelled": "przerwano",
-  "what arrived stays – Ctrl+Z takes it back": "to, co dotarło, zostaje – Ctrl+Z to cofa"
+  "what arrived stays – Ctrl+Z takes it back": "to, co dotarło, zostaje – Ctrl+Z to cofa",
+
+  "Test archive": "Testuj archiwum",
+  "Testing {name}: {percent}%": "Testowanie {name}: {percent}%",
+  "{name} is intact: {n} files, {size}": "Archiwum {name} jest nienaruszone: {n} plików, {size}",
+  "{name} is intact: {n} files, {size}|one": "Archiwum {name} jest nienaruszone: {n} plik, {size}",
+  "{name} is intact: {n} files, {size}|few": "Archiwum {name} jest nienaruszone: {n} pliki, {size}",
+  "{name} is intact: {n} files, {size}|many": "Archiwum {name} jest nienaruszone: {n} plików, {size}",
+  "{name} is damaged ({n} faults), the first: {first}": "Archiwum {name} jest uszkodzone ({n} błędów), pierwszy: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|one": "Archiwum {name} jest uszkodzone: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|few": "Archiwum {name} jest uszkodzone ({n} błędy), pierwszy: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|many": "Archiwum {name} jest uszkodzone ({n} błędów), pierwszy: {first}",
+  "{n} archives tested: all intact": "Przetestowano {n} archiwów: wszystkie nienaruszone",
+  "{n} archives tested: all intact|one": "Przetestowano {n} archiwum: nienaruszone",
+  "{n} archives tested: all intact|few": "Przetestowano {n} archiwa: wszystkie nienaruszone",
+  "{n} archives tested: all intact|many": "Przetestowano {n} archiwów: wszystkie nienaruszone",
+  "{n} of {total} archives not intact – {faults}": "Uszkodzone archiwa: {n} z {total} – {faults}",
+  "{n} of {total} archives not intact – {faults}|one": "Uszkodzone archiwa: {n} z {total} – {faults}",
+  "{n} of {total} archives not intact – {faults}|few": "Uszkodzone archiwa: {n} z {total} – {faults}",
+  "{n} of {total} archives not intact – {faults}|many": "Uszkodzone archiwa: {n} z {total} – {faults}"
 }

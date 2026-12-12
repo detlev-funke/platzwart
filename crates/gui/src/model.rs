@@ -154,6 +154,9 @@ pub enum Command {
     /// Unpack the archives among the selection: next to them, or each into
     /// a new folder named after it.
     Extract { into_folder: bool },
+    /// Read the archives among the selection through, checking them;
+    /// nothing is written.
+    TestArchives,
     /// Create a folder or file in the given folder (in the folder a file sits in).
     New(NewKind),
     /// A shell in the console panel, in the folder (or the folder a file sits in).

@@ -1,5 +1,7 @@
 //! Archives: packing the selection, extracting, the jobs and their progress.
 
+use std::cell::RefCell;
+
 use super::*;
 use crate::extract_conflicts::Decisions;
 use platzwart_archive::Password;
@@ -75,39 +77,32 @@ impl Platzwart {
         cx.notify();
     }
 
+    /// The archives among `targets`.
+    fn archives_among(&self, targets: &[NodeId]) -> Vec<PathBuf> {
+        let Some(tree) = self.tree.clone() else { return Vec::new() };
+        let tree = tree.borrow();
+        targets.iter().map(|&n| tree.path(n)).filter(|p| platzwart_archive::ExtractKind::of(p).is_some()).collect()
+    }
+
     /// Unpacks the archives among `targets` next to them, or each into a new
     /// folder named after it (with a free name).
     pub(super) fn extract_archives(&mut self, targets: &[NodeId], into_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree.clone() else { return };
-        let archives: Vec<PathBuf> = targets
-            .iter()
-            .map(|&n| tree.borrow().path(n))
-            .filter(|p| platzwart_archive::ExtractKind::of(p).is_some())
-            .collect();
+        let archives = self.archives_among(targets);
         self.extract_into(archives, None, into_folder, window, cx);
     }
 
-    /// Unpacks `archives` into the folder `dest` – without one, each into
-    /// the folder it is in –: right there, or (`into_folder`) each into a
-    /// new folder named after it (a free name). First, on a thread, it is
-    /// found which archives are locked with a password: those the passwords
-    /// of this session do not open are asked for, one after the other (see
-    /// `archive_lock`); one whose dialog is cancelled is left as it is.
-    /// Then, on a thread again, where each goes (it looks at the disk).
-    /// Right there, files of the archives may be in the way of files that
-    /// are there: then a dialog asks first what to do with them (see
-    /// `extract_conflicts`).
-    pub(super) fn extract_into(
+    /// Finds on a thread which of `archives` are locked with a password;
+    /// those the passwords of this session do not open are asked for, one
+    /// after the other (see `archive_lock`). Then `then` with the archives
+    /// to read, each with its password (none: it needs none) – one whose
+    /// dialog was cancelled is left out.
+    fn unlock(
         &mut self,
         archives: Vec<PathBuf>,
-        dest: Option<PathBuf>,
-        into_folder: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<(PathBuf, Option<Password>)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if archives.is_empty() {
-            return;
-        }
         let keys = cx.background_executor().spawn(async move {
             archives
                 .into_iter()
@@ -123,12 +118,84 @@ impl Platzwart {
             // `resolve` answers right away – into the app.
             cx.update(|window, cx| {
                 crate::archive_lock::resolve(keys, window, cx, move |archives, window, cx| {
-                    this.update(cx, |this, cx| this.extract_unlocked(archives, dest, into_folder, window, cx)).ok();
+                    this.update(cx, |this, cx| then(this, archives, window, cx)).ok();
                 });
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Unpacks `archives` into the folder `dest` – without one, each into
+    /// the folder it is in –: right there, or (`into_folder`) each into a
+    /// new folder named after it (a free name). First the passwords of
+    /// those locked (see [`Self::unlock`]); one whose dialog is cancelled is
+    /// left as it is. Then, on a thread, where each goes (it looks at the
+    /// disk). Right there, files of the archives may be in the way of files
+    /// that are there: then a dialog asks first what to do with them (see
+    /// `extract_conflicts`).
+    pub(super) fn extract_into(
+        &mut self,
+        archives: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        into_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if archives.is_empty() {
+            return;
+        }
+        self.unlock(archives, window, cx, move |this, archives, window, cx| this.extract_unlocked(archives, dest, into_folder, window, cx));
+    }
+
+    /// Tests the archives among `targets` (see [`Self::test_these`]).
+    pub(super) fn test_archives(&mut self, targets: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let archives = self.archives_among(targets);
+        self.test_these(archives, window, cx);
+    }
+
+    /// Reads `archives` through, checking each file's checksum, and writes
+    /// nothing – a job each, which pauses and cancels as extracting does;
+    /// the passwords of those locked first (see [`Self::unlock`]). The
+    /// status line tells the result once all are done.
+    pub(super) fn test_these(&mut self, archives: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if archives.is_empty() {
+            return;
+        }
+        self.unlock(archives, window, cx, |this, archives, _, cx| this.start_tests(archives, cx));
+    }
+
+    fn start_tests(&mut self, archives: Vec<(PathBuf, Option<Password>)>, cx: &mut Context<Self>) {
+        if archives.is_empty() {
+            return;
+        }
+        let round = Rc::new(RefCell::new(TestRound { total: archives.len(), ..TestRound::default() }));
+        for (archive, password) in archives {
+            let progress = Arc::new(ArchiveProgress::new());
+            let work = cx.background_executor().spawn({
+                let (progress, archive) = (progress.clone(), archive.clone());
+                async move { platzwart_archive::test(&archive, &progress, password.as_ref()) }
+            });
+            let id = self.new_job_id();
+            let task = cx.spawn({
+                let (archive, round) = (archive.clone(), round.clone());
+                async move |this, cx| {
+                    let result = work.await;
+                    this.update(cx, |this, cx| {
+                        this.end_job(id);
+                        let mut round = round.borrow_mut();
+                        round.note(&archive, result);
+                        if round.done == round.total {
+                            this.message = Some(round.summary().into());
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            });
+            self.jobs.push(Job { id, work: Work::Test(archive), steer: Some(Steer::Archive(progress)), _task: Some(task) });
+        }
+        cx.notify();
     }
 
     /// [`Self::extract_into`] once the passwords are known: `archives`
@@ -421,4 +488,64 @@ pub(super) fn extract_plan(
             Some((archive, folder, password))
         })
         .collect()
+}
+
+/// Archives tested together: what each found, told once all are done.
+#[derive(Default)]
+struct TestRound {
+    total: usize,
+    done: usize,
+    /// Those whole.
+    intact: usize,
+    /// What the others found (one line each).
+    faults: Vec<String>,
+    /// The only one's line, when it is one.
+    last: String,
+}
+
+impl TestRound {
+    fn note(&mut self, archive: &std::path::Path, result: Result<platzwart_archive::Tested, platzwart_archive::ArchiveError>) {
+        use platzwart_archive::ArchiveError;
+        let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.done += 1;
+        let line = match result {
+            Ok(tested) if tested.ok() => {
+                self.intact += 1;
+                return self.last = trn!(
+                    tested.files,
+                    "{name} is intact: {n} file, {size}",
+                    "{name} is intact: {n} files, {size}",
+                    name = name,
+                    size = format::bytes(tested.bytes)
+                );
+            }
+            Ok(tested) => {
+                let first = match tested.broken.first() {
+                    Some((path, error)) if !path.is_empty() => format!("{path}: {error}"),
+                    Some((_, error)) => error.clone(),
+                    None => String::new(),
+                };
+                trn!(tested.broken.len(), "{name} is damaged: {first}", "{name} is damaged ({n} faults), the first: {first}", name = name, first = first)
+            }
+            Err(ArchiveError::Cancelled) => tr!("{name}: cancelled", name = name),
+            Err(ArchiveError::PasswordNeeded) => tr!("{name}: locked with a password", name = name),
+            Err(ArchiveError::WrongPassword) => tr!("{name}: the password is not right", name = name),
+            Err(err) => format!("{name}: {err}"),
+        };
+        self.faults.push(line.clone());
+        self.last = line;
+    }
+
+    /// For the status line: the one archive's result; of several, whether
+    /// all are whole – else what the others found.
+    fn summary(&self) -> String {
+        if self.total == 1 {
+            return self.last.clone();
+        }
+        if self.faults.is_empty() {
+            return trn!(self.total, "{n} archive tested: intact", "{n} archives tested: all intact");
+        }
+        let faults = self.faults.join(" · ");
+        trn!(self.faults.len(), "{n} of {total} archives not intact – {faults}", "{n} of {total} archives not intact – {faults}", total = self.total, faults = faults)
+    }
 }

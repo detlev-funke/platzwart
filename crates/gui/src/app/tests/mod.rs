@@ -5,6 +5,7 @@ use super::{Platzwart, leaves};
 use gpui_kit::{AppContext as _, Entity};
 
 mod archive_password;
+mod archive_test;
 mod background;
 mod command_bar;
 #[cfg(windows)]

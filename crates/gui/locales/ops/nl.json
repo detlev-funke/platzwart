@@ -164,5 +164,16 @@
   "Nothing is running.": "Er loopt niets.",
   "Running operations": "Lopende bewerkingen",
   "cancelled": "geannuleerd",
-  "what arrived stays – Ctrl+Z takes it back": "wat is aangekomen blijft – Ctrl+Z maakt het ongedaan"
+  "what arrived stays – Ctrl+Z takes it back": "wat is aangekomen blijft – Ctrl+Z maakt het ongedaan",
+
+  "Test archive": "Archief testen",
+  "Testing {name}: {percent}%": "{name} testen: {percent}%",
+  "{name} is intact: {n} files, {size}": "{name} is intact: {n} bestanden, {size}",
+  "{name} is intact: {n} files, {size}|one": "{name} is intact: {n} bestand, {size}",
+  "{name} is damaged ({n} faults), the first: {first}": "{name} is beschadigd ({n} fouten), de eerste: {first}",
+  "{name} is damaged ({n} faults), the first: {first}|one": "{name} is beschadigd: {first}",
+  "{n} archives tested: all intact": "{n} archieven getest: alle intact",
+  "{n} archives tested: all intact|one": "{n} archief getest: intact",
+  "{n} of {total} archives not intact – {faults}": "{n} van {total} archieven niet intact – {faults}",
+  "{n} of {total} archives not intact – {faults}|one": "{n} van {total} archieven niet intact – {faults}"
 }

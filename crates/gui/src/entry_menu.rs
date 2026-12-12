@@ -108,6 +108,7 @@ pub fn build(
         items.push(simple(Own::ExtractHere, IconName::PackageOpen, Command::Extract { into_folder: false }));
         let label = tr!("Extract to “{name}”", name = folder);
         items.push(item(Own::ExtractTo, label, IconName::FolderInput, Command::Extract { into_folder: true }));
+        items.push(simple(Own::Test, IconName::ShieldCheck, Command::TestArchives));
     }
     if target.decrypt {
         items.push(simple(Own::Decrypt, IconName::LockOpen, Command::Decrypt));
