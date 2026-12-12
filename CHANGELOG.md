@@ -74,6 +74,12 @@ in the file properties of `platzwart.exe`.
   and switching Files panels show a folder below the subst drive again.
   A path typed into the address bar is now shown in its own place, also
   when it lies below the subst drive selected.
+- With several archives selected, the context menu offers "Extract here"
+  and "Extract to “*\”" – each archive into a folder of its own, named
+  after it, as 7-Zip says it – also on another entry of the selection.
+  Before, the menu named only the archive clicked, and nothing on an
+  entry that is no archive. For one archive it now reads "Extract to
+  “Fotos\”", as in the menu after dragging with the right button.
 
 ## [2026.1211.2325] – 2026-12-11
 

@@ -1499,6 +1499,86 @@ mod tests {
         assert!(entry(cx, Own::Console).is_none() && entry(cx, Own::Rescan).is_none());
     }
 
+    /// The menu on an archive offers extracting all the archives among the
+    /// selection: one into its folder ("fotos\"), several each into its
+    /// own ("*\", as 7-Zip says it) – also on another entry of it; without
+    /// an archive about, neither entry.
+    #[gpui_kit::test]
+    fn the_menu_extracts_every_archive_selected(cx: &mut TestAppContext) {
+        use crate::menu_custom::Own;
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(gpui_kit::init);
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let mut tree = FsTree::new([(Path::new(root), "System")]);
+        let file = |name: &str| Entry { name: name.to_string(), kind: NodeKind::File, size: 10, allocated: 0, compressed: false, modified: 0, created: 0, subdir: None };
+        tree.apply(Listing { token: 0, entries: ["fotos.zip", "musik.7z", "notiz.txt"].into_iter().map(file).collect(), errors: 0, relist: false });
+        let folder = tree.find_path(Path::new(root)).unwrap();
+        let node = |name: &str| tree.find_path(&Path::new(root).join(name)).unwrap();
+        let (fotos, musik, notiz) = (node("fotos.zip"), node("musik.7z"), node("notiz.txt"));
+        let tree = crate::model::SharedTree::new(tree, platzwart_core::ALL);
+        let ran: Rc<RefCell<Vec<(Command, NodeId)>>> = Rc::default();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| TableState::new(FileList::new(), window, cx));
+            let record = ran.clone();
+            table.update(cx, |t, cx| {
+                let list = t.delegate_mut();
+                list.set_tree(tree.clone());
+                list.set_handlers(Rc::new(move |command, node, _, _| record.borrow_mut().push((command, node))), Rc::new(|_, _, _, _| {}));
+                list.set_mode(ListMode::Folder(folder));
+                list.rebuild();
+                t.refresh(cx);
+            });
+            let mut panel = FilesPanel::new(table, cx);
+            panel.set_tree(tree.clone(), Vec::new(), cx);
+            panel
+        });
+        cx.simulate_resize(size(px(900.), px(500.)));
+        cx.run_until_parked();
+        let table = panel.read_with(cx, |p, _| p.table.clone());
+        // Right-clicks `on` with `selected` selected; the menu's "Extract to"
+        // entry (`None`: no "Extract here" either).
+        let menu = |cx: &mut gpui_kit::VisualTestContext, selected: &[NodeId], on: &str| {
+            cx.update(|_, cx| table.update(cx, |t, _| t.delegate_mut().select_shown(selected)));
+            panel.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let row = cx.update(|window, _| window.try_find_by_label(on)).expect("the row drawn").bounds().center();
+            cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let here = cx.debug_bounds(format!("menu-entry-{}", Own::ExtractHere.label()).leak()).is_some();
+            let to = ["*", "fotos", "musik"].into_iter().find(|folder| {
+                let label = tr!("Extract to “{name}”", name = format!("{folder}{}", std::path::MAIN_SEPARATOR));
+                cx.debug_bounds(format!("menu-entry-{label}").leak()).is_some()
+            });
+            assert_eq!(here, to.is_some(), "“Extract here” beside “Extract to”");
+            (to, cx.debug_bounds(format!("menu-entry-{}", Own::Open.label()).leak()).is_some())
+        };
+        let close = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        };
+        assert_eq!(menu(cx, &[fotos, musik], "fotos.zip"), (Some("*"), true), "two archives: each into its own");
+        close(cx);
+        assert_eq!(menu(cx, &[fotos, musik, notiz], "notiz.txt"), (Some("*"), true), "also on another entry of the selection");
+        close(cx);
+        assert_eq!(menu(cx, &[fotos, notiz], "notiz.txt"), (Some("fotos"), true), "one archive among them: its folder");
+        close(cx);
+        assert_eq!(menu(cx, &[musik], "musik.7z"), (Some("musik"), true));
+        close(cx);
+        assert_eq!(menu(cx, &[notiz], "notiz.txt"), (None, true), "no archive about: no extracting");
+        close(cx);
+
+        // The command goes to the entry clicked; the app extracts the selection.
+        menu(cx, &[fotos, musik], "musik.7z");
+        let label = tr!("Extract to “{name}”", name = format!("*{}", std::path::MAIN_SEPARATOR));
+        let entry = cx.debug_bounds(format!("menu-entry-{label}").leak()).unwrap();
+        cx.simulate_click(entry.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), [(Command::Extract { into_folder: true }, musik)]);
+    }
+
     /// In the panel too (with its frame selection and dragging around the
     /// table), a column title sorts on click and the border between two
     /// titles drags a column wider (in a window never shown).

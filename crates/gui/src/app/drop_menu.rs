@@ -185,11 +185,8 @@ fn fill(menu: PopupMenu, dropped: Rc<Dropped>, window: &mut Window, cx: &mut Con
         .item(item(DropChoice::Link, link, IconName::Link, true));
     if !dropped.archives.is_empty() {
         // "Fotos/" for one; "*/" – each into its own – for several.
-        let folder = match dropped.archives.as_slice() {
-            [one] => platzwart_archive::ExtractKind::stem(one),
-            _ => "*".to_string(),
-        };
-        let into = tr!("Extract to “{name}”", name = format!("{folder}{}", std::path::MAIN_SEPARATOR));
+        let folder = crate::entry_menu::extract_folder(&dropped.archives).unwrap_or_default();
+        let into = tr!("Extract to “{name}”", name = folder);
         menu = menu
             .separator()
             .item(item(DropChoice::ExtractHere, tr!("Extract here").into(), IconName::PackageOpen, true))

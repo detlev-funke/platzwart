@@ -1885,9 +1885,21 @@ impl FileList {
             let tree = tree.borrow();
             (tree.path(node), tree.node(node).is_dir(), tree.node(node).parent == tree.root())
         };
-        // Archives (and ZIP containers like docx) can be unpacked.
-        let extract_to = (!is_dir && platzwart_archive::ExtractKind::of(&path).is_some())
-            .then(|| platzwart_archive::ExtractKind::stem(&path));
+        // Archives (and ZIP containers like docx) can be unpacked: those
+        // among what the menu is about – the selection, if the entry is in
+        // it (two are enough to tell).
+        let extract_to = {
+            let tree = tree.borrow();
+            let about: Arc<[NodeId]> = if self.is_selected(node) { self.selected() } else { Arc::from([node]) };
+            let archives: Vec<&std::path::Path> = about
+                .iter()
+                .filter(|&&n| !tree.node(n).is_dir())
+                .map(|&n| std::path::Path::new(tree.name(n)))
+                .filter(|name| platzwart_archive::ExtractKind::of(name).is_some())
+                .take(2)
+                .collect();
+            entry_menu::extract_folder(&archives)
+        };
         let decrypt = !is_dir && platzwart_archive::gpg::is_encrypted(&path) && crate::crypto::gpg().is_some();
         let target = entry_menu::Target { node, is_dir, is_drive, can_pin: is_dir, extract_to, decrypt };
         entry_menu::build(menu, target, handler, new_item, explorer)

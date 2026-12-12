@@ -26,11 +26,23 @@ pub struct Target {
     pub is_drive: bool,
     /// Offer "Pin to Quick access".
     pub can_pin: bool,
-    /// For an archive (or a ZIP container like docx): the folder name to
-    /// extract into.
+    /// For archives (or ZIP containers like docx): the folder to extract
+    /// into, as "Extract to" names it (see [`extract_folder`]).
     pub extract_to: Option<String>,
     /// An encrypted file GnuPG can open.
     pub decrypt: bool,
+}
+
+/// The folder "Extract to" names for `archives`: the one's own, with a
+/// separator at its end ("Fotos\") – for several "*\": each into its own
+/// (as 7-Zip says it). `None` for none.
+pub fn extract_folder<P: AsRef<std::path::Path>>(archives: &[P]) -> Option<String> {
+    let folder = match archives {
+        [] => return None,
+        [one] => platzwart_archive::ExtractKind::stem(one.as_ref()),
+        _ => "*".to_string(),
+    };
+    Some(format!("{folder}{}", std::path::MAIN_SEPARATOR))
 }
 
 /// The menu for `target`. `explorer`: Explorer's entries for it (see
