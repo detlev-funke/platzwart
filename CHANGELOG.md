@@ -10,6 +10,28 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+### Added
+
+- **Quick access unfolds like the rest of the folder tree.** An entry
+  with folders shows ▸: a click on it, a double-click or → unfolds the
+  folders below the entry, with sizes, sorting, search hits, dragging and
+  the context menu as anywhere in the tree; ← folds them and goes back up
+  to the entry. What is opened inside an entry – by a double-click or
+  Enter in the list, the breadcrumbs, Up, the treemap – is shown and
+  selected there, below the entry one went in by, as Explorer does, and
+  no longer unfolds "This PC" down to the folder's own place; a folder
+  outside the entry is shown in its own place as before, and so is a path
+  typed into the address bar or picked below it. Back and Forward and
+  each Files panel remember where their folder was shown. Unpinning an
+  entry selects the folder that was shown below it in its own place.
+
+### Changed
+
+- Subst drives remember the same way where one went in: Back and Forward
+  and switching Files panels show a folder below the subst drive again.
+  A path typed into the address bar is now shown in its own place, also
+  when it lies below the subst drive selected.
+
 ## [2026.1211.2325] – 2026-12-11
 
 ### Added

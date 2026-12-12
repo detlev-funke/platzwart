@@ -705,14 +705,16 @@ impl Render for Platzwart {
         }
         // The folder from the command line, now that it is scanned. (Handed
         // over, it is where the way back goes on from: not one step of it.)
+        // Or a path typed that had to be looked for in the network: shown
+        // in the tree in its own place, as any path typed.
         if let Some(node) = self.open_soon.take() {
             cx.defer_in(window, move |this, window, cx| {
                 let is_dir = this.tree.as_ref().is_some_and(|t| t.borrow().node(node).is_dir());
                 let origin = if this.arriving.is_some() { Origin::History } else { Origin::Other };
                 if is_dir {
-                    this.open_folder(node, origin, window, cx);
+                    this.open_folder_at(node, origin, &Place::Own, window, cx);
                 } else if let Some(parent) = this.parent_of(node) {
-                    this.open_folder(parent, origin, window, cx);
+                    this.open_folder_at(parent, origin, &Place::Own, window, cx);
                     this.select_in_list(node, cx);
                 }
             });

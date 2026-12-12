@@ -131,7 +131,7 @@ impl Platzwart {
             .filter_map(|visit| {
                 // Moved along when the folder above it was listed again.
                 let folder = tree.moved(visit.folder).unwrap_or(visit.folder);
-                (!tree.node(folder).removed).then(|| Visit { folder, filters: visit.filters.clone() })
+                (!tree.node(folder).removed).then(|| Visit { folder, filters: visit.filters.clone(), place: visit.place.clone() })
             })
             .collect()
     }
@@ -215,7 +215,7 @@ impl Platzwart {
             self.clear_search(cx);
         }
         let ix = self.new_view(window, cx);
-        self.open_folder(folder, Origin::History, window, cx);
+        self.open_folder_at(folder, Origin::History, &visit.place, window, cx);
         self.views[ix].panel.update(cx, |panel, cx| {
             panel.pinned = true;
             cx.notify();

@@ -201,7 +201,18 @@ impl Platzwart {
         (self.current != tree.root()).then(|| tree.path(self.current))
     }
 
+    /// Opens folder `node`. The folder tree shows it where the folder shown
+    /// now is shown – below the Quick access entry (or subst drive) one went
+    /// in by, if it lies inside it, as Explorer does.
     pub(super) fn open_folder(&mut self, node: NodeId, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        self.open_folder_at(node, origin, &place, window, cx);
+    }
+
+    /// Opens folder `node`, shown in the tree below the Quick access entry
+    /// or subst drive `place` names if it lies inside it, else in its own
+    /// place (unless the tree itself opened it: then where it was clicked).
+    pub(super) fn open_folder_at(&mut self, node: NodeId, origin: Origin, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         if !tree.borrow().node(node).is_dir() {
             return;
@@ -230,8 +241,12 @@ impl Platzwart {
             cx.notify();
         });
         if origin != Origin::FolderTree && origin != Origin::Shortcut {
-            self.folders.update(cx, |f, cx| f.reveal(node, cx));
+            self.folders.update(cx, |f, cx| f.reveal_in(node, place, cx));
         }
+        // Where it is shown now, for what is opened from here, the history
+        // and the Files panel.
+        self.place = self.folders.read(cx).place();
+        self.views[ix].place = self.place.clone();
         if origin != Origin::Treemap {
             self.treemap.update(cx, |t, cx| t.show(node, cx));
         }
@@ -406,7 +421,7 @@ impl Platzwart {
         }
         let mut folders = Vec::new();
         for (ix, view) in handover.views.into_iter().enumerate() {
-            let FileView { panel, table } = &self.views[ix];
+            let FileView { panel, table, .. } = &self.views[ix];
             panel.update(cx, |p, cx| {
                 p.pinned = view.pinned;
                 cx.notify();
@@ -485,7 +500,7 @@ impl Platzwart {
         let Some(tree) = self.tree.clone() else { return };
         loop {
             let next = if forward { self.forward.pop() } else { self.back.pop() };
-            let Some(Visit { folder: node, .. }) = next else { return };
+            let Some(Visit { folder: node, place, .. }) = next else { return };
             // Moved along when the folder above it was listed again.
             let node = tree.borrow().moved(node).unwrap_or(node);
             if tree.borrow().node(node).removed {
@@ -493,15 +508,16 @@ impl Platzwart {
             }
             let here = self.visit_here(cx);
             if forward { self.back.push(here) } else { self.forward.push(here) }
-            self.open_folder(node, Origin::History, window, cx);
+            // Where the tree showed it then (below a Quick access entry, say).
+            self.open_folder_at(node, Origin::History, &place, window, cx);
             return;
         }
     }
 
-    /// The folder shown, with the search and the filters it is shown with:
-    /// a step of the history.
+    /// The folder shown, with the search and the filters it is shown with
+    /// and where the tree shows it: a step of the history.
     pub(super) fn visit_here(&self, cx: &App) -> Visit {
-        Visit { folder: self.current, filters: Rc::new(self.filters_now(cx)) }
+        Visit { folder: self.current, filters: Rc::new(self.filters_now(cx)), place: self.place.clone() }
     }
 
     pub(super) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,11 +560,13 @@ impl Platzwart {
             self.go_to_network(unc, cx);
             return;
         }
+        // A path typed: the tree shows it in its own place, not below the
+        // Quick access entry the folder shown now is shown below.
         match found {
-            Some(node) if tree.borrow().node(node).is_dir() => self.open_folder(node, Origin::Other, window, cx),
+            Some(node) if tree.borrow().node(node).is_dir() => self.open_folder_at(node, Origin::Other, &Place::Own, window, cx),
             Some(node) => {
                 if let Some(parent) = self.parent_of(node) {
-                    self.open_folder(parent, Origin::Other, window, cx);
+                    self.open_folder_at(parent, Origin::Other, &Place::Own, window, cx);
                     self.select_in_list(node, cx);
                 }
             }

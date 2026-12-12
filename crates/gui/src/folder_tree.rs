@@ -1,5 +1,7 @@
 //! Explorer-style folder tree: Quick access on top, the remote hosts (SSH),
 //! then "This PC" with the drives and their folders, each with its size so far.
+//! Quick access entries and subst drives unfold like folders: what is opened
+//! inside one is shown there, not in the folder's own place (see [`Place`]).
 //!
 //! Mouse: click selects, ▸ or double-click expands, right-click opens the
 //! context menu, folders can be dragged onto other folders (copy/move) or
@@ -210,11 +212,13 @@ const SECTIONS_FILE: &str = "ordnerbaum.txt";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
     Heading(Section),
+    /// A Quick access entry; unfolded, its folders follow (`via` it).
     Favorite(usize),
     /// A recently visited folder.
     Visit(NodeId),
-    /// A folder (or drive, or "This PC"); `via`: below a subst drive, which
-    /// shows the folder it stands for (index into `substs`).
+    /// A folder (or drive, or "This PC"); `via`: below a subst drive or a
+    /// Quick access entry, which show the folders of the folder they stand
+    /// for, apart from its own place.
     Node { node: NodeId, depth: u16, via: Via },
     /// A remote host (index into the hosts).
     Host(usize),
@@ -244,26 +248,50 @@ impl Row {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Selection {
+    /// The Quick access entry itself.
     Favorite(usize),
     Visit(NodeId),
     Node(NodeId),
-    /// A folder below a subst drive, or (the folder it stands for) the
-    /// drive itself.
-    Subst { drive: u8, node: NodeId },
+    /// A folder below a subst drive or a Quick access entry, or (the folder
+    /// it stands for) the subst drive itself.
+    Below { anchor: Anchor, node: NodeId },
     Host(usize),
 }
 
-/// Where a folder row stands: in its own place (`None`), or below a subst
-/// drive (index into `substs`).
-type Via = Option<u8>;
+/// What shows the folders of another folder apart from its own place: a
+/// subst drive (index into `substs`) or a Quick access entry (index into
+/// `favorites`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+enum Anchor {
+    Subst(u8),
+    Favorite(u16),
+}
+
+/// Where a folder row stands: in its own place (`None`), or below an anchor.
+type Via = Option<Anchor>;
 
 impl Selection {
     fn at(node: NodeId, via: Via) -> Self {
         match via {
             None => Selection::Node(node),
-            Some(drive) => Selection::Subst { drive, node },
+            Some(anchor) => Selection::Below { anchor, node },
         }
     }
+}
+
+/// Where the tree shows a folder: in its own place, or below the Quick
+/// access entry or the subst drive one went in by – as Explorer stays
+/// there. Known by that entry's folder (the drive's root), so it holds
+/// while others are pinned or unpinned; the app keeps it with each step
+/// of the history and each Files panel (see [`FolderTree::reveal_in`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Own,
+    /// Below the Quick access entry for this folder.
+    Favorite(std::path::PathBuf),
+    /// Below the subst drive with this root (`S:\`).
+    Subst(std::path::PathBuf),
 }
 
 /// A `subst` drive: among the drives of "This PC", as in Explorer, with
@@ -289,12 +317,14 @@ const THREAD_FROM: usize = 2_000;
 /// with what is unfolded, the network – are made from: taken from the
 /// panel, so a thread can make them (see [`FolderTree::refresh`]).
 struct Recipe {
+    /// The node of each Quick access entry, once that part is scanned.
+    favorites: Vec<Option<NodeId>>,
     /// The folders visited last, newest first (found already).
     visits: Vec<NodeId>,
     /// Each subst drive's root and the node of the folder it stands for.
     substs: Vec<(std::path::PathBuf, Option<NodeId>)>,
     expanded: HashSet<NodeId>,
-    subst_expanded: HashSet<(u8, NodeId)>,
+    below_expanded: HashSet<(Anchor, NodeId)>,
     filter: Option<Arc<HashSet<NodeId>>>,
     matched: Option<Arc<HashMap<NodeId, Matched>>>,
     sections: Sections,
@@ -334,12 +364,24 @@ impl Recipe {
     fn size(&self, tree: &TreeView) -> usize {
         let held = |n: NodeId| tree.node(n).children().len();
         self.expanded.iter().map(|&n| held(n)).sum::<usize>()
-            + self.subst_expanded.iter().map(|&(_, n)| held(n)).sum::<usize>()
+            + self.below_expanded.iter().map(|&(_, n)| held(n)).sum::<usize>()
             + tree.network().map_or(0, held)
     }
 
     fn make(&self, tree: &TreeView) -> Vec<Row> {
         let mut rows = Vec::new();
+        // Quick access: each entry and, unfolded, the folders below it –
+        // apart from their own place (and not narrowed to the values of the
+        // value column, which are those below the drives).
+        for (ix, &top) in self.favorites.iter().enumerate() {
+            rows.push(Row::Favorite(ix));
+            let (Some(top), Ok(ix)) = (top, u16::try_from(ix)) else { continue };
+            let anchor = Anchor::Favorite(ix);
+            if self.below_expanded.contains(&(anchor, top)) {
+                let children = subfolders(tree, top, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
+                self.push_nodes(tree, &mut rows, children.into_iter().map(|c| (c, Some(anchor))).collect(), 2, false);
+            }
+        }
         // The folders visited last that are scanned (and still there),
         // but no drives (visited before they were left out); a group of
         // their own.
@@ -400,11 +442,11 @@ impl Recipe {
             let at = drives
                 .iter()
                 .position(|&(d, via)| match via {
-                    None => order(&tree.path(d)) > letter,
-                    Some(other) => order(&self.substs[usize::from(other)].0) > letter,
+                    Some(Anchor::Subst(other)) => order(&self.substs[usize::from(other)].0) > letter,
+                    _ => order(&tree.path(d)) > letter,
                 })
                 .unwrap_or(drives.len());
-            drives.insert(at, (node, Some(ix as u8)));
+            drives.insert(at, (node, Some(Anchor::Subst(ix as u8))));
         }
         self.push_nodes(tree, rows, drives, 1, true);
     }
@@ -419,7 +461,7 @@ impl Recipe {
             rows.push(Row::Node { node, depth, via });
             let expanded = match via {
                 None => self.expanded.contains(&node),
-                Some(drive) => self.subst_expanded.contains(&(drive, node)),
+                Some(anchor) => self.below_expanded.contains(&(anchor, node)),
             };
             if expanded {
                 let mut children = subfolders(tree, node, self.filter.as_deref(), self.matched.as_deref(), self.sections.order);
@@ -449,9 +491,10 @@ pub struct FolderTree {
     expanded: HashSet<NodeId>,
     /// The subst drives, sorted among the drives by their letter.
     substs: Vec<Subst>,
-    /// What is unfolded below them (by drive): apart from the folders in
-    /// their own place.
-    subst_expanded: HashSet<(u8, NodeId)>,
+    /// What is unfolded below them and below the Quick access entries (by
+    /// anchor, the anchor's own folder included): apart from the folders
+    /// in their own place.
+    below_expanded: HashSet<(Anchor, NodeId)>,
     /// While searching: only folders on the way to a hit.
     filter: Option<Arc<HashSet<NodeId>>>,
     /// While searching: what of the matches lies below each folder – the
@@ -522,7 +565,7 @@ impl FolderTree {
             _nearby: None,
             expanded: HashSet::new(),
             substs: Vec::new(),
-            subst_expanded: HashSet::new(),
+            below_expanded: HashSet::new(),
             filter: None,
             matched: None,
             rows: Vec::new(),
@@ -572,7 +615,7 @@ impl FolderTree {
         let root = tree.borrow().root();
         self.expanded.clear();
         self.expanded.insert(root);
-        self.subst_expanded.clear();
+        self.below_expanded.clear();
         self.selected = Some(Selection::Node(root));
         self.filter = None;
         self.matched = None;
@@ -593,8 +636,8 @@ impl FolderTree {
         substs.sort_by_key(|s| s.root.to_string_lossy().to_uppercase());
         substs.truncate(usize::from(u8::MAX));
         self.substs = substs;
-        self.subst_expanded.clear();
-        if matches!(self.selected, Some(Selection::Subst { .. })) {
+        self.below_expanded.retain(|(anchor, _)| !matches!(anchor, Anchor::Subst(_)));
+        if matches!(self.selected, Some(Selection::Below { anchor: Anchor::Subst(_), .. })) {
             self.selected = None;
         }
         self.refresh(cx);
@@ -698,14 +741,41 @@ impl FolderTree {
         self.refresh(cx);
     }
 
+    /// Unpins entry `ix`: what was unfolded below it goes, the entries after
+    /// it keep theirs. Selected in it, the folder is selected in its own
+    /// place instead.
     fn unpin(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.favorites.len() {
-            self.favorites.remove(ix);
-            favorites::save(&self.favorites);
-            if matches!(self.selected, Some(Selection::Favorite(_))) {
-                self.selected = None;
-            }
-            self.refresh(cx);
+        if ix >= self.favorites.len() {
+            return;
+        }
+        // Where the selection was inside it, if it was.
+        let inside = match self.selected {
+            Some(Selection::Favorite(f)) if f == ix => Some(self.resolved.get(ix).copied().flatten()),
+            Some(Selection::Below { anchor: Anchor::Favorite(f), node }) if usize::from(f) == ix => Some(Some(node)),
+            _ => None,
+        };
+        self.favorites.remove(ix);
+        // Without a tree they are not looked for: fewer may be known.
+        if ix < self.resolved.len() {
+            self.resolved.remove(ix);
+        }
+        favorites::save(&self.favorites);
+        // The entries after it move up one.
+        let shift = |anchor: Anchor| match anchor {
+            Anchor::Favorite(f) if usize::from(f) == ix => None,
+            Anchor::Favorite(f) if usize::from(f) > ix => Some(Anchor::Favorite(f - 1)),
+            other => Some(other),
+        };
+        self.below_expanded = self.below_expanded.iter().filter_map(|&(anchor, node)| Some((shift(anchor)?, node))).collect();
+        self.selected = match self.selected {
+            Some(Selection::Favorite(f)) if f > ix => Some(Selection::Favorite(f - 1)),
+            Some(Selection::Below { anchor, node }) if inside.is_none() => shift(anchor).map(|anchor| Selection::Below { anchor, node }),
+            _ if inside.is_some() => None,
+            other => other,
+        };
+        match inside {
+            Some(Some(node)) => self.reveal_in(node, &Place::Own, cx),
+            _ => self.refresh(cx),
         }
     }
 
@@ -772,10 +842,10 @@ impl FolderTree {
             if self.expanded.iter().any(|&n| tree.moved(n).is_some()) {
                 self.expanded = self.expanded.iter().map(|&n| tree.moved(n).unwrap_or(n)).collect();
             }
-            if self.subst_expanded.iter().any(|&(_, n)| tree.moved(n).is_some()) {
-                self.subst_expanded = self.subst_expanded.iter().map(|&(d, n)| (d, tree.moved(n).unwrap_or(n))).collect();
+            if self.below_expanded.iter().any(|&(_, n)| tree.moved(n).is_some()) {
+                self.below_expanded = self.below_expanded.iter().map(|&(a, n)| (a, tree.moved(n).unwrap_or(n))).collect();
             }
-            if let Some(Selection::Node(node) | Selection::Visit(node) | Selection::Subst { node, .. }) = &mut self.selected
+            if let Some(Selection::Node(node) | Selection::Visit(node) | Selection::Below { node, .. }) = &mut self.selected
                 && let Some(moved) = tree.moved(*node)
             {
                 *node = moved;
@@ -804,10 +874,11 @@ impl FolderTree {
     fn recipe(&mut self, tree: &TreeView, cx: &App) -> Recipe {
         let visits = self.visits.recent(VISITS_SHOWN * 3).into_iter().map(|v| v.path.clone()).collect::<Vec<_>>();
         Recipe {
+            favorites: self.resolved.clone(),
             visits: visits.iter().filter_map(|path| locate(tree, &mut self.found, &mut self.lookups, path)).collect(),
             substs: self.substs.iter().map(|s| (s.root.clone(), s.node)).collect(),
             expanded: self.expanded.clone(),
-            subst_expanded: self.subst_expanded.clone(),
+            below_expanded: self.below_expanded.clone(),
             filter: self.filter.clone(),
             matched: self.matched.clone(),
             sections: self.sections.clone(),
@@ -888,13 +959,11 @@ impl FolderTree {
         }
     }
 
-    /// The rows: Quick access, what was made below it, the places.
+    /// The rows: Quick access's heading, what was made (its entries and
+    /// what lies below it), the places.
     fn assemble(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         self.rows.push(Row::Heading(Section::Favorites));
-        if self.tree.is_some() {
-            self.rows.extend((0..self.favorites.len()).map(Row::Favorite));
-        }
         self.rows.extend(self.made.iter().copied());
         // Below "This PC", like the network in Explorer: the remote hosts and
         // LocalSend. They need no scan, so they are there before it.
@@ -921,6 +990,12 @@ impl FolderTree {
         self.rows.iter().position(|row| matches!(row, Row::Node { node: n, .. } if *n == node))
     }
 
+    /// The folder of the row selected and where it is shown (tests).
+    #[cfg(test)]
+    pub fn selected_at(&self) -> (Option<NodeId>, Place) {
+        (self.selected_folder(), self.place())
+    }
+
     /// The value filter open, if any (tests).
     #[cfg(test)]
     fn value_filter(&self) -> Option<Entity<value_filter::ValueFilter>> {
@@ -931,14 +1006,64 @@ impl FolderTree {
     fn is_expanded(&self, node: NodeId, via: Via) -> bool {
         match via {
             None => self.expanded.contains(&node),
-            Some(drive) => self.subst_expanded.contains(&(drive, node)),
+            Some(anchor) => self.below_expanded.contains(&(anchor, node)),
         }
     }
 
     /// The subst drive `node` is (the folder it stands for), if a row
     /// below `via` shows it.
     fn subst_drive(&self, node: NodeId, via: Via) -> Option<&Subst> {
-        self.substs.get(usize::from(via?)).filter(|s| s.node == Some(node))
+        match via? {
+            Anchor::Subst(drive) => self.substs.get(usize::from(drive)).filter(|s| s.node == Some(node)),
+            Anchor::Favorite(_) => None,
+        }
+    }
+
+    /// The folder `anchor` stands for, once that part is scanned.
+    fn anchor_top(&self, anchor: Anchor) -> Option<NodeId> {
+        match anchor {
+            Anchor::Subst(drive) => self.substs.get(usize::from(drive))?.node,
+            Anchor::Favorite(ix) => *self.resolved.get(usize::from(ix))?,
+        }
+    }
+
+    /// The anchor `place` names, if it is still there.
+    fn anchor_of(&self, place: &Place) -> Option<Anchor> {
+        match place {
+            Place::Own => None,
+            Place::Favorite(path) => {
+                let ix = self.favorites.iter().position(|f| f.path == *path)?;
+                u16::try_from(ix).ok().map(Anchor::Favorite)
+            }
+            Place::Subst(root) => {
+                let drive = self.substs.iter().position(|s| s.root == *root)?;
+                u8::try_from(drive).ok().map(Anchor::Subst)
+            }
+        }
+    }
+
+    /// Where the row selected shows its folder (see [`Place`]): below the
+    /// Quick access entry or subst drive it is in, else in its own place.
+    pub fn place(&self) -> Place {
+        let anchor = match self.selected {
+            Some(Selection::Favorite(ix)) => u16::try_from(ix).ok().map(Anchor::Favorite),
+            Some(Selection::Below { anchor, .. }) => Some(anchor),
+            _ => None,
+        };
+        match anchor {
+            Some(Anchor::Favorite(ix)) => self.favorites.get(usize::from(ix)).map_or(Place::Own, |f| Place::Favorite(f.path.clone())),
+            Some(Anchor::Subst(drive)) => self.substs.get(usize::from(drive)).map_or(Place::Own, |s| Place::Subst(s.root.clone())),
+            None => Place::Own,
+        }
+    }
+
+    /// The selection on `node` below `anchor`: on a Quick access entry's
+    /// own folder, the entry itself.
+    fn select_below(&self, anchor: Anchor, node: NodeId) -> Selection {
+        match anchor {
+            Anchor::Favorite(ix) if self.anchor_top(anchor) == Some(node) => Selection::Favorite(usize::from(ix)),
+            _ => Selection::Below { anchor, node },
+        }
     }
 
     /// The rows of the remote hosts (and one to add another) and of
@@ -1010,17 +1135,17 @@ impl FolderTree {
             Selection::Favorite(ix) => self.row_index(Row::Favorite(ix)),
             Selection::Visit(node) => self.row_index(Row::Visit(node)),
             Selection::Node(node) => self.node_row(node),
-            Selection::Subst { drive, node } => self.node_row_at(node, Some(drive)),
+            Selection::Below { anchor, node } => self.node_row_at(node, Some(anchor)),
             Selection::Host(ix) => self.row_index(Row::Host(ix)),
         }
     }
 
-    /// Folds or unfolds the folder where it stands (below a subst drive
-    /// apart from its own place).
+    /// Folds or unfolds the folder where it stands (below a subst drive or
+    /// a Quick access entry apart from its own place).
     fn toggle(&mut self, node: NodeId, via: Via, cx: &mut Context<Self>) {
         let unfolded = match via {
             None => !self.expanded.remove(&node) && self.expanded.insert(node),
-            Some(drive) => !self.subst_expanded.remove(&(drive, node)) && self.subst_expanded.insert((drive, node)),
+            Some(anchor) => !self.below_expanded.remove(&(anchor, node)) && self.below_expanded.insert((anchor, node)),
         };
         if unfolded {
             cx.emit(FolderEvent::Unfolded(node));
@@ -1067,13 +1192,14 @@ impl FolderTree {
                     cx.emit(FolderEvent::Selected(node));
                 }
             }
-            // Below a subst drive: selected there, not in its own place.
-            // The drive itself opens like one in "This PC" (no visit).
-            Row::Node { node, via: Some(drive), .. } => {
-                let selection = Selection::Subst { drive, node };
+            // Below a subst drive or a Quick access entry: selected there,
+            // not in its own place. A subst drive itself opens like one in
+            // "This PC" (no visit).
+            Row::Node { node, via: Some(anchor), .. } => {
+                let selection = Selection::Below { anchor, node };
                 if self.selected != Some(selection) {
                     self.selected = Some(selection);
-                    let event = if self.subst_drive(node, Some(drive)).is_some() { FolderEvent::Shortcut(node) } else { FolderEvent::Selected(node) };
+                    let event = if self.subst_drive(node, Some(anchor)).is_some() { FolderEvent::Shortcut(node) } else { FolderEvent::Selected(node) };
                     cx.emit(event);
                     cx.notify();
                 }
@@ -1081,10 +1207,21 @@ impl FolderTree {
         }
     }
 
-    /// Expand the ancestors of `node`, select it and scroll to it, without
-    /// emitting an event.
+    /// Shows `node` where the row selected shows its folder (see
+    /// [`reveal_in`](Self::reveal_in)).
     pub fn reveal(&mut self, node: NodeId, cx: &mut Context<Self>) {
-        if self.reveal_below_subst(node, cx) {
+        let place = self.place();
+        self.reveal_in(node, &place, cx);
+    }
+
+    /// Expand the ancestors of `node`, select it and scroll to it, without
+    /// emitting an event: below the Quick access entry or subst drive
+    /// `place` names if it lies inside it (as Explorer stays on the entry
+    /// one went in by), else in its own place.
+    pub fn reveal_in(&mut self, node: NodeId, place: &Place, cx: &mut Context<Self>) {
+        if let Some(anchor) = self.anchor_of(place)
+            && self.reveal_below(node, anchor, cx)
+        {
             return;
         }
         if let Some(tree) = &self.tree {
@@ -1103,12 +1240,11 @@ impl FolderTree {
         }
     }
 
-    /// Within the subst drive selected (a folder below it, or the drive):
-    /// `node` is shown and selected there, as Explorer stays on the drive
-    /// one went in by. False if it lies elsewhere.
-    fn reveal_below_subst(&mut self, node: NodeId, cx: &mut Context<Self>) -> bool {
-        let Some(Selection::Subst { drive, .. }) = self.selected else { return false };
-        let (Some(top), Some(tree)) = (self.substs.get(usize::from(drive)).and_then(|s| s.node), self.tree.clone()) else { return false };
+    /// Within the folder `anchor` (a subst drive or a Quick access entry)
+    /// stands for: `node` is shown and selected below it, the way down
+    /// unfolded there. False if it lies elsewhere.
+    fn reveal_below(&mut self, node: NodeId, anchor: Anchor, cx: &mut Context<Self>) -> bool {
+        let (Some(top), Some(tree)) = (self.anchor_top(anchor), self.tree.clone()) else { return false };
         let above: Vec<NodeId> = {
             let tree = tree.borrow();
             if !tree.ancestors_and_self(node).any(|a| a == top) {
@@ -1119,10 +1255,10 @@ impl FolderTree {
                 false => tree.ancestors_and_self(node).skip(1).take_while(|&a| a != top).chain([top]).collect(),
             }
         };
-        self.subst_expanded.extend(above.into_iter().map(|a| (drive, a)));
-        self.selected = Some(Selection::Subst { drive, node });
+        self.below_expanded.extend(above.into_iter().map(|a| (anchor, a)));
+        self.selected = Some(self.select_below(anchor, node));
         self.refresh(cx);
-        if let Some(row) = self.node_row_at(node, Some(drive)) {
+        if let Some(row) = self.selected_row() {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         }
         true
@@ -1134,14 +1270,14 @@ impl FolderTree {
             Selection::Favorite(ix) => *self.resolved.get(ix)?,
             Selection::Visit(node) => Some(node),
             Selection::Node(node) => (node != 0).then_some(node),
-            Selection::Subst { node, .. } => Some(node),
+            Selection::Below { node, .. } => Some(node),
             Selection::Host(_) => None,
         }
     }
 
     /// Whether a subst drive itself is selected (not a folder below it).
     fn subst_drive_selected(&self) -> bool {
-        matches!(self.selected, Some(Selection::Subst { drive, node }) if self.subst_drive(node, Some(drive)).is_some())
+        matches!(self.selected, Some(Selection::Below { anchor, node }) if self.subst_drive(node, Some(anchor)).is_some())
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1180,7 +1316,12 @@ impl FolderTree {
         let last = self.rows.len().saturating_sub(1);
         let selected_node = match self.selected {
             Some(Selection::Node(n)) => Some((n, None)),
-            Some(Selection::Subst { drive, node }) => Some((node, Some(drive))),
+            Some(Selection::Below { anchor, node }) => Some((node, Some(anchor))),
+            // A Quick access entry unfolds like its folder, there.
+            Some(Selection::Favorite(ix)) => {
+                let anchor = u16::try_from(ix).ok().map(Anchor::Favorite);
+                anchor.and_then(|a| Some((self.anchor_top(a)?, Some(a))))
+            }
             _ => None,
         };
         let target = match event.keystroke.key.as_str() {
@@ -1211,10 +1352,17 @@ impl FolderTree {
                     cx.stop_propagation();
                     return;
                 }
-                // From a subst drive up to "This PC".
-                let parent = match self.subst_drive(node, via) {
-                    Some(_) => self.node_row(tree.borrow().root()),
-                    None => self.node_row_at(tree.borrow().node(node).parent, via),
+                // From a subst drive up to "This PC"; below a Quick access
+                // entry up to the entry, no further.
+                let parent = tree.borrow().node(node).parent;
+                let parent = match via {
+                    _ if self.subst_drive(node, via).is_some() => self.node_row(tree.borrow().root()),
+                    Some(anchor @ Anchor::Favorite(ix)) => match self.anchor_top(anchor) {
+                        Some(top) if top == node => None,
+                        Some(top) if top == parent => self.row_index(Row::Favorite(usize::from(ix))),
+                        _ => self.node_row_at(parent, via),
+                    },
+                    _ => self.node_row_at(parent, via),
                 };
                 match parent {
                     Some(row) => row,
@@ -1249,7 +1397,7 @@ impl FolderTree {
                 (Row::Heading(Section::Favorites), _) => self.render_header(cx),
                 (Row::Heading(section), _) => self.render_heading(ix, section, cx),
                 (Row::Visit(node), Some(tree)) => self.render_visit(tree, ix, node, cx),
-                (Row::Favorite(fav), _) => self.render_favorite(ix, fav, cx),
+                (Row::Favorite(fav), tree) => self.render_favorite(tree.as_ref(), ix, fav, cx),
                 (Row::Node { node, depth, via }, Some(tree)) => self.render_node(tree, ix, node, depth, via, cx),
                 (Row::Visit(_) | Row::Node { .. }, None) => div().into_any_element(),
                 (Row::Host(host), _) => self.render_host(ix, host, cx),
@@ -1525,15 +1673,48 @@ impl FolderTree {
             .into_any_element()
     }
 
-    fn render_favorite(&self, ix: usize, fav: usize, cx: &mut Context<Self>) -> AnyElement {
-        let favorite = &self.favorites[fav];
+    /// A Quick access entry: ▸ (or a double-click, →) unfolds its folders
+    /// below it, as a folder of the tree.
+    fn render_favorite(&self, tree: Option<&TreeView>, ix: usize, fav: usize, cx: &mut Context<Self>) -> AnyElement {
+        // Rows made before it was unpinned may still show a moment.
+        let Some(favorite) = self.favorites.get(fav) else { return div().into_any_element() };
         let resolved = self.resolved.get(fav).copied().flatten();
         let fav_icon = self.icons.as_ref().and_then(|i| IconCache::path_icon(i, &favorite.path, cx));
         let selected = self.selected == Some(Selection::Favorite(fav));
+        // Unfolded, its folder shows below it, apart from its own place.
+        let unfold = match (resolved, u16::try_from(fav)) {
+            (Some(node), Ok(at)) => Some((node, Anchor::Favorite(at))),
+            _ => None,
+        };
+        let disclosure = match unfold {
+            Some((node, anchor)) if tree.is_some_and(|t| self.has_subfolders(t, node)) => {
+                if self.is_expanded(node, Some(anchor)) { "▾" } else { "▸" }
+            }
+            _ => "",
+        };
         let theme = cx.theme();
         let (fg, muted, accent, primary) = (theme.foreground, theme.muted_foreground, theme.list_active, theme.primary);
         self.row_base(ix, selected, cx)
             .pl(crate::zoom::scaled(6. + INDENT, cx))
+            .child(
+                div()
+                    .id(("favorite-disclosure", ix))
+                    .debug_selector(move || format!("favorite-disclosure-{fav}"))
+                    .w(px(10.))
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(disclosure)
+                    .when_some(unfold.filter(|_| !disclosure.is_empty()), |this, (node, anchor)| {
+                        this.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.toggle(node, Some(anchor), cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    }),
+            )
             .child(icons::icon_element(fav_icon, IconName::Folder, primary))
             .child(
                 div()
@@ -1547,9 +1728,12 @@ impl FolderTree {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
-                    this.activate_row(Row::Favorite(fav), cx);
+                    match unfold {
+                        Some((node, anchor)) if event.click_count >= 2 => this.toggle(node, Some(anchor), cx),
+                        _ => this.activate_row(Row::Favorite(fav), cx),
+                    }
                 }),
             )
             .on_mouse_down(
@@ -2102,6 +2286,14 @@ mod place_tests {
         cx.run_until_parked();
         assert!(asked.get(), "a click on “Add a host” sets up a new one");
 
+        // Pinned and unpinned before a scan, when nothing is looked for
+        // yet (nothing is saved).
+        tree.update(cx, |t, cx| {
+            t.pin(&std::env::temp_dir(), cx);
+            t.unpin(0, cx);
+            assert!(t.favorites.is_empty());
+        });
+
         // Scanned: they follow "This PC" and its folders, as the network
         // does in Explorer.
         let root = std::env::temp_dir().join(format!("platzwart-places-{}", std::process::id()));
@@ -2533,7 +2725,7 @@ mod place_tests {
     /// only pasting goes to that folder (only recorded: nothing pasted).
     #[gpui_kit::test]
     fn subst_drives_among_the_drives(cx: &mut TestAppContext) {
-        use super::Selection;
+        use super::{Anchor, Selection};
         use crate::model::Command;
         use gpui_kit::Focusable as _;
         use platzwart_core::NodeId;
@@ -2581,7 +2773,7 @@ mod place_tests {
             t.rows.iter().filter_map(|r| if let Row::Node { node, depth, via } = *r { Some((node, depth, via)) } else { None }).collect::<Vec<_>>()
         };
         let selected = |cx: &mut gpui_kit::VisualTestContext| tree.read_with(cx, |t, _| t.selected);
-        let s = Some(0);
+        let s = Some(Anchor::Subst(0));
         tree.update(cx, |t, _| {
             assert_eq!(nodes(t), [(this_pc, 0, None), (drive, 1, None), (projekte, 1, s)], "after the drive before it by letter");
             let row = t.node_row_at(projekte, s).unwrap();
@@ -2593,7 +2785,7 @@ mod place_tests {
         tree.update(cx, |t, cx| t.activate_row(t.rows[row], cx));
         cx.run_until_parked();
         assert_eq!(*events.borrow(), [("Shortcut", projekte)]);
-        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: projekte }));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Subst(0), node: projekte }));
 
         // On the drive itself: only pasting, into the folder it stands for.
         cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
@@ -2609,12 +2801,12 @@ mod place_tests {
         });
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
-        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: a }));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Subst(0), node: a }));
         assert_eq!(events.borrow().last(), Some(&("Selected", a)), "a folder below it is opened as any");
 
         // Opened inside it (from the list): it stays below the drive.
         tree.update(cx, |t, cx| t.reveal(b, cx));
-        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: b }));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Subst(0), node: b }));
         tree.update(cx, |t, _| {
             assert!(nodes(t).contains(&(b, 3, s)), "{:?}", t.rows);
             assert!(!t.expanded.contains(&drive), "its own place stays folded");
@@ -2622,9 +2814,9 @@ mod place_tests {
 
         // ← up to the drive and on to "This PC", folding on the way.
         cx.simulate_keystrokes("left");
-        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: a }));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Subst(0), node: a }));
         cx.simulate_keystrokes("left left");
-        assert_eq!(selected(cx), Some(Selection::Subst { drive: 0, node: projekte }));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Subst(0), node: projekte }));
         cx.simulate_keystrokes("left left");
         assert_eq!(selected(cx), Some(Selection::Node(this_pc)));
 
@@ -2633,6 +2825,172 @@ mod place_tests {
         tree.update(cx, |t, cx| t.reveal(anderes, cx));
         assert_eq!(selected(cx), Some(Selection::Node(anderes)));
         assert!(tree.read_with(cx, |t, _| t.expanded.contains(&drive)));
+    }
+
+    /// Quick access entries unfold like folders: their folders show below
+    /// them, apart from their own place (which stays folded); ▸ only beside
+    /// an entry with folders – without, a click there opens it and unfolds
+    /// nothing. Many unfolded, the rows are made on a thread, the entries
+    /// with them. → goes in, ← up to the entry and no further. What is
+    /// opened inside an entry is shown there – inside the entry one went in
+    /// by, though it lies in another too –, what lies outside in its own
+    /// place, and so is what a place no longer pinned names. Unpinned,
+    /// what was unfolded below an entry goes, the entries after it keep
+    /// theirs, and a folder selected in it is selected in its own place
+    /// (drawn in a window never shown; nothing is saved).
+    #[gpui_kit::test]
+    fn quick_access_unfolds_as_a_tree(cx: &mut TestAppContext) {
+        use super::{Anchor, Place, Selection};
+        use gpui_kit::{Focusable as _, Modifiers};
+        use platzwart_core::NodeId;
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!("platzwart-tree-quick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["projekte/a/b", "projekte/c", "anderes"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let scanned = platzwart_core::scan(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let (this_pc, drive) = (scanned.root(), scanned.node(scanned.root()).first_child);
+        let [projekte, a, b, c, anderes] =
+            ["projekte", "projekte/a", "projekte/a/b", "projekte/c", "anderes"].map(|p| scanned.find_path(&root.join(p)).unwrap());
+        let shared = crate::model::SharedTree::new(scanned, platzwart_core::ALL);
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree = FolderTree::new(cx);
+            for folder in ["projekte", "projekte/a", "projekte/c"] {
+                tree.favorites.push(crate::favorites::for_path(&root.join(folder)));
+            }
+            tree.set_tree(shared.clone(), cx);
+            tree
+        });
+        let events: Rc<std::cell::RefCell<Vec<(&str, NodeId)>>> = Rc::default();
+        let record = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &FolderEvent, _| match event {
+                FolderEvent::Selected(node) => record.borrow_mut().push(("Selected", *node)),
+                FolderEvent::Unfolded(node) => record.borrow_mut().push(("Unfolded", *node)),
+                _ => {}
+            })
+            .detach();
+        });
+        let nodes = |t: &FolderTree| {
+            t.rows.iter().filter_map(|r| if let Row::Node { node, depth, via } = *r { Some((node, depth, via)) } else { None }).collect::<Vec<_>>()
+        };
+        let below_entries = |t: &FolderTree| nodes(t).into_iter().filter(|&(_, _, via)| matches!(via, Some(Anchor::Favorite(_)))).collect::<Vec<_>>();
+        let selected = |cx: &mut gpui_kit::VisualTestContext| tree.read_with(cx, |t, _| t.selected);
+        let (q0, q1) = (Some(Anchor::Favorite(0)), Some(Anchor::Favorite(1)));
+        tree.read_with(cx, |t, _| {
+            assert_eq!(t.rows[1..4], [Row::Favorite(0), Row::Favorite(1), Row::Favorite(2)], "folded at first");
+            assert!(below_entries(t).is_empty());
+        });
+
+        // Many folders unfolded: on a thread, the entries with them (here: from one on).
+        tree.update(cx, |t, cx| {
+            t.make_on_threads_from(1);
+            t.toggle(projekte, q0, cx);
+            assert!(t.thread_making().0, "on a thread");
+        });
+        cx.run_until_parked();
+        tree.update(cx, |t, cx| {
+            assert_eq!(below_entries(t), [(a, 2, q0), (c, 2, q0)]);
+            t.make_on_threads_from(super::THREAD_FROM);
+            t.toggle(projekte, q0, cx);
+            assert!(below_entries(t).is_empty(), "folded again");
+        });
+
+        // ▸ beside "projekte": clicked, its folders show below it – its own
+        // place stays folded, nothing is opened.
+        events.borrow_mut().clear();
+        cx.run_until_parked();
+        let disclosure = cx.debug_bounds("favorite-disclosure-0").expect("drawn");
+        cx.simulate_click(disclosure.center(), Modifiers::none());
+        cx.run_until_parked();
+        tree.read_with(cx, |t, _| {
+            assert_eq!(t.rows[1..4], [Row::Favorite(0), Row::Node { node: a, depth: 2, via: q0 }, Row::Node { node: c, depth: 2, via: q0 }]);
+            assert!(t.node_row(a).is_none() && !t.expanded.contains(&drive), "its own place stays folded");
+        });
+        assert_eq!(*events.borrow(), [("Unfolded", projekte)]);
+        assert_eq!(selected(cx), Some(Selection::Node(this_pc)), "nothing opened");
+
+        // "c" has no folders: no ▸, a click there opens it and unfolds nothing.
+        let disclosure = cx.debug_bounds("favorite-disclosure-2").expect("drawn");
+        cx.simulate_click(disclosure.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(Selection::Favorite(2)));
+        assert_eq!(events.borrow().last(), Some(&("Selected", c)));
+        tree.read_with(cx, |t, _| assert_eq!(below_entries(t), [(a, 2, q0), (c, 2, q0)], "nothing below “c”"));
+
+        // From the entry → to its first folder, which is opened there.
+        tree.update(cx, |t, cx| t.activate_row(Row::Favorite(0), cx));
+        cx.update(|window, cx| window.focus(&tree.read(cx).focus_handle(cx), cx));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(0), node: a }));
+        assert_eq!(events.borrow().last(), Some(&("Selected", a)));
+        assert_eq!(tree.read_with(cx, |t, _| t.place()), Place::Favorite(root.join("projekte")));
+
+        // Opened inside it (from the list): shown below the entry.
+        tree.update(cx, |t, cx| t.reveal(b, cx));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(0), node: b }));
+        tree.read_with(cx, |t, _| {
+            assert!(nodes(t).contains(&(b, 3, q0)), "{:?}", t.rows);
+            assert!(t.node_row(b).is_none() && !t.expanded.contains(&drive), "not in its own place");
+        });
+
+        // ← up, folding on the way, to the entry – and no further.
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(0), node: a }));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(selected(cx), Some(Selection::Favorite(0)), "up to the entry");
+        cx.simulate_keystrokes("left");
+        assert!(tree.read_with(cx, |t, _| below_entries(t).is_empty()), "the entry folded");
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected(cx), Some(Selection::Favorite(0)), "no further");
+
+        // "b" lies in the second entry too: it stays below the one gone in by.
+        tree.update(cx, |t, cx| t.reveal(b, cx));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(0), node: b }));
+        tree.read_with(cx, |t, _| assert!(!below_entries(t).iter().any(|&(_, _, via)| via == q1), "the second stays folded"));
+        // Gone in by the second: below it – each with what is unfolded in it.
+        tree.update(cx, |t, cx| {
+            t.activate_row(Row::Favorite(1), cx);
+            t.reveal(b, cx);
+        });
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(1), node: b }));
+        tree.read_with(cx, |t, _| assert!(nodes(t).contains(&(b, 2, q1)) && nodes(t).contains(&(b, 3, q0)), "{:?}", t.rows));
+
+        // Outside: in its own place.
+        tree.update(cx, |t, cx| t.reveal(anderes, cx));
+        assert_eq!(selected(cx), Some(Selection::Node(anderes)));
+        assert!(tree.read_with(cx, |t, _| t.expanded.contains(&drive)));
+
+        // By place: the entry's own folder is the entry; in its own place, or
+        // by a place not pinned, the folder's own place.
+        tree.update(cx, |t, cx| t.reveal_in(projekte, &Place::Favorite(root.join("projekte")), cx));
+        assert_eq!(selected(cx), Some(Selection::Favorite(0)));
+        tree.update(cx, |t, cx| t.reveal_in(b, &Place::Own, cx));
+        assert_eq!(selected(cx), Some(Selection::Node(b)));
+        tree.update(cx, |t, cx| t.reveal_in(b, &Place::Favorite(root.join("projekte/a")), cx));
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(1), node: b }));
+        tree.update(cx, |t, cx| t.reveal_in(b, &Place::Favorite(root.join("nirgends")), cx));
+        assert_eq!(selected(cx), Some(Selection::Node(b)));
+
+        // The first unpinned while in the second: the second moves up with
+        // what is unfolded in it and the selection; the first's go.
+        tree.update(cx, |t, cx| {
+            t.reveal_in(b, &Place::Favorite(root.join("projekte/a")), cx);
+            t.unpin(0, cx);
+        });
+        assert_eq!(selected(cx), Some(Selection::Below { anchor: Anchor::Favorite(0), node: b }));
+        tree.read_with(cx, |t, _| assert_eq!(below_entries(t), [(b, 2, q0)], "{:?}", t.rows));
+        // Unpinned while in it: in its own place.
+        tree.update(cx, |t, cx| t.unpin(0, cx));
+        assert_eq!(selected(cx), Some(Selection::Node(b)));
+        tree.read_with(cx, |t, _| {
+            assert!(t.node_row(b).is_some() && below_entries(t).is_empty());
+            assert_eq!(t.rows[1], Row::Favorite(0), "“c” is left");
+            assert_eq!(t.favorites.len(), 1);
+        });
     }
 }
 

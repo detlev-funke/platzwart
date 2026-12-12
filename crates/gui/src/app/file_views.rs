@@ -80,7 +80,7 @@ impl Platzwart {
         self.dock.update(cx, |area, cx| {
             area.add_panel_view(panel_handle(panel.clone()), DockPlacement::Center, None, window, cx)
         });
-        self.views.push(FileView { panel, table });
+        self.views.push(FileView { panel, table, place: Place::Own });
         self.active = self.views.len() - 1;
         self.views.len() - 1
     }
@@ -92,9 +92,14 @@ impl Platzwart {
         self.active = ix;
         if let ListMode::Folder(folder) = self.views[ix].table.read(cx).delegate().mode() {
             let folder = *folder;
-            if folder != self.current {
+            // The tree shows its folder where it showed it for this panel
+            // (below a Quick access entry, say).
+            let place = self.views[ix].place.clone();
+            if folder != self.current || place != self.place {
                 self.current = folder;
-                self.folders.update(cx, |f, cx| f.reveal(folder, cx));
+                self.folders.update(cx, |f, cx| f.reveal_in(folder, &place, cx));
+                self.place = self.folders.read(cx).place();
+                self.views[ix].place = self.place.clone();
                 self.treemap.update(cx, |t, cx| t.show(folder, cx));
             }
         }

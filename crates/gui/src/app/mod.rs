@@ -53,7 +53,7 @@ use crate::exclusion_editor::{ExclusionEditor, ExclusionEditorEvent};
 use crate::handover::{self, Handover};
 use crate::file_list::{FileList, Flat, ListMode};
 use crate::files_panel::{FilesEvent, FilesPanel};
-use crate::folder_tree::{FolderEvent, FolderTree, Section};
+use crate::folder_tree::{FolderEvent, FolderTree, Place, Section};
 use crate::icons::{IconCache, SharedIcons};
 use crate::index::network::{Login, Trouble, Wants};
 use crate::index::{Index, NewTree};
@@ -246,18 +246,20 @@ struct Parked {
 
 /// A step of the history (back and forward): the folder, and the search
 /// and the filters it was shown with – its menu opens it with them again
-/// (see [`history_menu`]). Handed over by the Platzwart that started this
+/// (see [`history_menu`]) –, and where the folder tree showed it (below a
+/// Quick access entry, say). Handed over by the Platzwart that started this
 /// one, a step comes without them.
 #[derive(Clone)]
 struct Visit {
     folder: NodeId,
     filters: Rc<Parked>,
+    place: Place,
 }
 
 impl Visit {
-    /// `folder`, with no search and no filters known.
+    /// `folder`, with no search and no filters known, in its own place.
     fn plain(folder: NodeId) -> Self {
-        Visit { folder, filters: Rc::default() }
+        Visit { folder, filters: Rc::default(), place: Place::Own }
     }
 }
 
@@ -265,6 +267,9 @@ impl Visit {
 struct FileView {
     panel: Entity<FilesPanel>,
     table: Entity<TableState<FileList>>,
+    /// Where the folder tree shows its folder: brought to the front, the
+    /// tree shows it there again.
+    place: Place,
 }
 
 pub struct Platzwart {
@@ -346,6 +351,9 @@ pub struct Platzwart {
 
     /// The folder the active file view shows.
     current: NodeId,
+    /// Where the folder tree shows it: a folder opened inside the Quick
+    /// access entry (or subst drive) it is shown below is shown there too.
+    place: Place,
     /// "Flat": the list shows all files below the folder (while searching:
     /// the matches below it) instead of the folder's contents.
     flat: bool,
@@ -693,6 +701,7 @@ impl Platzwart {
             views: Vec::new(),
             active: 0,
             current: 0,
+            place: Place::Own,
             flat: false,
             flat_built: None,
             flat_by_search: false,

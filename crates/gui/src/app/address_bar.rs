@@ -131,10 +131,12 @@ impl Platzwart {
             .into_any_element()
     }
 
+    /// A place picked below the address: shown in the tree in its own place,
+    /// as a path typed is.
     pub(super) fn go_to_path(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.tree.as_ref().and_then(|t| t.borrow().find_path(path));
         match found {
-            Some(node) => self.open_folder(node, Origin::Other, window, cx),
+            Some(node) => self.open_folder_at(node, Origin::Other, &Place::Own, window, cx),
             None if let Some(unc) = UncPath::parse(&path.to_string_lossy()) => self.go_to_network(unc, cx),
             None => {
                 self.message = Some(tr!("“{path}” not found (not scanned yet?)", path = path.display()).into());
