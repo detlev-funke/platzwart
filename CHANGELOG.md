@@ -44,6 +44,7 @@ in the file properties of `platzwart.exe`.
   sort, filter by value, move a column by dragging its title,
   double-click to show the file; the file selected shows in the preview
   and the details until something else is selected in the list.
+  "Pause" stands the table still and counts nothing until resumed;
   "Reset" counts anew; its own exclusion chips (as in the
   search, remembered apart) leave files out. The menu of a file, in the
   column and in the panel, leaves out that file or its folder: a chip

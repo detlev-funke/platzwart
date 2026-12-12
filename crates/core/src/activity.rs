@@ -252,6 +252,8 @@ struct Log {
     entries: HashMap<PathBuf, Entry>,
     /// How many look (a panel each).
     lookers: usize,
+    /// Paused: it takes nothing in (see [`Activity::pause_log`]).
+    paused: bool,
 }
 
 /// Shared between the watcher's thread, which feeds it, and the windows.
@@ -331,7 +333,7 @@ impl Activity {
         if !self.filter.logs(path, size) {
             return;
         }
-        let Some(log) = &mut self.log else { return };
+        let Some(log) = self.taking_log() else { return };
         if !log.entries.contains_key(path) && log.entries.len() >= LOG_KEPT {
             let oldest = log.entries.iter().min_by_key(|(_, entry)| entry.seen).map(|(path, _)| path.clone());
             if let Some(oldest) = oldest {
@@ -372,7 +374,7 @@ impl Activity {
         if !logs {
             return;
         }
-        let entries = self.log.iter_mut().flat_map(|log| log.entries.iter_mut());
+        let entries = self.taking_log().into_iter().flat_map(|log| log.entries.iter_mut());
         for (_, entry) in entries.filter(|(file, entry)| file.starts_with(path) && entry.kind != Kind::Removed) {
             entry.kind = Kind::Removed;
             entry.changes += 1;
@@ -385,7 +387,7 @@ impl Activity {
     /// last; what the log had of it.
     fn forget(&mut self, path: &Path) -> Option<Entry> {
         self.recent.retain(|recent| recent.path != path);
-        self.log.as_mut().and_then(|log| log.entries.remove(path))
+        self.taking_log().and_then(|log| log.entries.remove(path))
     }
 
     /// A folder was renamed or moved: what was below `from` is below `to`
@@ -399,7 +401,7 @@ impl Activity {
             }
         }
         self.recent.retain(|recent| filter.passes(&recent.path, None));
-        if let Some(log) = &mut self.log {
+        if let Some(log) = self.log.as_mut().filter(|log| !log.paused) {
             let below: Vec<PathBuf> = log.entries.keys().filter(|path| path.starts_with(from)).cloned().collect();
             for old in below {
                 let (Some(entry), Some(new)) = (log.entries.remove(&old), moved(&old)) else { continue };
@@ -408,6 +410,11 @@ impl Activity {
                 }
             }
         }
+    }
+
+    /// The log, while it takes changes in (someone looks, not paused).
+    fn taking_log(&mut self) -> Option<&mut Log> {
+        self.log.as_mut().filter(|log| !log.paused)
     }
 
     /// One change counted `now`.
@@ -467,7 +474,7 @@ impl Activity {
     pub fn open_log(&mut self, at: SystemTime) {
         match &mut self.log {
             Some(log) => log.lookers += 1,
-            None => self.log = Some(Log { since: at, entries: HashMap::new(), lookers: 1 }),
+            None => self.log = Some(Log { since: at, entries: HashMap::new(), lookers: 1, paused: false }),
         }
         self.generation += 1;
     }
@@ -490,6 +497,22 @@ impl Activity {
             log.entries.clear();
         }
         self.generation += 1;
+    }
+
+    /// Paused, the log takes nothing in – what it holds stays as it is
+    /// (the files changed last and the rate go on); resumed, it counts on.
+    pub fn pause_log(&mut self, paused: bool) {
+        if let Some(log) = &mut self.log
+            && log.paused != paused
+        {
+            log.paused = paused;
+            self.generation += 1;
+        }
+    }
+
+    /// The log is paused.
+    pub fn log_paused(&self) -> bool {
+        self.log.as_ref().is_some_and(|log| log.paused)
     }
 
     /// Since when the log counts, while someone looks.
@@ -620,6 +643,53 @@ mod tests {
         assert!(!places.holds(&p("Users/janine/.cache/x")), "another home folder");
         assert_eq!(places.holds(&p("WINDOWS/notepad.exe")), cfg!(any(windows, target_os = "macos")), "case where it does not matter");
         assert!(!SystemPlaces::new(Vec::new(), None).holds(&p("Windows/x")), "nothing given: only names");
+    }
+
+    /// Paused, the log takes nothing in – new files, changes, renames,
+    /// deletions – and keeps what it holds; the files changed last and the
+    /// rate go on. A filter set meanwhile still leaves out; "Reset" empties
+    /// it and it stays paused. Resumed, it counts on.
+    #[test]
+    fn a_paused_log_takes_nothing() {
+        let t = Instant::now();
+        let mut activity = Activity::new(Filter::default(), t);
+        activity.pause_log(true);
+        assert!(!activity.log_paused(), "no log: nothing to pause");
+        activity.open_log(at(0));
+        activity.take(&[file("a.txt", Kind::Modified, 1), file("b.log", Kind::Modified, 1)], t, at(0));
+        let generation = activity.generation();
+        activity.pause_log(true);
+        assert!(activity.log_paused() && activity.generation() > generation, "told to the panels");
+        let held = activity.log().len();
+        activity.take(&[file("a.txt", Kind::Modified, 2), file("c.txt", Kind::Created, 1)], t, at(1));
+        activity.take(&[Heard::Renamed { from: p("b.log"), to: p("d.log"), size: Some(1) }], t, at(1));
+        activity.take(&[Heard::Removed(p("a.txt"))], t, at(1));
+        activity.take(&[Heard::Renamed { from: p(""), to: p("neu"), size: None }], t, at(1));
+        assert_eq!(activity.log().len(), held);
+        let a = logged(&activity, "a.txt").expect("still there");
+        assert_eq!((a.changes, a.kind, a.size), (1, Kind::Modified, Some(1)), "as it was");
+        assert!(logged(&activity, "b.log").is_some() && logged(&activity, "c.txt").is_none());
+        assert_eq!(recent(&activity)[0], p("neu/d.log"), "the files changed last go on");
+        assert!(activity.rate(t) > 1.0, "and the rate");
+
+        let mut own = Exclusions::default();
+        own.add(ExclusionKind::Extension, "log".into());
+        activity.set_filter(Filter { own: Some(own.matcher()), ..Filter::default() });
+        assert!(logged(&activity, "b.log").is_none(), "left out, also while paused");
+        activity.reset_log(at(2));
+        assert!(activity.log().is_empty() && activity.log_paused(), "reset: empty, still paused");
+        activity.take(&[file("e.txt", Kind::Modified, 1)], t, at(3));
+        assert!(activity.log().is_empty());
+
+        activity.pause_log(false);
+        activity.take(&[file("e.txt", Kind::Modified, 1)], t, at(4));
+        assert_eq!(logged(&activity, "e.txt").map(|e| e.changes), Some(1), "resumed: counted on");
+        activity.close_log();
+        activity.open_log(at(5));
+        activity.pause_log(true);
+        activity.close_log();
+        activity.open_log(at(6));
+        assert!(!activity.log_paused(), "a new log is not paused");
     }
 
     /// The filter leaves out the system's files and what the own

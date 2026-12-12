@@ -3,7 +3,8 @@
 //! kind, how big, made and changed when, how often, and which process has
 //! it open and how much that process writes. The same table as everywhere
 //! (a click on a title sorts, a right-click filters by value, a
-//! double-click on a row shows the file in its folder). Above it "Reset",
+//! double-click on a row shows the file in its folder). Above it "Pause"
+//! (the table stands still, nothing is counted until resumed), "Reset",
 //! the switch for system files and the own filter (exclusions as in the
 //! search, remembered apart).
 //!
@@ -645,6 +646,9 @@ pub struct ChangesPanel {
     editing: bool,
     /// Counted since.
     since: Option<SystemTime>,
+    /// Paused (the log takes nothing in) since this moment: the rows show
+    /// what they showed then, rates too.
+    frozen: Option<Instant>,
     /// The log as last taken from the activity, and the activity's
     /// generation then.
     log: Vec<(PathBuf, Entry)>,
@@ -710,6 +714,7 @@ impl ChangesPanel {
             open: false,
             editing: false,
             since: None,
+            frozen: None,
             log: Vec::new(),
             generation: None,
             looked: Looked::default(),
@@ -754,6 +759,7 @@ impl ChangesPanel {
             self.log.clear();
             self.generation = None;
             self.since = None;
+            self.frozen = None;
             self.table.update(cx, |t, cx| {
                 t.delegate_mut().set_rows(Vec::new());
                 t.refresh(cx);
@@ -781,6 +787,16 @@ impl ChangesPanel {
     pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
         self.editing = editing;
         cx.notify();
+    }
+
+    /// "Pause": nothing is counted, the table stands still – until
+    /// resumed. For every panel (they share the log).
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        Activity::lock(&self.activity).pause_log(paused);
+        self.refresh(cx);
     }
 
     /// "Reset": counted anew from now on.
@@ -811,7 +827,23 @@ impl ChangesPanel {
             self.since = activity.log_since();
             self.generation = Some(generation);
         }
+        let paused = activity.log_paused();
         drop(activity);
+        match (paused, self.frozen) {
+            // Paused (here or in another window): no round asks on.
+            (true, None) => {
+                self.frozen = Some(Instant::now());
+                self.looking = None;
+            }
+            (false, Some(_)) => self.frozen = None,
+            _ => {}
+        }
+        if paused {
+            if changed {
+                self.show(cx);
+            }
+            return;
+        }
         self.ask(cx);
         // Rates shown go once their files rest.
         if changed || self.rates_shown {
@@ -884,7 +916,7 @@ impl ChangesPanel {
 
     /// The table made anew from the log, the selection kept on its file.
     fn show(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = self.frozen.unwrap_or_else(Instant::now);
         let rows: Vec<Row> = self.log.iter().map(|(path, entry)| Row::new(path.clone(), entry, &self.looked, now)).collect();
         self.rates_shown = rows.iter().any(|row| row.per_second.is_some());
         let kept = self.table.update(cx, |table, cx| {
@@ -929,6 +961,10 @@ impl ChangesPanel {
         if files >= LOG_KEPT {
             summary = format!("{summary} · {}", tr!("those changed longest ago leave"));
         }
+        let paused = self.frozen.is_some();
+        if paused {
+            summary = format!("{summary} · {}", tr!("paused"));
+        }
         h_flex()
             .px_2()
             .py_1()
@@ -956,6 +992,20 @@ impl ChangesPanel {
                     .icon(Icon::new(IconName::Funnel))
                     .label(if options.own { tr!("Custom filter (on)") } else { tr!("Custom filter") })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_editing(!this.editing, cx))),
+            )
+            .child(
+                Button::new("changes-pause")
+                    .xsmall()
+                    .ghost()
+                    .selected(paused)
+                    .icon(Icon::new(if paused { IconName::Play } else { IconName::Pause }))
+                    .label(if paused { tr!("Resume") } else { tr!("Pause") })
+                    .tooltip(if paused {
+                        tr!("Count on from now – what changed meanwhile is not counted")
+                    } else {
+                        tr!("Count nothing for now: the table stands still")
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_paused(!paused, cx))),
             )
             .child(
                 Button::new("changes-reset")
@@ -1287,6 +1337,67 @@ mod tests {
         assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0), "asked too soon: the rate stays");
         panel.update(cx, |p, cx| p.found(Found::default(), cx));
         assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "no longer asked: none");
+    }
+
+    /// Paused, the table stands still: no new file, no round asking for
+    /// processes, the rates as they were – also once their files would
+    /// count as resting. Another panel sees it paused too. Resumed, it
+    /// counts on, and the rates go.
+    #[gpui_kit::test]
+    fn pausing_stands_the_table_still(cx: &mut TestAppContext) {
+        let activity = Activity::shared(Filter::default());
+        let (panel, cx) = panel_window(cx, &activity);
+        let other = cx.update(|window, cx| cx.new(|cx| ChangesPanel::new(activity.clone(), window, cx)));
+        panel.update(cx, |p, cx| p.set_open(true, cx));
+        let (a, b) = (root().join("a.log"), root().join("b.txt"));
+        // Heard so long ago that it rests a moment from now.
+        let margin = Duration::from_millis(400);
+        let seen = Instant::now().checked_sub(super::FRESH - margin).unwrap_or_else(Instant::now);
+        Activity::lock(&activity).take(&[file(&a, Kind::Modified, 10)], seen, SystemTime::now());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        let writer = Process { pid: 4711, name: "schreiber.exe".into() };
+        let found = Found {
+            holders: vec![(a.clone(), vec![writer])],
+            written: HashMap::from([(4711, (Instant::now(), 1000))]),
+            rates: HashMap::from([(4711, 2048.0)]),
+            ..Found::default()
+        };
+        panel.update(cx, |p, cx| p.found(found, cx));
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0));
+
+        // Paused while a round runs: what it finds is not taken.
+        panel.update(cx, |p, cx| {
+            p.refresh(cx);
+            assert!(p.looking.is_some(), "a round runs");
+            p.set_paused(true, cx);
+            assert!(p.looking.is_none(), "dropped");
+        });
+        cx.run_until_parked();
+        assert!(Activity::lock(&activity).log_paused());
+        Activity::lock(&activity).take(&[file(&b, Kind::Modified, 1)], Instant::now(), SystemTime::now());
+        while Instant::now() < seen + super::FRESH {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panel.update(cx, |p, cx| {
+            p.refresh(cx);
+            assert!(p.looking.is_none(), "no round while paused");
+        });
+        assert_eq!(paths(&panel, cx), std::slice::from_ref(&a), "nothing new");
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), super::rate_text(2048.0), "the rate as it was");
+        other.update(cx, |p, cx| p.set_open(true, cx));
+        assert!(other.read_with(cx, |p, _| p.frozen.is_some()), "paused for the other panel too");
+
+        panel.update(cx, |p, cx| p.set_paused(false, cx));
+        Activity::lock(&activity).take(&[file(&b, Kind::Modified, 1)], Instant::now(), SystemTime::now());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(cell(&panel, cx, 0, Col::Rate), "", "resumed: resting, no rate");
+        let mut listed = paths(&panel, cx);
+        listed.sort();
+        assert_eq!(listed, [a, b], "counted on");
+        other.update(cx, |p, cx| p.refresh(cx));
+        assert!(other.read_with(cx, |p, _| p.frozen.is_none()));
     }
 
     /// A column title dragged before another moves its column there: its
