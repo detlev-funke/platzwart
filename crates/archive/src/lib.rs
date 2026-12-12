@@ -30,6 +30,7 @@ mod document;
 pub mod gpg;
 mod extract;
 mod format;
+mod password;
 mod paths;
 mod progress;
 mod source;
@@ -42,8 +43,9 @@ use std::path::{Path, PathBuf};
 
 pub use document::{Block, Document, is_document, read_document};
 pub use extract::{
-    ArchiveEntry, Conflict, Contents, Extracted, Kind as ExtractKind, OnConflict, Stopped, conflicts, extract, extract_choosing, list,
+    ArchiveEntry, Conflict, Contents, Extracted, Kind as ExtractKind, OnConflict, Stopped, Tested, conflicts, extract, extract_choosing, list, test,
 };
+pub use password::{Lock, Method, Password, check_password, lock};
 pub use paths::common_base;
 pub use progress::{Phase, Progress};
 
@@ -159,6 +161,11 @@ pub enum ArchiveError {
     InvalidLevel { format: Format, level: u32 },
     /// The archive library reported an error that is not an I/O error.
     Archive(String),
+    /// The archive is locked with a password (see [`lock`]), and none was
+    /// given.
+    PasswordNeeded,
+    /// The password given does not open the archive.
+    WrongPassword,
 }
 
 impl fmt::Display for ArchiveError {
@@ -185,6 +192,8 @@ impl fmt::Display for ArchiveError {
                 )
             }
             ArchiveError::Archive(msg) => write!(f, "Error writing the archive: {msg}"),
+            ArchiveError::PasswordNeeded => f.write_str("The archive is locked with a password"),
+            ArchiveError::WrongPassword => f.write_str("The password is not right"),
         }
     }
 }

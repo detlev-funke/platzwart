@@ -6241,6 +6241,7 @@ dependencies = [
  "sevenz-rust2",
  "tar",
  "tempfile",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -7746,9 +7747,13 @@ version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e668242e054ba8b7360918104c30c6685bdedf847909a784cf267d002f40a6a"
 dependencies = [
+ "aes 0.9.4",
+ "cbc 0.2.1",
  "crc32fast",
+ "getrandom 0.4.3",
  "js-sys",
  "lzma-rust2",
+ "sha2 0.11.3",
  "wasm-bindgen",
 ]
 
@@ -10589,15 +10594,19 @@ version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
+ "aes 0.9.4",
  "chrono",
  "constant_time_eq",
  "crc32fast",
  "flate2",
  "getrandom 0.4.3",
+ "hmac 0.13.0",
  "indexmap",
  "libc",
  "memchr",
  "nix 0.32.0",
+ "pbkdf2 0.13.0",
+ "sha1",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",

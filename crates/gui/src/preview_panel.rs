@@ -1482,7 +1482,7 @@ fn find(path: &Path, native: bool, limit: u64, encoding: Option<Encoding>) -> Fo
         };
     }
     if platzwart_archive::ExtractKind::of(path).is_some()
-        && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES)
+        && let Ok(contents) = platzwart_archive::list(path, MAX_ENTRIES, None)
     {
         return Found::Archive(contents);
     }
@@ -2456,8 +2456,8 @@ mod tests {
         cx.update(gpui_kit::init);
         let (panel, cx) = cx.add_window_view(|_, cx| PreviewPanel::new(cx));
         cx.simulate_resize(size(px(900.), px(500.)));
-        let entry = |path: &str| ArchiveEntry { path: path.to_string(), size: 10, is_dir: false };
-        let contents = Contents { entries: vec![entry("foto.png"), entry("film.mp4"), entry("text.txt")], truncated: false };
+        let entry = |path: &str| ArchiveEntry { path: path.to_string(), size: 10, is_dir: false, encrypted: false };
+        let contents = Contents { entries: vec![entry("foto.png"), entry("film.mp4"), entry("text.txt")], truncated: false, lock: None };
         panel.update(cx, |p, cx| {
             p.content = Content::Archive(std::rc::Rc::new(contents));
             cx.notify();

@@ -416,13 +416,13 @@ mod tests {
     }
 
     fn entry(path: &str, size: u64) -> ArchiveEntry {
-        ArchiveEntry { path: path.to_string(), size, is_dir: path.ends_with('/') }
+        ArchiveEntry { path: path.to_string(), size, is_dir: path.ends_with('/'), encrypted: false }
     }
 
     /// An archive's table with `entries`, in a window never shown.
     fn table_window(cx: &mut TestAppContext, entries: Vec<ArchiveEntry>) -> (Entity<TableState<ArchiveTable>>, &mut VisualTestContext) {
         cx.update(gpui_kit::init);
-        let contents = Rc::new(Contents { entries, truncated: false });
+        let contents = Rc::new(Contents { entries, truncated: false, lock: None });
         let (host, cx) = cx.add_window_view(|window, cx| {
             let table = cx.new(|cx| TableState::new(ArchiveTable::default(), window, cx));
             table.update(cx, |t, cx| {
@@ -521,7 +521,7 @@ mod tests {
         click(cx, "value-filter-row-0");
         assert_eq!(paths(&table, cx).len(), 2);
         table.update(cx, |t, cx| {
-            t.delegate_mut().set_contents(Rc::new(Contents { entries: sample(), truncated: false }));
+            t.delegate_mut().set_contents(Rc::new(Contents { entries: sample(), truncated: false, lock: None }));
             t.refresh(cx);
         });
         assert_eq!(paths(&table, cx).len(), 5);
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(filter.read_with(cx, |f, cx| f.shown(cx)), [("DAT".to_string(), value_filter::THREAD_FROM)]);
 
         table.update(cx, |t, cx| {
-            t.delegate_mut().set_contents(Rc::new(Contents { entries: sample(), truncated: false }));
+            t.delegate_mut().set_contents(Rc::new(Contents { entries: sample(), truncated: false, lock: None }));
             t.refresh(cx);
         });
         let filter = open(cx);

@@ -9,9 +9,11 @@ license.workspace = true
 platzwart-names.workspace = true
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "compress"] }
 tar = { version = "0.4.46", default-features = false }
-zip = { version = "9.9.0", default-features = false, features = ["chrono", "deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["aes-crypto", "chrono", "deflate-flate2-zlib-rs"] }
+# Passwords overwritten in memory when dropped.
+zeroize = "1.9"
 zstd = { version = "0.14.5", default-features = false, features = ["zstdmt"] }
 
 [dev-dependencies]

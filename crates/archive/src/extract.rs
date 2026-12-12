@@ -20,6 +20,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::password::{Lock, Method, Password, sevenz_error};
 use crate::{ArchiveError, Phase, Progress};
 
 /// The kinds of archive [`extract`] reads, by file name.
@@ -177,13 +178,14 @@ pub struct Conflict {
 /// something is already – each place once, in the archive's order. A
 /// folder of the archive that is there already is none (what is in it is
 /// merged); what [`extract`] leaves out anyway (unsafe paths, links) is
-/// left out. Reads the table of contents (a tar archive: all of it).
+/// left out. Reads the table of contents (a tar archive: all of it); a 7z
+/// archive with its names encrypted needs the `password`.
 ///
 /// Blocking; run it on a background thread.
-pub fn conflicts(archive: &Path, dest: &Path) -> Result<Vec<Conflict>, ArchiveError> {
+pub fn conflicts(archive: &Path, dest: &Path, password: Option<&Password>) -> Result<Vec<Conflict>, ArchiveError> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    walk(archive, &mut |entry| {
+    walk(archive, password, &mut |entry| {
         if entry.is_dir || entry.is_link {
             return true;
         }
@@ -213,44 +215,33 @@ pub fn conflicts(archive: &Path, dest: &Path) -> Result<Vec<Conflict>, ArchiveEr
 /// Blocking; run it on a background thread and watch `progress`: its bytes
 /// are those read from the archive file, against the archive's size.
 pub fn extract(archive: &Path, dest: &Path, progress: &Progress) -> Result<Extracted, Box<Stopped>> {
-    extract_choosing(archive, dest, progress, &|_| OnConflict::Skip)
+    extract_choosing(archive, dest, progress, None, &|_| OnConflict::Skip)
 }
 
 /// As [`extract`], asking `choose` – with the path a file of the archive
 /// goes to – what to do where a file is there already. A folder in the
 /// way stays, whatever is chosen (the entry is skipped).
+///
+/// A locked archive (see [`crate::lock`]) needs its `password`: without
+/// one it stops with [`ArchiveError::PasswordNeeded`], with a wrong one
+/// with [`ArchiveError::WrongPassword`] – at the first file encrypted (a
+/// 7z archive with its names encrypted: before anything). Prove the
+/// password with [`crate::check_password`] first: a wrong one may get past
+/// a file's check value, and then only its checksum tells.
 pub fn extract_choosing(
     archive: &Path,
     dest: &Path,
     progress: &Progress,
+    password: Option<&Password>,
     choose: &dyn Fn(&Path) -> OnConflict,
 ) -> Result<Extracted, Box<Stopped>> {
     let stopped = |error: ArchiveError| Box::new(Stopped { error, done: Extracted::default() });
-    let kind = Kind::of(archive)
-        .ok_or_else(|| stopped(ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display()))))?;
-    let io_err = |path: &Path| {
-        let path = path.to_path_buf();
-        move |err: io::Error| stopped(ArchiveError::Io(path, err))
-    };
-    let file = File::open(archive).map_err(io_err(archive))?;
-    let size = file.metadata().map_err(io_err(archive))?.len();
-    progress.add_total(0, size);
-    progress.set_phase(Phase::Writing);
+    let (kind, file) = open_archive(archive, progress).map_err(stopped)?;
     let dest_existed = dest.exists();
-    fs::create_dir_all(dest).map_err(io_err(dest))?;
+    fs::create_dir_all(dest).map_err(|e| stopped(ArchiveError::Io(dest.to_path_buf(), e)))?;
 
     let mut out = Output { dest: dest.to_path_buf(), progress, done: Extracted::default(), new_dirs: HashSet::new(), choose };
-    let source = Counting { inner: file, progress };
-    let result = match kind {
-        Kind::Zip => read_zip(source, &mut out),
-        Kind::SevenZ => read_7z(source, &mut out),
-        Kind::Tar => read_tar(source, &mut out),
-        Kind::TarGz => read_tar(flate2::read::MultiGzDecoder::new(source), &mut out),
-        Kind::TarZst => match zstd::stream::read::Decoder::new(source) {
-            Ok(decoder) => read_tar(decoder, &mut out),
-            Err(err) => Err(ArchiveError::Io(archive.to_path_buf(), err)),
-        },
-    };
+    let result = read_entries(archive, kind, file, progress, password, &mut out);
     progress.set_current(String::new());
     let mut done = out.done;
     // A new target folder holds only what this call made: it stands for it.
@@ -265,6 +256,154 @@ pub fn extract_choosing(
         // Cancelled or failed: what is written whole stays, as it is.
         Err(error) => Err(Box::new(Stopped { error, done })),
     }
+}
+
+/// Opens the archive file to read. A virus scanner may hold a file just
+/// written for a moment (Windows: a sharing violation): then it is tried
+/// again, for up to a second.
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    let mut tries = 0;
+    loop {
+        match File::open(path) {
+            Err(err) if cfg!(windows) && tries < 20 && matches!(err.raw_os_error(), Some(32 | 33)) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            opened => return opened,
+        }
+    }
+}
+
+/// Opens `archive`, counting its size into `progress` (the bytes read
+/// from it are what goes on): its kind and the file.
+fn open_archive(archive: &Path, progress: &Progress) -> Result<(Kind, File), ArchiveError> {
+    let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
+    let io_err = |err: io::Error| ArchiveError::Io(archive.to_path_buf(), err);
+    let file = open_file(archive).map_err(io_err)?;
+    let size = file.metadata().map_err(io_err)?.len();
+    progress.add_total(0, size);
+    progress.set_phase(Phase::Writing);
+    Ok((kind, file))
+}
+
+/// Hands each entry of `file` (the archive at `archive`, of `kind`) to
+/// `out`, counting what is read of the file into `progress`.
+fn read_entries(
+    archive: &Path,
+    kind: Kind,
+    file: File,
+    progress: &Progress,
+    password: Option<&Password>,
+    out: &mut dyn Entries,
+) -> Result<(), ArchiveError> {
+    let source = Counting { inner: file, progress };
+    match kind {
+        Kind::Zip => read_zip(source, out, password),
+        Kind::SevenZ => read_7z(source, out, password),
+        Kind::Tar => read_tar(source, out),
+        Kind::TarGz => read_tar(flate2::read::MultiGzDecoder::new(source), out),
+        Kind::TarZst => match zstd::stream::read::Decoder::new(source) {
+            Ok(decoder) => read_tar(decoder, out),
+            Err(err) => Err(ArchiveError::Io(archive.to_path_buf(), err)),
+        },
+    }
+}
+
+/// What reading an archive hands its entries to: [`Output`] writes them,
+/// [`Tester`] only reads them through.
+trait Entries {
+    fn progress(&self) -> &Progress;
+    fn dir(&mut self, name: &str) -> Result<(), ArchiveError>;
+    fn file(&mut self, name: &str, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<(), ArchiveError>;
+    fn link(&mut self, name: &str);
+}
+
+/// What [`test`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tested {
+    /// Files read through whole, their checksums right.
+    pub files: u64,
+    /// Their unpacked size.
+    pub bytes: u64,
+    /// Entries that are broken – their checksum wrong, their data not to
+    /// be unpacked –, with what the reader said. An entry of `""`: the
+    /// archive itself (from there on it could not be read).
+    pub broken: Vec<(String, String)>,
+}
+
+impl Tested {
+    /// Nothing broken.
+    pub fn ok(&self) -> bool {
+        self.broken.is_empty()
+    }
+}
+
+/// Reads every file of `archive` through as extracting would – checking
+/// its checksum (ZIP, 7z, the gzip and Zstandard frames) – and writes
+/// nothing. A broken file of a ZIP archive is noted and the next one read;
+/// in the other formats what follows depends on it, so the test ends
+/// there (noted too).
+///
+/// A locked archive needs its `password` (as [`extract_choosing`]).
+/// Cancelling ([`Progress::cancel`]) stops it with
+/// [`ArchiveError::Cancelled`]; it pauses like extracting.
+///
+/// Blocking; run it on a background thread and watch `progress`: its bytes
+/// are those read from the archive file, against the archive's size.
+pub fn test(archive: &Path, progress: &Progress, password: Option<&Password>) -> Result<Tested, ArchiveError> {
+    let (kind, file) = open_archive(archive, progress)?;
+    let mut tester = Tester { progress, done: Tested::default(), buffer: vec![0; 256 * 1024] };
+    let result = read_entries(archive, kind, file, progress, password, &mut tester);
+    progress.set_current(String::new());
+    let mut done = tester.done;
+    match result {
+        Ok(()) => {}
+        Err(err @ (ArchiveError::Cancelled | ArchiveError::PasswordNeeded | ArchiveError::WrongPassword)) => return Err(err),
+        // What the broken file it stopped at said was noted already.
+        Err(_) if !done.broken.is_empty() && !matches!(kind, Kind::Zip) => {}
+        Err(err) => done.broken.push((String::new(), err.to_string())),
+    }
+    progress.set_phase(Phase::Finished);
+    Ok(done)
+}
+
+/// Reads each file through into nothing, counting what is whole.
+struct Tester<'a> {
+    progress: &'a Progress,
+    done: Tested,
+    buffer: Vec<u8>,
+}
+
+impl Entries for Tester<'_> {
+    fn progress(&self) -> &Progress {
+        self.progress
+    }
+
+    fn dir(&mut self, _: &str) -> Result<(), ArchiveError> {
+        Ok(())
+    }
+
+    fn file(&mut self, name: &str, reader: &mut dyn Read, _: Option<SystemTime>) -> Result<(), ArchiveError> {
+        self.progress.set_current(name.to_string());
+        let mut read = 0u64;
+        loop {
+            self.progress.check_cancel()?;
+            match reader.read(&mut self.buffer) {
+                Ok(0) => break,
+                Ok(n) => read += n as u64,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => {
+                    self.done.broken.push((name.to_string(), err.to_string()));
+                    return Ok(());
+                }
+            }
+        }
+        self.done.files += 1;
+        self.done.bytes += read;
+        Ok(())
+    }
+
+    fn link(&mut self, _: &str) {}
 }
 
 /// Counts what is read from the archive file into the progress.
@@ -427,6 +566,24 @@ impl Output<'_> {
     }
 }
 
+impl Entries for Output<'_> {
+    fn progress(&self) -> &Progress {
+        self.progress
+    }
+
+    fn dir(&mut self, name: &str) -> Result<(), ArchiveError> {
+        Output::dir(self, name)
+    }
+
+    fn file(&mut self, name: &str, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<(), ArchiveError> {
+        Output::file(self, name, reader, modified)
+    }
+
+    fn link(&mut self, name: &str) {
+        Output::link(self, name);
+    }
+}
+
 /// The first free `name (2).ext`, `name (3).ext` … beside `path` (a name
 /// without a dot, or starting with one, gets the number at its end).
 fn free_beside(path: &Path) -> PathBuf {
@@ -526,6 +683,8 @@ pub struct ArchiveEntry {
     pub size: u64,
     /// A folder, not a file.
     pub is_dir: bool,
+    /// Its data is encrypted: it needs the password.
+    pub encrypted: bool,
 }
 
 /// What [`list`] found.
@@ -535,18 +694,23 @@ pub struct Contents {
     pub entries: Vec<ArchiveEntry>,
     /// There are more entries than the limit.
     pub truncated: bool,
+    /// How the archive is locked (as far as listed), if it is.
+    pub lock: Option<Lock>,
 }
 
 /// The entries of `archive` (up to `limit`), without extracting anything:
-/// ZIP and 7z from their table of contents; tar is read through.
-pub fn list(archive: &Path, limit: usize) -> Result<Contents, ArchiveError> {
+/// ZIP and 7z from their table of contents; tar is read through. A 7z
+/// archive with its names encrypted needs the `password`: without one it
+/// is [`ArchiveError::PasswordNeeded`], with a wrong one
+/// [`ArchiveError::WrongPassword`].
+pub fn list(archive: &Path, limit: usize, password: Option<&Password>) -> Result<Contents, ArchiveError> {
     let mut contents = Contents::default();
-    walk(archive, &mut |entry| {
+    contents.lock = walk(archive, password, &mut |entry| {
         if contents.entries.len() >= limit {
             contents.truncated = true;
             return false;
         }
-        contents.entries.push(ArchiveEntry { path: entry.path, size: entry.size, is_dir: entry.is_dir });
+        contents.entries.push(ArchiveEntry { path: entry.path, size: entry.size, is_dir: entry.is_dir, encrypted: entry.encrypted });
         true
     })?;
     Ok(contents)
@@ -561,15 +725,18 @@ struct Listed {
     is_dir: bool,
     is_link: bool,
     modified: Option<SystemTime>,
+    encrypted: bool,
 }
 
 /// Hands each entry of `archive` to `visit`, in order, until it says
 /// `false` – without extracting anything: ZIP and 7z from their table of
-/// contents; tar is read through (only its folders and files).
-fn walk(archive: &Path, visit: &mut dyn FnMut(Listed) -> bool) -> Result<(), ArchiveError> {
+/// contents; tar is read through (only its folders and files). How the
+/// archive is locked, as far as it was visited.
+fn walk(archive: &Path, password: Option<&Password>, visit: &mut dyn FnMut(Listed) -> bool) -> Result<Option<Lock>, ArchiveError> {
     let kind = Kind::of(archive).ok_or_else(|| ArchiveError::Archive(format!("\"{}\" is no known archive", archive.display())))?;
-    let open = || File::open(archive).map_err(|e| ArchiveError::Io(archive.to_path_buf(), e));
+    let open = || open_file(archive).map_err(|e| ArchiveError::Io(archive.to_path_buf(), e));
     let failed = |e: &dyn std::fmt::Display| ArchiveError::Archive(e.to_string());
+    let mut lock = None;
     match kind {
         Kind::Zip => {
             let mut zip = zip::ZipArchive::new(io::BufReader::new(open()?)).map_err(|e| failed(&e))?;
@@ -577,19 +744,33 @@ fn walk(archive: &Path, visit: &mut dyn FnMut(Listed) -> bool) -> Result<(), Arc
                 let entry = zip.by_index_raw(ix).map_err(|e| failed(&e))?;
                 let path = entry.name().map_err(|e| failed(&e))?.into_owned();
                 let is_dir = entry.is_dir();
-                let listed =
-                    Listed { size: if is_dir { 0 } else { entry.size() }, is_dir, is_link: entry.is_symlink(), modified: zip_time(entry.last_modified()), path };
+                let encrypted = entry.encrypted();
+                if encrypted && lock.is_none() {
+                    lock = Some(Lock { method: crate::password::zip_method(entry.extra_data().as_deref()), names: false });
+                }
+                let listed = Listed {
+                    size: if is_dir { 0 } else { entry.size() },
+                    is_dir,
+                    is_link: entry.is_symlink(),
+                    modified: zip_time(entry.last_modified()),
+                    path,
+                    encrypted,
+                };
                 if !visit(listed) {
                     break;
                 }
             }
         }
         Kind::SevenZ => {
-            let reader = sevenz_rust2::ArchiveReader::new(open()?, sevenz_rust2::Password::empty()).map_err(|e| failed(&e))?;
-            for entry in &reader.archive().files {
+            let (read, names) = open_7z(&mut io::BufReader::new(open()?), password)?;
+            for (ix, entry) in read.files.iter().enumerate() {
                 let is_dir = entry.is_directory();
+                let encrypted = read.is_file_encrypted(ix);
+                if encrypted || names {
+                    lock = Some(Lock { method: Method::Aes(256), names });
+                }
                 let modified = entry.has_last_modified_date.then(|| nt_time(entry.last_modified_date.into())).flatten();
-                let listed = Listed { path: entry.name().to_string(), size: if is_dir { 0 } else { entry.size() }, is_dir, is_link: false, modified };
+                let listed = Listed { path: entry.name().to_string(), size: if is_dir { 0 } else { entry.size() }, is_dir, is_link: false, modified, encrypted };
                 if !visit(listed) {
                     break;
                 }
@@ -611,14 +792,15 @@ fn walk(archive: &Path, visit: &mut dyn FnMut(Listed) -> bool) -> Result<(), Arc
                 }
                 let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
                 let modified = entry.header().mtime().ok().and_then(tar_time);
-                let listed = Listed { path, size: if kind.is_dir() { 0 } else { entry.size() }, is_dir: kind.is_dir(), is_link: false, modified };
+                let listed =
+                    Listed { path, size: if kind.is_dir() { 0 } else { entry.size() }, is_dir: kind.is_dir(), is_link: false, modified, encrypted: false };
                 if !visit(listed) {
                     break;
                 }
             }
         }
     }
-    Ok(())
+    Ok(lock)
 }
 
 /// A ZIP entry's time (DOS time, local time), if it has a valid one.
@@ -633,28 +815,76 @@ fn tar_time(seconds: u64) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
 }
 
-fn read_zip<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
-    let mut zip = zip::ZipArchive::new(source).map_err(|e| ArchiveError::Archive(e.to_string()))?;
+/// The table of contents of the 7z archive `source` – where the names are
+/// encrypted, read with `password` –, and whether they are.
+fn open_7z<R: Read + Seek>(source: &mut R, password: Option<&Password>) -> Result<(sevenz_rust2::Archive, bool), ArchiveError> {
+    match sevenz_rust2::Archive::read(source, &sevenz_rust2::Password::empty()) {
+        Ok(read) => Ok((read, false)),
+        Err(sevenz_rust2::Error::PasswordRequired) => {
+            let password = password.ok_or(ArchiveError::PasswordNeeded)?;
+            // Decrypted with a wrong key, the header's checksum fails.
+            let read = sevenz_rust2::Archive::read(source, &password.sevenz()).map_err(|_| ArchiveError::WrongPassword)?;
+            Ok((read, true))
+        }
+        Err(err) => Err(sevenz_error(err)),
+    }
+}
+
+/// A ZIP reader's error: a password wrong or missing as such.
+fn zip_error(err: zip::result::ZipError) -> ArchiveError {
+    match err {
+        zip::result::ZipError::InvalidPassword => ArchiveError::WrongPassword,
+        zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED) => ArchiveError::PasswordNeeded,
+        other => ArchiveError::Archive(other.to_string()),
+    }
+}
+
+/// A file of a locked archive that could not be read before any other of
+/// them was – with a `password` given: that password is wrong (a wrong one
+/// may get past ZipCrypto's check value; the checksum then fails). Else
+/// what it is.
+fn first_failure(err: ArchiveError, encrypted: bool, proven: bool, password: Option<&Password>) -> ArchiveError {
+    match err {
+        ArchiveError::Archive(_) if encrypted && !proven && password.is_some() => ArchiveError::WrongPassword,
+        other => other,
+    }
+}
+
+fn read_zip<R: Read + Seek>(source: R, out: &mut dyn Entries, password: Option<&Password>) -> Result<(), ArchiveError> {
+    let mut zip = zip::ZipArchive::new(source).map_err(zip_error)?;
+    // A file encrypted was read whole: the password is right.
+    let mut proven = false;
     for ix in 0..zip.len() {
-        out.progress.check_cancel()?;
-        let mut entry = zip.by_index(ix).map_err(|e| ArchiveError::Archive(e.to_string()))?;
-        let name = entry.name().map_err(|e| ArchiveError::Archive(e.to_string()))?.into_owned();
+        out.progress().check_cancel()?;
+        let encrypted = zip.by_index_raw(ix).map_err(zip_error)?.encrypted();
+        let entry = match (encrypted, password) {
+            (false, _) => zip.by_index(ix),
+            (true, None) => return Err(ArchiveError::PasswordNeeded),
+            (true, Some(password)) => zip.by_index_decrypt(ix, password.as_str().as_bytes()),
+        };
+        let mut entry = entry.map_err(zip_error)?;
+        let name = entry.name().map_err(zip_error)?.into_owned();
         if entry.is_dir() {
             out.dir(&name)?;
         } else if entry.is_symlink() {
             out.link(&name);
         } else {
             let modified = zip_time(entry.last_modified());
-            out.file(&name, &mut entry, modified)?;
+            out.file(&name, &mut entry, modified).map_err(|err| first_failure(err, encrypted, proven, password))?;
+            proven |= encrypted;
         }
     }
     Ok(())
 }
 
-fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
-    let mut reader = sevenz_rust2::ArchiveReader::new(source, sevenz_rust2::Password::empty())
-        .map_err(|e| ArchiveError::Archive(e.to_string()))?;
+fn read_7z<R: Read + Seek>(mut source: R, out: &mut dyn Entries, password: Option<&Password>) -> Result<(), ArchiveError> {
+    let (read, _) = open_7z(&mut source, password)?;
+    // An archive is encrypted as a whole (each block on its own, strictly).
+    let locked = (0..read.files.len()).any(|ix| read.is_file_encrypted(ix));
+    let key = password.map(Password::sevenz).unwrap_or_else(sevenz_rust2::Password::empty);
+    let mut reader = sevenz_rust2::ArchiveReader::from_archive(read, source, key);
     let mut failure = None;
+    let mut proven = false;
     let result = reader.for_each_entries(|entry, data| {
         let step = if entry.is_directory() {
             out.dir(entry.name())
@@ -663,9 +893,12 @@ fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveErr
             out.file(entry.name(), data, modified)
         };
         match step {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                proven |= locked && entry.has_stream;
+                Ok(true)
+            }
             Err(err) => {
-                failure = Some(err);
+                failure = Some(first_failure(err, locked && entry.has_stream, proven, password));
                 Ok(false)
             }
         }
@@ -673,7 +906,11 @@ fn read_7z<R: Read + Seek>(source: R, out: &mut Output) -> Result<(), ArchiveErr
     if let Some(err) = failure {
         return Err(err);
     }
-    result.map_err(|e| ArchiveError::Archive(e.to_string()))
+    result.map(|_| ()).map_err(|err| match err {
+        // The data of a block decrypted with a wrong key does not unpack.
+        sevenz_rust2::Error::MaybeBadPassword(_) if locked && !proven && password.is_some() => ArchiveError::WrongPassword,
+        other => sevenz_error(other),
+    })
 }
 
 /// A Windows file time (100 ns since 1601), if the system can hold it – an
@@ -684,11 +921,11 @@ fn nt_time(ticks: u64) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_sub(TO_1970)?.checked_add(since_1601)
 }
 
-fn read_tar<R: Read>(source: R, out: &mut Output) -> Result<(), ArchiveError> {
+fn read_tar<R: Read>(source: R, out: &mut dyn Entries) -> Result<(), ArchiveError> {
     let mut tar = tar::Archive::new(source);
     let entries = tar.entries().map_err(|e| ArchiveError::Archive(e.to_string()))?;
     for entry in entries {
-        out.progress.check_cancel()?;
+        out.progress().check_cancel()?;
         let mut entry = entry.map_err(|e| ArchiveError::Archive(e.to_string()))?;
         let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let kind = entry.header().entry_type();
@@ -732,13 +969,13 @@ mod tests {
                 entries: vec![src.clone()],
             };
             create(&spec, None, &Progress::new()).unwrap();
-            let contents = list(&archive, 100).unwrap();
+            let contents = list(&archive, 100, None).unwrap();
             assert!(!contents.truncated);
             let file = |name: &str| contents.entries.iter().find(|e| e.path.trim_end_matches('/') == name).map(|e| (e.size, e.is_dir));
             assert_eq!(file("Projekt/a.txt"), Some((5, false)), "{format:?}: {:?}", contents.entries);
             assert_eq!(file("Projekt/sub/b.bin"), Some((3000, false)), "{format:?}");
             assert_eq!(file("Projekt/sub").map(|(_, d)| d), Some(true), "{format:?}");
-            assert!(list(&archive, 1).unwrap().truncated);
+            assert!(list(&archive, 1, None).unwrap().truncated);
         }
     }
 
@@ -993,7 +1230,7 @@ mod tests {
             fs::write(dest.join("a.txt"), "alt").unwrap();
             fs::write(dest.join("sub/b.txt"), "alt b, länger").unwrap();
             fs::create_dir(dest.join("c.txt")).unwrap();
-            let mut found: Vec<_> = conflicts(&archive, &dest)
+            let mut found: Vec<_> = conflicts(&archive, &dest, None)
                 .unwrap()
                 .into_iter()
                 .map(|c| {
@@ -1009,7 +1246,7 @@ mod tests {
             ];
             assert_eq!(found, expected, "{format:?}");
             assert!(!dest.join("d.txt").exists(), "nothing written");
-            assert!(conflicts(&archive, &dir.path().join("leer")).unwrap().is_empty(), "a folder not there: none");
+            assert!(conflicts(&archive, &dir.path().join("leer"), None).unwrap().is_empty(), "a folder not there: none");
         }
     }
 
@@ -1032,7 +1269,7 @@ mod tests {
             Some("beide.txt") => OnConflict::KeepBoth,
             _ => OnConflict::Skip,
         };
-        let done = extract_choosing(&archive, &dest, &Progress::new(), &choose).unwrap();
+        let done = extract_choosing(&archive, &dest, &Progress::new(), None, &choose).unwrap();
         let read = |name: &str| fs::read_to_string(dest.join(name)).unwrap();
         assert_eq!(read("ersetzen.txt"), "neu 1");
         assert_eq!(read("lassen.txt"), "alt");
@@ -1050,7 +1287,7 @@ mod tests {
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 6, "no part left");
 
         // Both kept once more: the next free number.
-        let again = extract_choosing(&archive, &dest, &Progress::new(), &|_| OnConflict::KeepBoth).unwrap();
+        let again = extract_choosing(&archive, &dest, &Progress::new(), None, &|_| OnConflict::KeepBoth).unwrap();
         assert_eq!(read("beide (3).txt"), "neu 3");
         assert!(again.replaced.is_empty());
     }

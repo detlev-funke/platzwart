@@ -111,7 +111,7 @@ impl Platzwart {
             } else {
                 plan.iter()
                     .flat_map(|(archive, dest)| {
-                        let found = platzwart_archive::conflicts(archive, dest).unwrap_or_default();
+                        let found = platzwart_archive::conflicts(archive, dest, None).unwrap_or_default();
                         found.into_iter().map(|conflict| (archive.clone(), conflict))
                     })
                     .collect()
@@ -148,7 +148,7 @@ impl Platzwart {
                     let choose = |target: &std::path::Path| {
                         decisions.get(&(archive.clone(), target.to_path_buf())).copied().unwrap_or(platzwart_archive::OnConflict::Skip)
                     };
-                    platzwart_archive::extract_choosing(&archive, &dest, &progress, &choose)
+                    platzwart_archive::extract_choosing(&archive, &dest, &progress, None, &choose)
                 }
             });
             let id = self.new_job_id();

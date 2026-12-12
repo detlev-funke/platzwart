@@ -12,6 +12,14 @@ in the file properties of `platzwart.exe`.
 
 ### Added
 
+- **Archives locked with a password.** Platzwart reads ZIP archives
+  encrypted with ZipCrypto or AES (128, 192 or 256 bits) and 7z archives
+  encrypted with AES-256, also those whose file names are encrypted. A
+  password is checked against the archive's own checksums, not only its
+  short check value: a wrong one that ZipCrypto lets pass (one in 256)
+  is caught too, and a file cut off by it is removed again. Extracting
+  such an archive without its password stops with "The archive is locked
+  with a password", with a wrong one with "The password is not right".
 - **Quick access unfolds like the rest of the folder tree.** An entry
   with folders shows ▸: a click on it, a double-click or → unfolds the
   folders below the entry, with sizes, sorting, search hits, dragging and
