@@ -1,0 +1,28 @@
+[package]
+name = "platzwart-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Updates from Platzwart's releases on GitHub. HTTP and TLS as in
+# platzwart-localsend (hyper over rustls with ring), with the system's own
+# root certificates; the packages unpacked as platzwart-archive does.
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+tar = { version = "0.4.46", default-features = false }
+
+[dev-dependencies]
+# A certificate authority of the tests' own, for the server on 127.0.0.1.
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }

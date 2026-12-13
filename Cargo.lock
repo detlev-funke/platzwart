@@ -6326,6 +6326,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "platzwart-update"
+version = "2026.1211.2325"
+dependencies = [
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tokio",
+ "tokio-rustls",
+ "zip",
+]
+
+[[package]]
 name = "platzwart-win-e"
 version = "2026.1211.2325"
 

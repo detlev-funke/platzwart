@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/archive", "crates/core", "crates/gui", "crates/localsend", "crates/names", "crates/remote", "crates/shell", "crates/win-e"]
+members = ["crates/archive", "crates/core", "crates/gui", "crates/localsend", "crates/names", "crates/remote", "crates/shell", "crates/update", "crates/win-e"]
 exclude = ["tools/make-icon", "tools/notices"]
 
 [workspace.package]
@@ -14,6 +14,7 @@ platzwart-core = { path = "crates/core" }
 platzwart-archive = { path = "crates/archive" }
 platzwart-shell = { path = "crates/shell" }
 platzwart-names = { path = "crates/names" }
+platzwart-update = { path = "crates/update" }
 gpui-kit = "0.12.0"
 rayon = "1.10"
 
