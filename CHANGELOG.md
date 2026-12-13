@@ -10,6 +10,8 @@ in the file properties of `platzwart.exe`.
 
 ## [Unreleased]
 
+## [2026.1213.1430] – 2026-12-13
+
 ### Added
 
 - **Archives locked with a password.** Platzwart reads ZIP archives
@@ -136,6 +138,28 @@ in the file properties of `platzwart.exe`.
   Before, the menu named only the archive clicked, and nothing on an
   entry that is no archive. For one archive it now reads "Extract to
   “Fotos\”", as in the menu after dragging with the right button.
+
+### Known limitations
+
+- **macOS:** Not yet tried on a Mac – built and checked only. The
+  context menu has no "Share" and no tags, and of the Quick Actions only
+  those made as workflows (Automator, Shortcuts saved as such) – not the
+  Finder's own ones (Rotate, Markup, Create PDF) or those of app
+  extensions. The Finder's Cmd+V copies what was cut in Platzwart (it has
+  no cut); its ⌥⌘V moves it. Without the permission to control the
+  Finder, what went to the Trash has no "Put Back" in the Finder, and
+  undo needs macOS to let Platzwart into the Trash (it may want Full
+  Disk Access).
+- **Linux:** PDFs and videos preview as one picture (the first page, a
+  frame), not page by page or played. Under Wayland a window opened for
+  a later start can come up without focus. Without XWayland the file
+  clipboard reaches other programs only where the compositor has data
+  control (KDE Plasma, the wlroots desktops; GNOME starts XWayland when
+  asked).
+- **Updates:** Updating from within Platzwart was tried on Windows;
+  on macOS and Linux only the tests have run it so far.
+- **Network:** Folders on the network and on network drives are not
+  watched; changes made by others only show up after F5.
 
 ## [2026.1211.2325] – 2026-12-11
 
