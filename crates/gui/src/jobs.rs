@@ -88,6 +88,8 @@ pub enum Work {
     Delete { count: usize, erase: bool },
     /// Copying or moving so many entries there.
     Transfer { op: FileOp, count: usize, dest: String },
+    /// Fetching Platzwart of this version and putting it in place.
+    Update(platzwart_update::Version),
 }
 
 /// A running operation.
@@ -132,6 +134,7 @@ impl Job {
             (Work::Delete { count, .. }, _) => trn!(*count, "Moving {n} item to the Trash", "Moving {n} items to the Trash"),
             (Work::Transfer { op: FileOp::Move, count, dest }, _) => trn!(*count, "Moving {n} item to {dest} …", "Moving {n} items to {dest} …", dest = dest),
             (Work::Transfer { count, dest, .. }, _) => trn!(*count, "Copying {n} item to {dest} …", "Copying {n} items to {dest} …", dest = dest),
+            (Work::Update(version), _) => tr!("Updating Platzwart to {version} …", version = version),
         }
     }
 }

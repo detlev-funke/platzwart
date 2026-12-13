@@ -105,6 +105,7 @@ mod type_ahead;
 mod trash_dialog;
 mod dialog_choices;
 mod treemap_view;
+mod update;
 mod value_filter;
 mod version;
 mod win_e;
@@ -132,6 +133,8 @@ fn main() {
         return;
     }
     crash_log::install();
+    // Where this Platzwart runs from, before an update may replace it.
+    update::remember_program();
     // The Win+E helper, if switched on but gone (ended by an update, say);
     // never one with administrator rights.
     if single {
@@ -139,6 +142,8 @@ fn main() {
         // Opening folders, if switched on: through a helper and a
         // platzwart.exe that are there (an update may have moved it).
         default_explorer::repair();
+        // What an update left: the program put aside, old downloads.
+        update::clean_up();
     }
     let application = gpui_kit::application().with_assets(assets::AppAssets);
     // macOS hands a running app what it should open (Finder, `open`).

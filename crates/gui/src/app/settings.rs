@@ -9,6 +9,11 @@ impl Platzwart {
             return;
         }
         self.settings_open = !self.settings_open;
+        // Whether a newer Platzwart is out: asked in the background, the
+        // card does not wait for it.
+        if self.settings_open {
+            crate::update::opened(cx);
+        }
         let _ = window;
         cx.notify();
     }
@@ -100,13 +105,7 @@ impl Platzwart {
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(tr!("Takes effect when Platzwart starts again.")))
-                        .child(Button::new("restart").xsmall().primary().label(tr!("Restart now")).on_click(|_, _, cx| {
-                            if let Ok(exe) = std::env::current_exe()
-                                && std::process::Command::new(exe).arg(crate::single_instance::RESTARTED).spawn().is_ok()
-                            {
-                                cx.quit();
-                            }
-                        })),
+                        .child(Button::new("restart").xsmall().primary().label(tr!("Restart now")).on_click(|_, _, cx| crate::update::restart(cx))),
                 )
             })
             .into_any_element()
@@ -239,7 +238,21 @@ impl Platzwart {
                                         cx.notify();
                                     })),
                             ),
-                    ),
+                    )
+                    // Asking GitHub for a newer Platzwart when the card opens –
+                    // and below, what it found.
+                    .child(
+                        div().debug_selector(|| "update-check".into()).child(
+                            Checkbox::new("update-check")
+                                .label(tr!("Look for updates when this menu opens"))
+                                .checked(crate::update::enabled(cx))
+                                .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                                    crate::update::set_enabled(*checked, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .children(self.render_update_row(cx)),
             )
             .with_priority(1)
         });

@@ -100,6 +100,7 @@ mod scanning;
 mod searching;
 mod seeking;
 mod settings;
+mod updating;
 #[cfg(test)]
 mod tests;
 

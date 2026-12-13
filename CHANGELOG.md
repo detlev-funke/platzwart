@@ -87,6 +87,30 @@ in the file properties of `platzwart.exe`.
   and on USB drives only folders shown are watched, so changes elsewhere
   are not seen there.
 
+- **Updates from within Platzwart.** When the settings menu (the gear)
+  opens, Platzwart asks GitHub in the background whether a newer release
+  is published – once, not again for 12 hours (15 minutes after a failed
+  try), never holding up the menu. If there is one, a new row at the
+  bottom of the menu says "Update to … available", with "What's new" (the
+  release page) and "Install". Installing downloads the package for this
+  system as an operation that pauses and cancels like the others, picks
+  up where a broken connection left off, and uses it only once its size
+  and SHA-256 match the release's: the checksum GitHub gives and the
+  package's `.sha256` file must agree. Then the new program takes the old
+  one's place – on Windows the running `platzwart.exe` is renamed aside
+  (and removed at the next start), on Linux the `platzwart` of the
+  tar.gz replaces the running one, on macOS the `Platzwart.app` of the
+  disk image replaces the bundle, its signature checked and the
+  quarantine flag removed – and "Restart now" starts it, not while an
+  operation still runs in any window. A Platzwart installed from the
+  `.deb` downloads the checked package into Downloads and opens it with
+  the system's software installer. One in a folder it may not write to,
+  one from another package manager, a build of your own and, on macOS,
+  an app run from where it was downloaded show the release page only.
+  Offline, or when GitHub limits requests, nothing is shown. The requests
+  carry nothing about you, only `Platzwart/<version>` as user agent.
+  "Look for updates when this menu opens" turns the check off.
+
 ### Changed
 
 - All tables now look like the Files panel: the Changes panel, what an

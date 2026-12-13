@@ -6222,6 +6222,7 @@ dependencies = [
  "platzwart-names",
  "platzwart-remote",
  "platzwart-shell",
+ "platzwart-update",
  "raw-window-handle",
  "regex",
  "serde_json",

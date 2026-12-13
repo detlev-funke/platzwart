@@ -101,6 +101,14 @@ Ready-made packages are on the [releases page](../../releases/latest):
 
 Every package comes with a `.sha256` file holding its checksum.
 
+Platzwart offers newer releases itself: when the settings menu (the gear) opens,
+it asks GitHub, and a newer release shows at the bottom of the menu. "Install"
+downloads it, checks it against its checksum and puts it in place; "Restart now"
+starts it. An installation from the `.deb` gets the package downloaded and opened
+with the system's software installer; one in a folder Platzwart may not write to
+(Program Files, `/usr/local`) shows the release page instead. The check can be
+turned off there.
+
 ## Building
 
 Requirements:
